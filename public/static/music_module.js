@@ -10,6 +10,8 @@ if (typeof window.MusicModal !== 'undefined') {
     let gpsIntervalId = null;
     let sessionId = null;
     let sessionActive = false;
+    let sessionContext = null;
+    let sessionStartKey = null;
 
     function masterBase() {
       const base = window.THRONOS_CONFIG && window.THRONOS_CONFIG.MASTER_PUBLIC_URL
@@ -52,53 +54,106 @@ if (typeof window.MusicModal !== 'undefined') {
         : '';
     }
 
+
+    function musicSigner() {
+      const signer = window.walletV1BuildSignedRequest
+        || (typeof walletV1BuildSignedRequest === 'function' ? walletV1BuildSignedRequest : null);
+      if (!signer) throw new Error('Wallet V1 signer unavailable');
+      return signer;
+    }
+
+    function musicDeviceId() {
+      const key = 'thr_music_device_id';
+      let value = localStorage.getItem(key);
+      if (!value) {
+        value = (window.crypto?.randomUUID ? window.crypto.randomUUID() : `music-device-${Date.now()}-${Math.random().toString(36).slice(2)}`);
+        localStorage.setItem(key, value);
+      }
+      return value;
+    }
+
+
     async function startSession() {
       if (sessionActive) return sessionId;
-      const payload = {
-        address: getAddress(),
-        source: 'modal'
+      const address = getAddress();
+      if (!address) throw new Error('Wallet V1 is required for Music telemetry');
+      const deviceId = musicDeviceId();
+      const idempotencyKey = sessionStartKey || `music-modal-start-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+      const context = {
+        tenant_id: 'thronos_music',
+        app_id: 'thronos_music_modal',
+        device_id: deviceId,
+        source: 'modal',
       };
+      const signed = await musicSigner()('music_session_start', {
+        ...context,
+        idempotency_key: idempotencyKey,
+      });
       const resp = await fetch(resolveMasterUrl('/api/music/session/start'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload)
+        body: JSON.stringify({
+          ...signed,
+          address,
+          ...context,
+          idempotency_key: idempotencyKey,
+          track_id: '',
+          artist_address: '',
+        }),
       });
       const data = await resp.json().catch(() => ({}));
-      if (!resp.ok || data.ok === false) {
-        throw new Error(data.error || 'Failed to start music session');
-      }
-      sessionId = data.session_id || data.id || null;
+      if (!resp.ok || !data.session_id) throw new Error(data.error || 'Failed to start music session');
+      sessionId = data.session_id;
+      sessionContext = context;
+      sessionStartKey = idempotencyKey;
       sessionActive = true;
       startGpsSampling();
-      updateStatus(`Session started: ${sessionId || 'active'}`);
+      updateStatus(`Session started: ${sessionId}`);
       return sessionId;
     }
+
 
     async function endSession(reason = 'modal_close') {
       if (!sessionActive) {
         stopGpsSampling();
         return null;
       }
-      const payload = {
-        session_id: sessionId,
-        address: getAddress(),
-        reason
-      };
+      const endedId = sessionId;
+      const address = getAddress();
+      const context = sessionContext;
+      const idempotencyKey = `music-modal-end-${endedId}`;
       try {
-        await fetch(resolveMasterUrl('/api/music/session/end'), {
+        const signed = await musicSigner()('music_session_end', {
+          ...context,
+          session_id: endedId,
+          idempotency_key: idempotencyKey,
+        });
+        const resp = await fetch(resolveMasterUrl('/api/music/session/end'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload)
+          body: JSON.stringify({
+            ...signed,
+            address,
+            ...context,
+            session_id: endedId,
+            idempotency_key: idempotencyKey,
+            reason,
+            tip_amount: 0,
+          }),
         });
+        if (!resp.ok) throw new Error('Failed to end music session');
+        sessionActive = false;
+        sessionId = null;
+        sessionContext = null;
+        sessionStartKey = null;
+        stopGpsSampling();
+        updateStatus('Session ended');
+        return endedId;
       } catch (e) {
         console.warn('[MusicModal] Failed to end session', e);
+        updateStatus('Failed to end session');
+        return null;
       }
-      sessionActive = false;
-      const endedId = sessionId;
-      sessionId = null;
-      stopGpsSampling();
-      updateStatus('Session ended');
-      return endedId;
     }
 
     function startGpsSampling() {
@@ -131,26 +186,37 @@ if (typeof window.MusicModal !== 'undefined') {
       }
     }
 
-    function sendTelemetry(position) {
-      if (!position || !position.coords) return;
+
+    async function sendTelemetry(position) {
+      if (!position || !position.coords || !sessionId || !sessionContext) return;
       const coords = position.coords;
-      const payload = {
-        session_id: sessionId,
-        address: getAddress(),
-        latitude: coords.latitude,
-        longitude: coords.longitude,
-        altitude: coords.altitude,
-        speed: coords.speed,
-        heading: coords.heading,
-        timestamp: new Date().toISOString()
-      };
-      fetch(resolveMasterUrl('/api/music/gps_telemetry'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload)
-      }).catch(() => {
-        // Best-effort telemetry.
-      });
+      const eventId = `music-modal-gps-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+      try {
+        const signed = await musicSigner()('music_gps_telemetry', {
+          ...sessionContext,
+          session_id: sessionId,
+          event_id: eventId,
+        });
+        await fetch(resolveMasterUrl('/api/music/gps_telemetry'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            ...signed,
+            address: getAddress(),
+            ...sessionContext,
+            session_id: sessionId,
+            event_id: eventId,
+            latitude: coords.latitude,
+            longitude: coords.longitude,
+            altitude: coords.altitude,
+            speed: coords.speed,
+            heading: coords.heading,
+            timestamp: new Date().toISOString(),
+          }),
+        });
+      } catch (error) {
+        console.warn('[MusicModal] Telemetry rejected', error);
+      }
     }
 
     function updateStatus(message) {

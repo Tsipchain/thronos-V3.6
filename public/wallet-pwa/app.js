@@ -3929,6 +3929,55 @@ async function _buildMusicSignedRequest(action, payload = {}) {
   };
 }
 
+function _musicDeviceId() {
+  const key = 'thr_music_device_id';
+  let value = localStorage.getItem(key);
+  if (!value) {
+    value = (window.crypto?.randomUUID ? window.crypto.randomUUID() : `music-device-${Date.now()}-${Math.random().toString(36).slice(2)}`);
+    localStorage.setItem(key, value);
+  }
+  return value;
+}
+
+async function _sendMusicGpsPoint(position) {
+  const session = _musicSession;
+  if (!session?.session_id || !position?.coords) return;
+  const coords = position.coords;
+  try {
+    const eventId = `music-gps-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+    const signed = await _buildMusicSignedRequest('music_gps_telemetry', {
+      tenant_id: session.tenant_id,
+      app_id: session.app_id,
+      device_id: session.device_id,
+      session_id: session.session_id,
+      event_id: eventId,
+    });
+    await fetch(`${API_WRITE}/api/music/gps_telemetry`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        ...signed,
+        address: getActiveAddr(),
+        tenant_id: session.tenant_id,
+        app_id: session.app_id,
+        device_id: session.device_id,
+        source: session.source,
+        session_id: session.session_id,
+        event_id: eventId,
+        latitude: coords.latitude,
+        longitude: coords.longitude,
+        altitude: coords.altitude,
+        speed: coords.speed,
+        heading: coords.heading,
+        timestamp: new Date().toISOString(),
+      }),
+    });
+  } catch {
+    // Telemetry is best-effort and never a settlement path.
+  }
+}
+
+
 function _musicTrackFromRow(row) {
   return {
     id: row.dataset.tid,
@@ -4042,6 +4091,7 @@ function _startGpsTracking() {
   _gpsWatchId = navigator.geolocation.watchPosition(
     pos => {
       _gpsPoints.push({ lat: pos.coords.latitude, lng: pos.coords.longitude, ts: Date.now() });
+      void _sendMusicGpsPoint(pos);
       // Keep last 200 points to cap memory
       if (_gpsPoints.length > 200) _gpsPoints.shift();
     },
@@ -4349,29 +4399,57 @@ async function _playTrack(track) {
     navigator.mediaSession.setActionHandler('nexttrack',     _playNext);
   }
 
-  // Start server session (telemetry / T2E)
+
+  // Start a signed session. GPS is evidence-only and cannot settle rewards.
   try {
+    const source = carCtx.likelyCar ? (carCtx.isIOS ? 'carplay' : 'android_auto') : 'pwa';
+    const context = {
+      tenant_id: 'thronos_music',
+      app_id: 'thronos_wallet_pwa',
+      device_id: _musicDeviceId(),
+      source,
+    };
+    const idempotencyKey = `music-start-${track.id}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+    const signed = await _buildMusicSignedRequest('music_session_start', {
+      ...context,
+      idempotency_key: idempotencyKey,
+      track_id: track.id,
+      artist_address: track.artist_address || '',
+    });
     const carPayload = carCtx.likelyCar
-      ? { car_context: true, platform: carCtx.isIOS ? 'carplay' : 'android_auto' }
+      ? { car_context: true, platform: source }
       : {};
     const r = await fetch(`${API_WRITE}/api/music/session/start`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ address, track_id: track.id,
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        ...signed,
+        address,
+        ...context,
+        idempotency_key: idempotencyKey,
+        track_id: track.id,
         artist_address: track.artist_address || '',
-        source: carCtx.likelyCar ? (carCtx.isIOS ? 'carplay' : 'android_auto') : 'pwa',
-        ...carPayload })
+        ...carPayload,
+      }),
     });
     const d = await r.json().catch(() => ({}));
-    _musicSession = { session_id: d.session_id || '', track_id: track.id,
-                      artist_address: track.artist_address || '',
-                      started: Date.now(), car: carCtx.likelyCar };
-  } catch {
-    _musicSession = { session_id: '', track_id: track.id,
-                      artist_address: track.artist_address || '',
-                      started: Date.now(), car: carCtx.likelyCar };
+    if (!r.ok || !d.session_id) throw new Error(d.error || 'Music session start failed');
+    _musicSession = {
+      session_id: d.session_id,
+      track_id: track.id,
+      artist_address: d.artist_address || track.artist_address || '',
+      started: Date.now(),
+      car: carCtx.likelyCar,
+      ...context,
+      start_idempotency_key: idempotencyKey,
+      end_idempotency_key: `music-end-${d.session_id}`,
+    };
+  } catch (error) {
+    console.warn('[Music] Signed session start failed', error);
+    _musicSession = null;
   }
 
-  // Audio playback. Prefer the wallet-bound encrypted IndexedDB copy. If no
+  // Audio playback.  // Audio playback. Prefer the wallet-bound encrypted IndexedDB copy. If no
   // local copy exists, use the normal stream while online.
   let playbackUrl = track.url || '';
   try {
@@ -4448,31 +4526,15 @@ async function _playTrack(track) {
     });
   }
 
-  // Session timer — also send GPS route snapshot every 60s
-  let gpsInterval = null;
-  const tick = setInterval(async () => {
+
+  // Individual GPS points are signed and sent by _startGpsTracking().
+  const tick = setInterval(() => {
     const timerEl = document.getElementById('sessionTimer');
-    if (!timerEl || !_musicSession) { clearInterval(tick); if (gpsInterval) clearInterval(gpsInterval); return; }
+    if (!timerEl || !_musicSession) { clearInterval(tick); return; }
     const sec = Math.floor((Date.now() - _musicSession.started) / 1000);
     timerEl.textContent = `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2,'0')}`;
   }, 1000);
 
-  // GPS route telemetry — batch-send every 60s if car context
-  if (carCtx.likelyCar) {
-    gpsInterval = setInterval(async () => {
-      if (!_musicSession || !_gpsPoints.length) return;
-      const routeHash = await _hashRoute(_gpsPoints);
-      fetch(`${API_WRITE}/api/music/telemetry/route`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          address, session_id: _musicSession.session_id,
-          route_hash: routeHash, point_count: _gpsPoints.length,
-          platform: carCtx.isIOS ? 'carplay' : 'android_auto'
-        })
-      }).catch(() => {});
-    }, 60000);
-    _musicSession._gpsInterval = gpsInterval;
-  }
 }
 
 function _playPrev() {
@@ -4533,32 +4595,43 @@ async function _stopMusic() {
   _stopGpsTracking();
   if (_musicSession?._gpsInterval) clearInterval(_musicSession._gpsInterval);
 
-  // Send final GPS route snapshot
-  if (_musicSession?.car && _gpsPoints.length) {
-    const address = getActiveAddr();
-    const routeHash = await _hashRoute(_gpsPoints).catch(() => '');
-    if (routeHash) {
-      fetch(`${API_WRITE}/api/music/telemetry/route`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          address, session_id: _musicSession.session_id,
-          route_hash: routeHash, point_count: _gpsPoints.length,
-          final: true
-        })
-      }).catch(() => {});
-    }
-    _gpsPoints = [];
-  }
+  // GPS points are local evidence only; each point was sent signed above.
+  _gpsPoints = [];
+
 
   if (_musicSession?.session_id) {
     try {
-      await fetch(`${API_WRITE}/api/music/session/end`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ session_id: _musicSession.session_id, reason: 'stop', tip_amount: 0 })
+      const session = _musicSession;
+      const signed = await _buildMusicSignedRequest('music_session_end', {
+        tenant_id: session.tenant_id,
+        app_id: session.app_id,
+        device_id: session.device_id,
+        session_id: session.session_id,
+        idempotency_key: session.end_idempotency_key || `music-end-${session.session_id}`,
       });
-    } catch {}
+      const r = await fetch(`${API_WRITE}/api/music/session/end`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ...signed,
+          address: getActiveAddr(),
+          tenant_id: session.tenant_id,
+          app_id: session.app_id,
+          device_id: session.device_id,
+          source: session.source,
+          session_id: session.session_id,
+          idempotency_key: session.end_idempotency_key || `music-end-${session.session_id}`,
+          reason: 'stop',
+          tip_amount: 0,
+        }),
+      });
+      if (!r.ok) throw new Error('Music session end failed');
+    } catch (error) {
+      console.warn('[Music] Signed session end failed', error);
+    }
   }
-  _musicSession = null;
+
+  _musicSession = null;  _musicSession = null;
 
   const np = document.getElementById('nowPlaying');
   if (np) np.style.display = 'none';

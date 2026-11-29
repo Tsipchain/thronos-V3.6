@@ -20,7 +20,9 @@
       "buildNumber": "1",
       "infoPlist": {
         "NSCameraUsageDescription": "Used to scan QR codes for receiving payments",
-        "NSFaceIDUsageDescription": "Used for secure wallet authentication"
+        "NSFaceIDUsageDescription": "Used for secure wallet authentication",
+        "NSLocationWhenInUseUsageDescription": "Used only when you enable Music route telemetry for an active listening session",
+        "UIBackgroundModes": ["audio"]
       }
     },
     "android": {
@@ -34,7 +36,9 @@
       "permissions": [
         "android.permission.CAMERA",
         "android.permission.VIBRATE",
-        "android.permission.INTERNET"
+        "android.permission.INTERNET",
+        "android.permission.ACCESS_COARSE_LOCATION",
+        "android.permission.ACCESS_FINE_LOCATION"
       ]
     },
     "web": {

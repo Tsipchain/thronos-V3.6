@@ -168,6 +168,17 @@ export default function MusicScreen({ navigation }: any) {
   const [gpsEnabled, setGpsEnabled] = useState(false);
   const [isCarMode, setIsCarMode] = useState(false);
   const gpsIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const musicDeviceIdRef = useRef<string | null>(null);
+  const sessionContextRef = useRef<{ tenant_id: string; app_id: string; device_id: string; source: string } | null>(null);
+  const sessionStartKeyRef = useRef<string | null>(null);
+  const sessionEndKeyRef = useRef<string | null>(null);
+
+  const getMusicDeviceId = useCallback(() => {
+    if (!musicDeviceIdRef.current) {
+      musicDeviceIdRef.current = `native-music-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+    }
+    return musicDeviceIdRef.current;
+  }, []);
 
   // Real audio state
   const soundRef = useRef<Audio.Sound | null>(null);
@@ -212,8 +223,9 @@ export default function MusicScreen({ navigation }: any) {
     };
   }, []);
 
-  // Start music session with GPS when playing begins
-  const startSession = useCallback(async () => {
+
+  // Start signed Music session; GPS remains evidence-only.
+  const startSession = useCallback(async (track?: Track) => {
     if (!wallet.address) return;
     try {
       const { status } = await Location.requestForegroundPermissionsAsync();
@@ -224,40 +236,97 @@ export default function MusicScreen({ navigation }: any) {
         const loc = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
         coords = { latitude: loc.coords.latitude, longitude: loc.coords.longitude };
       }
-      const res = await postJSON('/api/music/session/start', {
+      const source = isCarMode ? (Platform.OS === 'ios' ? 'carplay' : 'android_auto') : 'native';
+      const context = {
+        tenant_id: 'thronos_music',
+        app_id: 'thronos_wallet_native',
+        device_id: getMusicDeviceId(),
+        source,
+      };
+      const idempotencyKey = `music-native-start-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+      const signed = await buildWalletV1SignedRequest('music_session_start', {
+        ...context,
+        idempotency_key: idempotencyKey,
+        track_id: track?.id || '',
+        artist_address: track?.artist_address || '',
+      });
+      const res = await postJSON<any>('/api/music/session/start', {
+        ...signed,
         address: wallet.address,
+        ...context,
+        idempotency_key: idempotencyKey,
+        track_id: track?.id || '',
+        artist_address: track?.artist_address || '',
         ...coords,
+        car_context: isCarMode,
         carplay: Platform.OS === 'ios' && isCarMode,
         android_auto: Platform.OS === 'android' && isCarMode,
       });
-      if (res.session_id) setSessionId(res.session_id);
+      if (!res.session_id) throw new Error('Music session start failed');
+      setSessionId(res.session_id);
+      sessionContextRef.current = context;
+      sessionStartKeyRef.current = idempotencyKey;
+      sessionEndKeyRef.current = `music-native-end-${res.session_id}`;
 
-      // GPS telemetry every 30s while playing
       if (hasGps) {
         gpsIntervalRef.current = setInterval(async () => {
           try {
             const loc = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
-            await postJSON('/api/music/gps_telemetry', {
-              address: wallet.address,
+            const eventId = `music-native-gps-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+            const gpsSigned = await buildWalletV1SignedRequest('music_gps_telemetry', {
+              ...context,
               session_id: res.session_id,
+              event_id: eventId,
+            });
+            await postJSON('/api/music/gps_telemetry', {
+              ...gpsSigned,
+              address: wallet.address,
+              ...context,
+              session_id: res.session_id,
+              event_id: eventId,
               latitude: loc.coords.latitude,
               longitude: loc.coords.longitude,
               speed: loc.coords.speed ?? 0,
+              heading: loc.coords.heading ?? 0,
+              timestamp: new Date().toISOString(),
             });
-          } catch { /* silent */ }
+          } catch { /* telemetry is best-effort */ }
         }, 30000);
       }
-    } catch { /* silent */ }
-  }, [wallet.address, isCarMode]);
+    } catch (error) {
+      console.warn('Music signed session failed', error);
+    }
+  }, [wallet.address, isCarMode, getMusicDeviceId]);
 
   const endSession = useCallback(async () => {
     if (gpsIntervalRef.current) {
       clearInterval(gpsIntervalRef.current);
       gpsIntervalRef.current = null;
     }
-    if (sessionId && wallet.address) {
-      postJSON('/api/music/session/end', { session_id: sessionId, address: wallet.address }).catch(() => {});
+    if (!sessionId || !wallet.address || !sessionContextRef.current) return;
+    const context = sessionContextRef.current;
+    const idempotencyKey = sessionEndKeyRef.current || `music-native-end-${sessionId}`;
+    try {
+      const signed = await buildWalletV1SignedRequest('music_session_end', {
+        ...context,
+        session_id: sessionId,
+        idempotency_key: idempotencyKey,
+      });
+      await postJSON('/api/music/session/end', {
+        ...signed,
+        address: wallet.address,
+        ...context,
+        session_id: sessionId,
+        idempotency_key: idempotencyKey,
+        reason: 'stop',
+        tip_amount: 0,
+      });
       setSessionId(null);
+      sessionContextRef.current = null;
+      sessionStartKeyRef.current = null;
+      sessionEndKeyRef.current = null;
+    } catch (error) {
+      console.warn('Music signed session end failed', error);
     }
   }, [sessionId, wallet.address]);
 
@@ -658,7 +727,7 @@ export default function MusicScreen({ navigation }: any) {
       setIsPlaying(true);
       // Record play
       postJSON('/api/v1/music/play/' + track.id, { address: wallet?.address }).catch(() => {});
-      if (!sessionId) startSession();
+      if (!sessionId) startSession(track);
     } catch {
       await releasePlayableMusicUri(localUri);
     } finally {

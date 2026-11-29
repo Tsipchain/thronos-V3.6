@@ -10,6 +10,7 @@ on:
       - "tests/test_arbitrum_usdc_pool_watcher.py"
       - "tests/test_bsc_dedicated_logs_rpc.py"
       - "public/wallet-pwa/app.js"
+      - "public/wallet-pwa/sw.js"
       - "tests/test_wallet_history_dedup.mjs"
       - "thronos-wallet-app/src/components/CrossChainAssetIcon.tsx"
       - "thronos-wallet-app/src/screens/HomeScreen.tsx"
@@ -20,6 +21,7 @@ on:
       - "thronos-wallet-app/package.json"
       - "thronos-wallet-app/package-lock.json"
       - "tests/test_wallet_music_cache_contract.mjs"
+      - "tests/test_wallet_pwa_music_offline_contract.mjs"
       - "tests/test_wallet_swap_device_approval.mjs"
       - "thronos-wallet-app/src/services/api.ts"
       - "thronos-wallet-app/src/services/crossChain.ts"
@@ -40,11 +42,14 @@ jobs:
       - name: Parse wallet PWA JavaScript
         run: |
           node --check public/wallet-pwa/app.js
+          node --check public/wallet-pwa/sw.js
           node tests/test_wallet_swap_device_approval.mjs
       - name: Test chain-aware wallet history deduplication
         run: node tests/test_wallet_history_dedup.mjs
       - name: Test native wallet music cache contract
         run: node tests/test_wallet_music_cache_contract.mjs
+      - name: Test wallet PWA music offline contract
+        run: node tests/test_wallet_pwa_music_offline_contract.mjs
 
   server-syntax:
     runs-on: ubuntu-latest

@@ -1,5 +1,5 @@
 // Bump when a shell asset changes so installed PWAs fetch the new UI.
-const CACHE = 'thr-wallet-pwa-v29';
+const CACHE = 'thr-wallet-pwa-v30';
 
 const PRECACHE = [
   '/wallet-pwa/',
@@ -36,6 +36,10 @@ self.addEventListener('fetch', e => {
 
   // Never cache API calls
   if (url.pathname.startsWith('/pwa-api/') || url.pathname.startsWith('/api/')) return;
+
+  // Music is cached encrypted in IndexedDB by the page. Never place clear
+  // audio responses in Cache Storage, where another app/page could reuse them.
+  if (url.pathname.startsWith('/media/')) return;
 
   // The wallet UI must refresh when a release lands. Keep an offline fallback.
   if (PRECACHE.includes(url.pathname)) {

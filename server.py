@@ -30,7 +30,7 @@ from __future__ import annotations
 # - Real Fiat Gateway (Stripe + Bank Withdrawals) (V5.0)
 # - Admin Withdrawal Panel (V5.1)
 
-import os, json, time, hashlib, logging, secrets, random, uuid, zipfile, struct, binascii, tempfile, shutil, sqlite3, base64, hmac
+import os, json, time, hashlib, logging, secrets, random, uuid, zipfile, struct, binascii, tempfile, shutil, sqlite3, base64, hmac, math
 import sys
 import threading
 import queue
@@ -41,7 +41,7 @@ import qrcode
 import io
 import numpy as np
 import wave
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Tuple, Optional
 from PIL import Image
 
@@ -44743,6 +44743,90 @@ MUSIC_SESSIONS_FILE = os.path.join(DATA_DIR, "music_sessions.json")
 MUSIC_GPS_FILE = os.path.join(DATA_DIR, "music_gps_telemetry.json")
 
 
+
+MUSIC_TELEMETRY_TENANT_ID = "thronos_music"
+MUSIC_TELEMETRY_MAX_FIELD_LENGTH = 120
+
+
+def _music_telemetry_context(payload: dict, *, require_session: bool = False,
+                             require_idempotency: bool = False,
+                             require_event: bool = False):
+    """Validate the non-financial identity boundary for Music telemetry."""
+    if not isinstance(payload, dict):
+        return None, (jsonify({"ok": False, "error": "invalid_json_body"}), 400)
+
+    def field(name: str, required: bool = True) -> str:
+        value = payload.get(name)
+        if value is None:
+            value = ""
+        value = str(value).strip()
+        if required and not value:
+            raise ValueError(f"{name} required")
+        if len(value) > MUSIC_TELEMETRY_MAX_FIELD_LENGTH:
+            raise ValueError(f"{name} too long")
+        return value
+
+    try:
+        tenant_id = field("tenant_id")
+        app_id = field("app_id")
+        device_id = field("device_id")
+        source = field("source")
+        session_id = field("session_id", require_session)
+        idempotency_key = field("idempotency_key", require_idempotency)
+        event_id = field("event_id", require_event)
+    except ValueError as exc:
+        return None, (jsonify({"ok": False, "error": str(exc)}), 400)
+
+    if tenant_id != MUSIC_TELEMETRY_TENANT_ID:
+        return None, (jsonify({"ok": False, "error": "invalid_music_tenant"}), 403)
+    return {
+        "tenant_id": tenant_id,
+        "app_id": app_id,
+        "device_id": device_id,
+        "source": source,
+        "session_id": session_id,
+        "idempotency_key": idempotency_key,
+        "event_id": event_id,
+    }, None
+
+
+def _music_coordinate(value, *, minimum: float, maximum: float, name: str):
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        raise ValueError(f"{name} invalid")
+    if not math.isfinite(number) or number < minimum or number > maximum:
+        raise ValueError(f"{name} invalid")
+    return number
+
+
+def _music_hash(value: dict) -> str:
+    encoded = json.dumps(value, sort_keys=True, separators=(",", ":"), default=str)
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
+def _music_track_and_artist(track_id: str):
+    if not track_id:
+        return None, ""
+    registry = load_music_registry()
+    for track in registry.get("tracks", []):
+        candidate_id = str(track.get("id") or track.get("track_id") or "").strip()
+        if candidate_id == track_id:
+            artist = str(track.get("artist_address") or track.get("artist") or "").strip()
+            return track, artist
+    return None, ""
+
+
+def _music_source_route_hash(context: dict) -> str:
+    return _music_hash({
+        "tenant_id": context["tenant_id"],
+        "app_id": context["app_id"],
+        "device_id": context["device_id"],
+        "source": context["source"],
+        "path": request.path,
+    })
+
+
 def _proxy_music_request(path: str, payload: dict | None = None, timeout: int = 2):
     if not READ_ONLY:
         return None
@@ -44760,198 +44844,270 @@ def _proxy_music_request(path: str, payload: dict | None = None, timeout: int = 
         return None
 
 
+
 @app.route("/api/music/session/start", methods=["POST"])
 def api_music_session_start():
-    """
-    Start music session with optional GPS tracking.
-
-    Payload:
-    - address: Wallet address (required)
-    - track_id: Track being played (optional)
-    - artist_address: Artist wallet (optional)
-    - gps_lat: Initial GPS latitude (optional)
-    - gps_lng: Initial GPS longitude (optional)
-    - source: Session source (default: "modal")
-
-    DB Integration: Tracks music plays in music_plays table for telemetry
-    """
-    payload = request.get_json() or {}
+    payload = request.get_json(silent=True) or {}
+    address, auth_error = _music_signed_json_auth(payload, "music_session_start")
+    if auth_error:
+        return auth_error
+    context, context_error = _music_telemetry_context(payload, require_idempotency=True)
+    if context_error:
+        return context_error
     if READ_ONLY:
         response = _proxy_music_request("/api/music/session/start", payload)
         if response is not None:
             return jsonify(response.json()), response.status_code
 
-    address = (payload.get("address") or "").strip()
-    track_id = (payload.get("track_id") or "").strip()
-    artist_address = (payload.get("artist_address") or "").strip()
-    gps_lat = payload.get("gps_lat")
-    gps_lng = payload.get("gps_lng")
-
-    session_id = f"MUSIC-{int(time.time())}-{secrets.token_hex(4)}"
-
-    # Legacy: Save to JSON file (backward compatibility)
+    track_id = str(payload.get("track_id") or "").strip()
+    supplied_artist = str(payload.get("artist_address") or "").strip()
+    track, registered_artist = _music_track_and_artist(track_id)
+    if track_id and track is None:
+        return jsonify({"ok": False, "error": "unknown_track"}), 404
+    if track_id and supplied_artist and registered_artist and supplied_artist.upper() != registered_artist.upper():
+        return jsonify({"ok": False, "error": "track_artist_mismatch"}), 403
+    artist_address = registered_artist or supplied_artist
+    request_hash = _music_hash({
+        "address": address.upper(),
+        "track_id": track_id,
+        "artist_address": artist_address.upper(),
+        **context,
+        "gps_lat": payload.get("gps_lat", payload.get("latitude")),
+        "gps_lng": payload.get("gps_lng", payload.get("longitude")),
+        "carplay": bool(payload.get("carplay")),
+        "android_auto": bool(payload.get("android_auto")),
+    })
     sessions = load_json(MUSIC_SESSIONS_FILE, [])
-    sessions.append({
+    for existing in sessions:
+        if (existing.get("address") or "").upper() == address.upper() and existing.get("idempotency_key") == context["idempotency_key"]:
+            if existing.get("request_hash") != request_hash:
+                return jsonify({"ok": False, "error": "session_idempotency_conflict"}), 409
+            return jsonify({
+                "ok": True,
+                "session_id": existing["session_id"],
+                "tenant_id": existing.get("tenant_id"),
+                "app_id": existing.get("app_id"),
+                "device_id": existing.get("device_id"),
+                "source": existing.get("source"),
+                "source_route_hash": existing.get("source_route_hash"),
+                "idempotent_replay": True,
+            }), 200
+
+    now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+    session_id = f"MUSIC-{int(time.time())}-{secrets.token_hex(4)}"
+    session = {
         "session_id": session_id,
         "address": address,
         "track_id": track_id,
         "artist_address": artist_address,
-        "started_at": time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime()),
-        "source": payload.get("source", "modal"),
+        "tenant_id": context["tenant_id"],
+        "app_id": context["app_id"],
+        "device_id": context["device_id"],
+        "source": context["source"],
+        "source_route_hash": _music_source_route_hash(context),
+        "idempotency_key": context["idempotency_key"],
+        "request_hash": request_hash,
+        "started_at": now,
+        "server_started_at": now,
         "user_agent": request.headers.get("User-Agent", ""),
-        "gps_lat": gps_lat,
-        "gps_lng": gps_lng,
-    })
+        "gps_lat": payload.get("gps_lat", payload.get("latitude")),
+        "gps_lng": payload.get("gps_lng", payload.get("longitude")),
+        "car_context": bool(payload.get("car_context") or payload.get("carplay") or payload.get("android_auto")),
+    }
+    sessions.append(session)
     save_json(MUSIC_SESSIONS_FILE, sessions)
-
-    # NEW: Track in DB for GPS/Music telemetry
     if track_id and address:
         try:
             _track_music_play(
                 track_id=track_id,
                 wallet_address=address,
                 artist_address=artist_address or None,
-                gps_lat=gps_lat,
-                gps_lng=gps_lng,
+                gps_lat=session["gps_lat"],
+                gps_lng=session["gps_lng"],
             )
-        except Exception as e:
-            logger.warning(f"Failed to track music play in DB: {e}")
-
-    return jsonify({"ok": True, "session_id": session_id}), 200
+        except Exception as exc:
+            logger.warning("[MUSIC] Failed to track session play: %s", exc)
+    return jsonify({
+        "ok": True,
+        "session_id": session_id,
+        "tenant_id": context["tenant_id"],
+        "app_id": context["app_id"],
+        "device_id": context["device_id"],
+        "source": context["source"],
+        "source_route_hash": session["source_route_hash"],
+    }), 200
 
 
 @app.route("/api/music/session/end", methods=["POST"])
 def api_music_session_end():
-    """
-    End music session and record tip amount.
-
-    Payload:
-    - session_id: Music session ID (required)
-    - reason: End reason (optional, default: "modal_close")
-    - tip_amount: Tip amount in THR (optional, default: 0.0)
-
-    DB Integration: Updates music_plays record with tip_amount and duration
-    """
-    payload = request.get_json() or {}
+    payload = request.get_json(silent=True) or {}
+    address, auth_error = _music_signed_json_auth(payload, "music_session_end")
+    if auth_error:
+        return auth_error
+    context, context_error = _music_telemetry_context(payload, require_session=True, require_idempotency=True)
+    if context_error:
+        return context_error
+    try:
+        tip_amount = float(payload.get("tip_amount", 0.0) or 0.0)
+    except (TypeError, ValueError):
+        return jsonify({"ok": False, "error": "tip_amount_not_supported"}), 400
+    if tip_amount != 0.0:
+        return jsonify({"ok": False, "error": "tip_amount_not_supported"}), 400
     if READ_ONLY:
         response = _proxy_music_request("/api/music/session/end", payload)
         if response is not None:
             return jsonify(response.json()), response.status_code
 
-    session_id = (payload.get("session_id") or "").strip()
-    if not session_id:
-        return jsonify({"ok": False, "error": "session_id required"}), 400
-
-    # Legacy: Update JSON file (backward compatibility)
     sessions = load_json(MUSIC_SESSIONS_FILE, [])
-    session_found = None
-    for session in sessions:
-        if session.get("session_id") == session_id and not session.get("ended_at"):
-            ended_at = time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime())
-            session["ended_at"] = ended_at
-            session["ended_reason"] = payload.get("reason", "modal_close")
-            session_found = session
-            break
-    save_json(MUSIC_SESSIONS_FILE, sessions)
+    session = next((item for item in sessions if item.get("session_id") == context["session_id"]), None)
+    if not session:
+        return jsonify({"ok": False, "error": "session_not_found"}), 404
+    if (session.get("address") or "").upper() != address.upper():
+        return jsonify({"ok": False, "error": "session_owner_mismatch"}), 403
+    for key in ("tenant_id", "app_id", "device_id", "source"):
+        if session.get(key) != context[key]:
+            return jsonify({"ok": False, "error": "session_context_mismatch"}), 403
 
-    # NEW: Update DB with tip amount and duration
-    if session_found:
-        track_id = session_found.get("track_id")
-        address = session_found.get("address")
-        tip_amount = float(payload.get("tip_amount", 0.0))
+    request_hash = _music_hash({
+        "session_id": context["session_id"],
+        **context,
+        "reason": str(payload.get("reason") or "modal_close"),
+        "tip_amount": 0.0,
+    })
+    if session.get("ended_at"):
+        if session.get("end_idempotency_key") == context["idempotency_key"] and session.get("end_request_hash") == request_hash:
+            return jsonify({"ok": True, "session_id": context["session_id"], "idempotent_replay": True}), 200
+        return jsonify({"ok": False, "error": "session_already_ended"}), 409
 
-        # Calculate session duration
+    ended_at = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+    session["ended_at"] = ended_at
+    session["server_ended_at"] = ended_at
+    session["ended_reason"] = str(payload.get("reason") or "modal_close")[:MUSIC_TELEMETRY_MAX_FIELD_LENGTH]
+    session["end_idempotency_key"] = context["idempotency_key"]
+    session["end_request_hash"] = request_hash
+    try:
+        started_dt = datetime.fromisoformat(str(session.get("server_started_at") or "").replace("Z", "+00:00"))
+        ended_dt = datetime.fromisoformat(ended_at.replace("Z", "+00:00"))
+        duration_seconds = max(0, int((ended_dt - started_dt).total_seconds()))
+    except (TypeError, ValueError, OverflowError):
         duration_seconds = None
+    save_json(MUSIC_SESSIONS_FILE, sessions)
+    if session.get("track_id") and session.get("address"):
         try:
-            started_at = session_found.get("started_at")
-            ended_at = session_found.get("ended_at")
-            if started_at and ended_at:
-                start_time = time.mktime(time.strptime(started_at, "%Y-%m-%d %H:%M:%S UTC"))
-                end_time = time.mktime(time.strptime(ended_at, "%Y-%m-%d %H:%M:%S UTC"))
-                duration_seconds = int(end_time - start_time)
-        except Exception as e:
-            logger.warning(f"Failed to calculate session duration: {e}")
-
-        # Update music play record with tip and duration
-        if track_id and address:
-            try:
-                _update_music_play_tip(track_id, address, tip_amount, duration_seconds)
-            except Exception as e:
-                logger.warning(f"Failed to update music play tip in DB: {e}")
-
-    return jsonify({"ok": True, "session_id": session_id}), 200
+            _update_music_play_tip(session["track_id"], session["address"], 0.0, duration_seconds)
+        except Exception as exc:
+            logger.warning("[MUSIC] Failed to update session duration: %s", exc)
+    return jsonify({"ok": True, "session_id": context["session_id"], "duration_seconds": duration_seconds}), 200
 
 
 @app.route("/api/music/gps_telemetry", methods=["POST"])
 def api_music_gps_telemetry():
-    """
-    Submit GPS telemetry during music playback.
-
-    Payload:
-    - session_id: Music session ID
-    - address: Wallet address
-    - track_id: Currently playing track (optional)
-    - artist_address: Artist wallet (optional)
-    - latitude: GPS latitude (required)
-    - longitude: GPS longitude (required)
-    - altitude: GPS altitude (optional)
-    - speed: GPS speed (optional)
-    - heading: GPS heading (optional)
-
-    DB Integration: Creates new music_plays entry with GPS coords
-    """
-    payload = request.get_json() or {}
+    payload = request.get_json(silent=True) or {}
+    address, auth_error = _music_signed_json_auth(payload, "music_gps_telemetry")
+    if auth_error:
+        return auth_error
+    context, context_error = _music_telemetry_context(payload, require_session=True, require_event=True)
+    if context_error:
+        return context_error
     if READ_ONLY:
         response = _proxy_music_request("/api/music/gps_telemetry", payload)
         if response is not None:
             return jsonify(response.json()), response.status_code
 
-    latitude = payload.get("latitude")
-    longitude = payload.get("longitude")
-    if latitude is None or longitude is None:
-        return jsonify({"ok": False, "error": "latitude and longitude required"}), 400
+    sessions = load_json(MUSIC_SESSIONS_FILE, [])
+    session = next((item for item in sessions if item.get("session_id") == context["session_id"]), None)
+    if not session:
+        return jsonify({"ok": False, "error": "session_not_found"}), 404
+    if (session.get("address") or "").upper() != address.upper():
+        return jsonify({"ok": False, "error": "session_owner_mismatch"}), 403
+    for key in ("tenant_id", "app_id", "device_id", "source"):
+        if session.get(key) != context[key]:
+            return jsonify({"ok": False, "error": "session_context_mismatch"}), 403
+    if session.get("ended_at"):
+        return jsonify({"ok": False, "error": "session_ended"}), 409
+    try:
+        latitude = _music_coordinate(payload.get("latitude"), minimum=-90, maximum=90, name="latitude")
+        longitude = _music_coordinate(payload.get("longitude"), minimum=-180, maximum=180, name="longitude")
+    except ValueError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
 
+    track_id = str(session.get("track_id") or "")
+    artist_address = str(session.get("artist_address") or "")
+    request_hash = _music_hash({
+        "session_id": context["session_id"],
+        "event_id": context["event_id"],
+        "latitude": latitude,
+        "longitude": longitude,
+        "altitude": payload.get("altitude"),
+        "speed": payload.get("speed"),
+        "heading": payload.get("heading"),
+        "tenant_id": context["tenant_id"],
+        "app_id": context["app_id"],
+        "device_id": context["device_id"],
+        "source": context["source"],
+    })
+    gps_data = load_json(MUSIC_GPS_FILE, [])
+    existing = next((item for item in gps_data if item.get("session_id") == context["session_id"] and item.get("event_id") == context["event_id"]), None)
+    if existing:
+        if existing.get("request_hash") != request_hash:
+            return jsonify({"ok": False, "error": "telemetry_event_conflict"}), 409
+        return jsonify({
+            "ok": True,
+            "entry_id": existing["entry_id"],
+            "session_id": context["session_id"],
+            "telemetry_hash": existing.get("telemetry_hash"),
+            "session_gps_points": sum(1 for item in gps_data if item.get("session_id") == context["session_id"]),
+            "artist_reward_paid": 0.0,
+            "idempotent_replay": True,
+        }), 200
+
+    ts_now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
     entry_id = f"MUSIC-GPS-{int(time.time())}-{secrets.token_hex(4)}"
-    ts_now = time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime())
-    session_id = payload.get("session_id") or f"MSESS-{int(time.time())}-{secrets.token_hex(4)}"
-    address = (payload.get("address") or "").strip()
-    track_id = payload.get("track_id")
-    artist_address = (payload.get("artist_address") or "").strip()
-
-    # Build GPS entry
     entry = {
-        "session_id": session_id,
+        "session_id": context["session_id"],
         "address": address,
+        "tenant_id": context["tenant_id"],
+        "app_id": context["app_id"],
+        "device_id": context["device_id"],
+        "source": context["source"],
+        "event_id": context["event_id"],
         "latitude": latitude,
         "longitude": longitude,
         "altitude": payload.get("altitude"),
         "speed": payload.get("speed"),
         "heading": payload.get("heading"),
         "timestamp": payload.get("timestamp") or ts_now,
+        "server_timestamp": ts_now,
         "entry_id": entry_id,
         "track_id": track_id,
+        "artist_address": artist_address,
+        "request_hash": request_hash,
     }
-    gps_data = load_json(MUSIC_GPS_FILE, [])
+    entry["telemetry_hash"] = _music_hash({
+        "entry_id": entry_id,
+        "session_id": context["session_id"],
+        "event_id": context["event_id"],
+        "address": address.upper(),
+        "latitude": latitude,
+        "longitude": longitude,
+        "server_timestamp": ts_now,
+    })
     gps_data.append(entry)
     if len(gps_data) > 1000:
         gps_data = gps_data[-1000:]
     save_json(MUSIC_GPS_FILE, gps_data)
 
-    # Hash the GPS data point for IoT chain verification
-    telemetry_payload = f"{address}:{latitude}:{longitude}:{entry.get('altitude','')}:{entry.get('speed','')}:{ts_now}"
-    telemetry_hash = hashlib.sha256(telemetry_payload.encode()).hexdigest()
-
-    # Record telemetry hash on IoT chain for ASIC verification
     chain = load_json(CHAIN_FILE, [])
-    iot_tx = {
+    chain.append({
         "type": "iot_telemetry",
         "kind": "music_gps_telemetry",
         "category": "iot",
-        "from": address or "anonymous",
+        "from": address,
         "to": AI_WALLET_ADDRESS,
         "amount": 0,
-        "telemetry_hash": telemetry_hash,
-        "session_id": session_id,
+        "telemetry_hash": entry["telemetry_hash"],
+        "session_id": context["session_id"],
+        "event_id": context["event_id"],
         "track_id": track_id,
         "timestamp": ts_now,
         "tx_id": entry_id,
@@ -44961,91 +45117,39 @@ def api_music_gps_telemetry():
             "data_type": "music_gps_telemetry",
             "lat": latitude,
             "lng": longitude,
-            "telemetry_hash": telemetry_hash,
-            "session_id": session_id,
-        }
-    }
-    chain.append(iot_tx)
+            "telemetry_hash": entry["telemetry_hash"],
+            "tenant_id": context["tenant_id"],
+            "app_id": context["app_id"],
+            "device_id": context["device_id"],
+            "source": context["source"],
+            "session_id": context["session_id"],
+            "event_id": context["event_id"],
+            "reward_settlement": "not_in_telemetry",
+        },
+    })
     save_json(CHAIN_FILE, chain)
-
-    # Record T2E training contribution (route data for autopilot AI)
-    if address:
+    try:
         record_training_contribution(
             device_id=f"LISTENER-{address[:16]}",
             wallet_address=address,
             data_type="music_telemetry",
             data_points=1,
-            gps_data={"lat": latitude, "lng": longitude, "speed": payload.get("speed"), "heading": payload.get("heading")}
+            gps_data={"lat": latitude, "lng": longitude, "speed": payload.get("speed"), "heading": payload.get("heading")},
         )
-
-    # Track music play in DB if track info provided
+    except Exception as exc:
+        logger.warning("[MUSIC] Failed to record training contribution: %s", exc)
     if track_id and address:
         try:
-            _track_music_play(
-                track_id=track_id,
-                wallet_address=address,
-                artist_address=artist_address,
-                gps_lat=float(latitude),
-                gps_lng=float(longitude),
-            )
-        except Exception as e:
-            logger.warning(f"Failed to track GPS telemetry in DB: {e}")
-
-    # Count session GPS points - reward artist from plays when enough accumulate
-    session_points = sum(1 for g in gps_data if g.get("session_id") == session_id)
-    artist_reward_paid = 0.0
-    PLAY_ROYALTY = 0.0001  # THR per play/session tick
-
-    # Every 10 GPS samples in a session = 1 play reward to artist
-    if session_points > 0 and session_points % 10 == 0 and artist_address and track_id:
-        try:
-            ledger = load_json(LEDGER_FILE, {})
-            ai_balance = float(ledger.get(AI_WALLET_ADDRESS, 0))
-            if ai_balance >= PLAY_ROYALTY:
-                ledger[AI_WALLET_ADDRESS] = round(ai_balance - PLAY_ROYALTY, 6)
-                ledger[artist_address] = round(float(ledger.get(artist_address, 0)) + PLAY_ROYALTY, 6)
-                save_json(LEDGER_FILE, ledger)
-                artist_reward_paid = PLAY_ROYALTY
-
-                # Record artist play reward on chain
-                reward_tx = {
-                    "type": "music_royalty",
-                    "kind": "music_royalty",
-                    "category": "music_royalty",
-                    "from": AI_WALLET_ADDRESS,
-                    "to": artist_address,
-                    "amount": PLAY_ROYALTY,
-                    "track_id": track_id,
-                    "session_id": session_id,
-                    "timestamp": ts_now,
-                    "tx_id": f"PLAY-REWARD-{int(time.time())}-{secrets.token_hex(4)}",
-                    "status": "confirmed",
-                    "thr_address": artist_address,
-                    "note": f"Play royalty from music telemetry session",
-                    "meta": {
-                        "track_id": track_id,
-                        "session_id": session_id,
-                        "session_gps_points": session_points,
-                        "royalty_type": "play_reward",
-                        "pool_source": "AI_WALLET",
-                        "listener": address,
-                    }
-                }
-                chain = load_json(CHAIN_FILE, [])
-                chain.append(reward_tx)
-                save_json(CHAIN_FILE, chain)
-                persist_normalized_tx(reward_tx)
-                logger.info(f"[MUSIC_TELEMETRY] Play reward {PLAY_ROYALTY} THR to artist {artist_address} (session {session_id}, {session_points} points)")
-        except Exception as e:
-            logger.warning(f"Failed to pay play royalty: {e}")
-
+            _track_music_play(track_id=track_id, wallet_address=address, artist_address=artist_address or None, gps_lat=latitude, gps_lng=longitude)
+        except Exception as exc:
+            logger.warning("[MUSIC] Failed to track GPS play: %s", exc)
     return jsonify({
         "ok": True,
         "entry_id": entry_id,
-        "session_id": session_id,
-        "telemetry_hash": telemetry_hash,
-        "session_gps_points": session_points,
-        "artist_reward_paid": artist_reward_paid,
+        "session_id": context["session_id"],
+        "telemetry_hash": entry["telemetry_hash"],
+        "session_gps_points": sum(1 for item in gps_data if item.get("session_id") == context["session_id"]),
+        "artist_reward_paid": 0.0,
     }), 200
 
 

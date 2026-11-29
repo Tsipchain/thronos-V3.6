@@ -211,7 +211,10 @@ export type MusicWalletAction =
   | 'music_playlist_add'
   | 'music_playlist_remove'
   | 'music_offline_save'
-  | 'music_offline_remove';
+  | 'music_offline_remove'
+  | 'music_session_start'
+  | 'music_session_end'
+  | 'music_gps_telemetry';
 export interface MusicArtistSignedRequest {
   canonical_v1_address: string;
   public_key: string;
@@ -365,16 +368,66 @@ export async function getOfflineTracks(address: string): Promise<{ tracks: Music
   return request(`/api/music/offline/${address}`);
 }
 
-export async function startMusicSession(params: { address: string; latitude?: number; longitude?: number; carplay?: boolean; android_auto?: boolean }): Promise<{ session_id: string; success: boolean }> {
-  return request('/api/music/session/start', { method: 'POST', body: JSON.stringify(params) });
+
+export async function startMusicSession(params: {
+  signed: MusicArtistSignedRequest;
+  address: string;
+  tenant_id: string;
+  app_id: string;
+  device_id: string;
+  source: string;
+  idempotency_key: string;
+  track_id?: string;
+  artist_address?: string;
+  latitude?: number;
+  longitude?: number;
+  carplay?: boolean;
+  android_auto?: boolean;
+}): Promise<{ session_id: string; success: boolean; ok?: boolean }> {
+  return request('/api/music/session/start', {
+    method: 'POST',
+    body: JSON.stringify({ ...params.signed, ...params }),
+  });
 }
 
-export async function endMusicSession(sessionId: string, address: string): Promise<{ success: boolean; plays: number; rewards?: number }> {
-  return request('/api/music/session/end', { method: 'POST', body: JSON.stringify({ session_id: sessionId, address }) });
+export async function endMusicSession(params: {
+  signed: MusicArtistSignedRequest;
+  address: string;
+  tenant_id: string;
+  app_id: string;
+  device_id: string;
+  source: string;
+  session_id: string;
+  idempotency_key: string;
+  reason?: string;
+  tip_amount?: number;
+}): Promise<{ success: boolean; session_id?: string; ok?: boolean }> {
+  return request('/api/music/session/end', {
+    method: 'POST',
+    body: JSON.stringify({ ...params.signed, ...params }),
+  });
 }
 
-export async function submitMusicGpsTelemetry(params: { address: string; session_id: string; latitude: number; longitude: number; speed?: number }): Promise<{ success: boolean }> {
-  return request('/api/music/gps_telemetry', { method: 'POST', body: JSON.stringify(params) });
+export async function submitMusicGpsTelemetry(params: {
+  signed: MusicArtistSignedRequest;
+  address: string;
+  tenant_id: string;
+  app_id: string;
+  device_id: string;
+  source: string;
+  session_id: string;
+  event_id: string;
+  latitude: number;
+  longitude: number;
+  altitude?: number;
+  speed?: number;
+  heading?: number;
+  timestamp?: string;
+}): Promise<{ success: boolean; ok?: boolean }> {
+  return request('/api/music/gps_telemetry', {
+    method: 'POST',
+    body: JSON.stringify({ ...params.signed, ...params }),
+  });
 }
 
 export async function getMusicEarnings(address: string): Promise<{ stats: { total_tracks: number; total_plays: number; total_earnings_thr: number }; artist?: { name: string; bio?: string }; tracks?: any[] }> {

@@ -32,7 +32,10 @@ export type MusicWalletAction =
   | 'music_playlist_add'
   | 'music_playlist_remove'
   | 'music_offline_save'
-  | 'music_offline_remove';
+  | 'music_offline_remove'
+  | 'music_session_start'
+  | 'music_session_end'
+  | 'music_gps_telemetry';
 
 export interface WalletV1SignedRequest {
   canonical_v1_address: string;

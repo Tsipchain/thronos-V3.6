@@ -2,16 +2,19 @@ import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   View, Text, StyleSheet, FlatList, TouchableOpacity, ScrollView,
   RefreshControl, ActivityIndicator, Modal, Animated, Dimensions, Platform,
-  Image,
+  Image, TextInput, Alert,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
 import * as Location from 'expo-location';
 import { Audio } from 'expo-av';
+import * as DocumentPicker from 'expo-document-picker';
 import { COLORS, SPACING, FONT_SIZES, BORDER_RADIUS } from '../constants/theme';
 import { useStore } from '../store/useStore';
 import { CONFIG } from '../constants/config';
+import { buildWalletV1SignedRequest } from '../services/signing';
+import { registerMusicArtist, uploadMusicTrack } from '../services/api';
 
 const { width: SCREEN_W } = Dimensions.get('window');
 
@@ -47,6 +50,13 @@ interface ArtistStats {
   total_plays: number;
   total_earnings_thr: number;
 }
+
+type UploadAsset = {
+  uri: string;
+  name: string;
+  mimeType?: string;
+  size?: number;
+};
 
 // ── API Helpers ──────────────────────────────────────────────────────────────
 
@@ -111,6 +121,17 @@ export default function MusicScreen({ navigation }: any) {
     total_tracks: 0, total_plays: 0, total_earnings_thr: 0,
   });
   const [artistName, setArtistName] = useState<string>('');
+  const [artistStudioVisible, setArtistStudioVisible] = useState(false);
+  const [artistFormName, setArtistFormName] = useState('');
+  const [artistBio, setArtistBio] = useState('');
+  const [uploadTitle, setUploadTitle] = useState('');
+  const [uploadGenre, setUploadGenre] = useState('');
+  const [uploadDescription, setUploadDescription] = useState('');
+  const [uploadStatus, setUploadStatus] = useState<'draft' | 'published'>('draft');
+  const [audioAsset, setAudioAsset] = useState<UploadAsset | null>(null);
+  const [coverAsset, setCoverAsset] = useState<UploadAsset | null>(null);
+  const [uploadIdempotencyKey, setUploadIdempotencyKey] = useState('');
+  const [uploading, setUploading] = useState(false);
 
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [gpsEnabled, setGpsEnabled] = useState(false);
@@ -247,6 +268,111 @@ export default function MusicScreen({ navigation }: any) {
     await loadData();
     setRefreshing(false);
   }, [loadData]);
+
+  const openArtistStudio = () => {
+    if (!wallet.address) {
+      Alert.alert('Wallet required', 'Connect and unlock the Wallet V1 signer before uploading music.');
+      return;
+    }
+    setArtistFormName(artistName);
+    setArtistBio('');
+    setUploadTitle('');
+    setUploadGenre('');
+    setUploadDescription('');
+    setUploadStatus('draft');
+    setAudioAsset(null);
+    setCoverAsset(null);
+    setUploadIdempotencyKey(`music-upload-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`);
+    setArtistStudioVisible(true);
+  };
+
+  const pickMusicAsset = async (kind: 'audio' | 'cover') => {
+    try {
+      const result = await DocumentPicker.getDocumentAsync({
+        type: kind === 'audio' ? 'audio/*' : 'image/*',
+        copyToCacheDirectory: true,
+        multiple: false,
+      });
+      if (result.canceled || !result.assets?.[0]) return;
+
+      const selected = result.assets[0];
+      const name = selected.name || (kind === 'audio' ? 'track.mp3' : 'cover.jpg');
+      const valid = kind === 'audio'
+        ? /\.(mp3|wav|ogg|flac|m4a)$/i.test(name)
+        : /\.(jpg|jpeg|png|webp)$/i.test(name);
+      if (!valid) {
+        Alert.alert('Unsupported file', kind === 'audio'
+          ? 'Choose an MP3, WAV, OGG, FLAC or M4A file.'
+          : 'Choose a JPG, PNG or WEBP cover image.');
+        return;
+      }
+
+      const asset: UploadAsset = {
+        uri: selected.uri,
+        name,
+        mimeType: selected.mimeType || undefined,
+        size: selected.size,
+      };
+      if (kind === 'audio') setAudioAsset(asset);
+      else setCoverAsset(asset);
+    } catch {
+      Alert.alert('File picker', 'Could not open the device file picker.');
+    }
+  };
+
+  const submitArtistUpload = async () => {
+    const name = artistFormName.trim();
+    const title = uploadTitle.trim();
+    if (!wallet.address) return Alert.alert('Wallet required', 'Connect your Wallet V1 first.');
+    if (!name) return Alert.alert('Artist name required', 'Add the artist or project name.');
+    if (!title) return Alert.alert('Track title required', 'Add a title before uploading.');
+    if (!audioAsset) return Alert.alert('Audio required', 'Choose the audio file to upload.');
+
+    setUploading(true);
+    try {
+      const profileSigned = await buildWalletV1SignedRequest('music_artist_profile', {
+        name,
+        bio: artistBio.trim(),
+      });
+      await registerMusicArtist({ signed: profileSigned, name, bio: artistBio.trim() });
+
+      const signed = await buildWalletV1SignedRequest('music_upload', {
+        title,
+        genre: uploadGenre.trim() || 'Other',
+        description: uploadDescription.trim(),
+        status: uploadStatus,
+      });
+      const result = await uploadMusicTrack({
+        signed,
+        idempotencyKey: uploadIdempotencyKey,
+        title,
+        genre: uploadGenre.trim() || 'Other',
+        description: uploadDescription.trim(),
+        status: uploadStatus,
+        audio: {
+          uri: audioAsset.uri,
+          name: audioAsset.name,
+          type: audioAsset.mimeType || 'application/octet-stream',
+        },
+        cover: coverAsset ? {
+          uri: coverAsset.uri,
+          name: coverAsset.name,
+          type: coverAsset.mimeType || 'image/jpeg',
+        } : undefined,
+      });
+      if (!result?.track) throw new Error(result?.error || 'The upload was not accepted.');
+
+      setArtistStudioVisible(false);
+      await loadData();
+      Alert.alert('Upload accepted', uploadStatus === 'draft'
+        ? 'The track was saved as a draft in your artist profile.'
+        : 'The track was uploaded and published.');
+    } catch (error: any) {
+      Alert.alert('Upload failed', error?.message || 'The signed upload could not be completed.');
+    } finally {
+      setUploading(false);
+    }
+  };
 
   // ── Audio Playback ───────────────────────────────────────────────────────────
 
@@ -524,6 +650,9 @@ export default function MusicScreen({ navigation }: any) {
           >
             <Ionicons name="car" size={18} color={isCarMode ? COLORS.gold : COLORS.textMuted} />
           </TouchableOpacity>
+          <TouchableOpacity style={styles.uploadHeaderBtn} onPress={openArtistStudio}>
+            <Ionicons name="cloud-upload-outline" size={20} color={COLORS.gold} />
+          </TouchableOpacity>
           <TouchableOpacity>
             <Ionicons name="search" size={22} color={COLORS.textSecondary} />
           </TouchableOpacity>
@@ -646,6 +775,150 @@ export default function MusicScreen({ navigation }: any) {
         </View>
       )}
 
+      {/* Artist upload modal.  Uploads are signed locally and begin as drafts. */}
+      <Modal
+        visible={artistStudioVisible}
+        transparent
+        animationType="slide"
+        onRequestClose={() => { if (!uploading) setArtistStudioVisible(false); }}
+      >
+        <View style={styles.modalOverlay}>
+          <View style={styles.artistModal}>
+            <ScrollView contentContainerStyle={styles.artistForm} keyboardShouldPersistTaps="handled">
+              <View style={styles.artistModalHeader}>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.artistModalTitle}>Artist Studio</Text>
+                  <Text style={styles.artistModalSubtitle}>Signed locally • no private key leaves the device</Text>
+                </View>
+                <TouchableOpacity
+                  disabled={uploading}
+                  onPress={() => setArtistStudioVisible(false)}
+                  style={styles.modalCloseBtn}
+                >
+                  <Ionicons name="close" size={22} color={COLORS.textSecondary} />
+                </TouchableOpacity>
+              </View>
+
+              <Text style={styles.uploadLabel}>Artist / project name</Text>
+              <TextInput
+                style={styles.uploadInput}
+                value={artistFormName}
+                onChangeText={setArtistFormName}
+                placeholder="Your artist name"
+                placeholderTextColor={COLORS.textMuted}
+                editable={!uploading}
+              />
+
+              <Text style={styles.uploadLabel}>Bio (optional)</Text>
+              <TextInput
+                style={[styles.uploadInput, styles.uploadMultiline]}
+                value={artistBio}
+                onChangeText={setArtistBio}
+                placeholder="A short artist bio"
+                placeholderTextColor={COLORS.textMuted}
+                multiline
+                editable={!uploading}
+              />
+
+              <Text style={styles.uploadLabel}>Track title</Text>
+              <TextInput
+                style={styles.uploadInput}
+                value={uploadTitle}
+                onChangeText={setUploadTitle}
+                placeholder="Track title"
+                placeholderTextColor={COLORS.textMuted}
+                editable={!uploading}
+              />
+
+              <View style={styles.uploadTwoColumns}>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.uploadLabel}>Genre</Text>
+                  <TextInput
+                    style={styles.uploadInput}
+                    value={uploadGenre}
+                    onChangeText={setUploadGenre}
+                    placeholder="Genre"
+                    placeholderTextColor={COLORS.textMuted}
+                    editable={!uploading}
+                  />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.uploadLabel}>Visibility</Text>
+                  <View style={styles.statusRow}>
+                    {(['draft', 'published'] as const).map((status) => (
+                      <TouchableOpacity
+                        key={status}
+                        disabled={uploading}
+                        style={[styles.statusBtn, uploadStatus === status && styles.statusBtnActive]}
+                        onPress={() => setUploadStatus(status)}
+                      >
+                        <Text style={[styles.statusBtnText, uploadStatus === status && styles.statusBtnTextActive]}>
+                          {status === 'draft' ? 'Draft' : 'Live'}
+                        </Text>
+                      </TouchableOpacity>
+                    ))}
+                  </View>
+                </View>
+              </View>
+
+              <Text style={styles.uploadLabel}>Description (optional)</Text>
+              <TextInput
+                style={[styles.uploadInput, styles.uploadMultiline]}
+                value={uploadDescription}
+                onChangeText={setUploadDescription}
+                placeholder="Description or release notes"
+                placeholderTextColor={COLORS.textMuted}
+                multiline
+                editable={!uploading}
+              />
+
+              <TouchableOpacity
+                disabled={uploading}
+                style={styles.filePicker}
+                onPress={() => pickMusicAsset('audio')}
+              >
+                <Ionicons name="musical-note" size={20} color={COLORS.gold} />
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.filePickerText}>Choose audio</Text>
+                  <Text style={styles.fileName} numberOfLines={1}>
+                    {audioAsset?.name || 'MP3, WAV, OGG, FLAC or M4A'}
+                  </Text>
+                </View>
+                <Ionicons name="chevron-forward" size={18} color={COLORS.textMuted} />
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                disabled={uploading}
+                style={styles.filePicker}
+                onPress={() => pickMusicAsset('cover')}
+              >
+                <Ionicons name="image-outline" size={20} color={COLORS.primaryLight} />
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.filePickerText}>Choose cover (optional)</Text>
+                  <Text style={styles.fileName} numberOfLines={1}>
+                    {coverAsset?.name || 'JPG, PNG or WEBP'}
+                  </Text>
+                </View>
+                <Ionicons name="chevron-forward" size={18} color={COLORS.textMuted} />
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                disabled={uploading}
+                style={[styles.uploadSubmitBtn, uploading && styles.uploadSubmitBtnDisabled]}
+                onPress={submitArtistUpload}
+              >
+                {uploading ? <ActivityIndicator color={COLORS.background} /> : <Ionicons name="cloud-upload" size={18} color={COLORS.background} />}
+                <Text style={styles.uploadSubmitText}>{uploading ? 'Signing and uploading…' : 'Sign & upload track'}</Text>
+              </TouchableOpacity>
+
+              <Text style={styles.uploadFootnote}>
+                The server validates ownership, media type, size and replay protection. No reward or ledger transaction is created by this upload.
+              </Text>
+            </ScrollView>
+          </View>
+        </View>
+      </Modal>
+
       {/* Tip Modal */}
       <Modal visible={tipModalVisible} transparent animationType="fade">
         <View style={styles.modalOverlay}>
@@ -697,6 +970,10 @@ const styles = StyleSheet.create({
   headerRight: { flexDirection: 'row', alignItems: 'center', gap: SPACING.sm },
   carModeBtn: { padding: 6, borderRadius: BORDER_RADIUS.sm },
   carModeBtnActive: { backgroundColor: COLORS.gold + '20' },
+  uploadHeaderBtn: {
+    padding: 6, borderRadius: BORDER_RADIUS.sm, backgroundColor: COLORS.gold + '12',
+    borderWidth: 1, borderColor: COLORS.gold + '35',
+  },
   carBanner: {
     flexDirection: 'row', alignItems: 'center', gap: SPACING.xs,
     marginHorizontal: SPACING.lg, marginBottom: SPACING.sm,
@@ -837,4 +1114,46 @@ const styles = StyleSheet.create({
     backgroundColor: COLORS.gold, alignItems: 'center', justifyContent: 'center',
   },
   tipSendText: { fontSize: FONT_SIZES.md, color: COLORS.background, fontWeight: '700' },
+
+  // Artist upload
+  artistModal: {
+    width: SCREEN_W - 24, maxHeight: '92%', backgroundColor: COLORS.backgroundCard,
+    borderRadius: BORDER_RADIUS.xl, borderWidth: 1, borderColor: COLORS.border,
+  },
+  artistForm: { padding: SPACING.lg, paddingBottom: SPACING.xl },
+  artistModalHeader: { flexDirection: 'row', alignItems: 'flex-start', marginBottom: SPACING.md },
+  artistModalTitle: { fontSize: FONT_SIZES.xl, fontWeight: '800', color: COLORS.text },
+  artistModalSubtitle: { fontSize: FONT_SIZES.xs, color: COLORS.textMuted, marginTop: 4 },
+  modalCloseBtn: { padding: SPACING.xs },
+  uploadLabel: { fontSize: FONT_SIZES.sm, color: COLORS.textSecondary, fontWeight: '600', marginTop: SPACING.sm, marginBottom: SPACING.xs },
+  uploadInput: {
+    backgroundColor: COLORS.surface, borderWidth: 1, borderColor: COLORS.border,
+    borderRadius: BORDER_RADIUS.md, color: COLORS.text, paddingHorizontal: SPACING.md,
+    paddingVertical: SPACING.sm, fontSize: FONT_SIZES.md,
+  },
+  uploadMultiline: { minHeight: 72, textAlignVertical: 'top' },
+  uploadTwoColumns: { flexDirection: 'row', gap: SPACING.sm },
+  statusRow: { flexDirection: 'row', gap: SPACING.xs, minHeight: 40, alignItems: 'center' },
+  statusBtn: {
+    flex: 1, paddingVertical: SPACING.sm, alignItems: 'center', borderRadius: BORDER_RADIUS.md,
+    backgroundColor: COLORS.surface, borderWidth: 1, borderColor: COLORS.border,
+  },
+  statusBtnActive: { backgroundColor: COLORS.gold + '18', borderColor: COLORS.gold },
+  statusBtnText: { color: COLORS.textMuted, fontSize: FONT_SIZES.xs, fontWeight: '600' },
+  statusBtnTextActive: { color: COLORS.gold },
+  filePicker: {
+    flexDirection: 'row', alignItems: 'center', gap: SPACING.sm,
+    backgroundColor: COLORS.surface, borderWidth: 1, borderColor: COLORS.border,
+    borderRadius: BORDER_RADIUS.md, padding: SPACING.md, marginTop: SPACING.sm,
+  },
+  filePickerText: { color: COLORS.text, fontSize: FONT_SIZES.md, fontWeight: '600' },
+  fileName: { color: COLORS.textMuted, fontSize: FONT_SIZES.xs, marginTop: 3 },
+  uploadSubmitBtn: {
+    flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: SPACING.sm,
+    backgroundColor: COLORS.gold, borderRadius: BORDER_RADIUS.lg,
+    paddingVertical: SPACING.md, marginTop: SPACING.lg,
+  },
+  uploadSubmitBtnDisabled: { opacity: 0.7 },
+  uploadSubmitText: { color: COLORS.background, fontSize: FONT_SIZES.md, fontWeight: '800' },
+  uploadFootnote: { color: COLORS.textMuted, fontSize: FONT_SIZES.xs, lineHeight: 16, textAlign: 'center', marginTop: SPACING.md },
 });

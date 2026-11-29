@@ -3,7 +3,7 @@
 
 import { secp256k1 } from '@noble/curves/secp256k1';
 import { sha256 } from '@noble/hashes/sha256';
-import { getMnemonic, getPrivateKey, deriveHDWalletFromMnemonic } from './wallet';
+import { getMnemonic, getPrivateKey, getWallet, deriveHDWalletFromMnemonic } from './wallet';
 
 export interface SignedTransaction {
   nonce: string;
@@ -22,6 +22,20 @@ export interface SignedMessage {
   signature: string;
   publicKey: string;
   timestamp: number;
+}
+
+export interface WalletV1SignedRequest {
+  canonical_v1_address: string;
+  from: string;
+  public_key: string;
+  bound_key_address: null;
+  signature: string;
+  signature_format: 'compact_secp256k1_hex';
+  signing_payload_hash: string;
+  action: 'music_artist_profile' | 'music_upload';
+  payload: Record<string, unknown>;
+  timestamp: string;
+  nonce: string;
 }
 
 function hexToBytes(hex: string): Uint8Array {
@@ -85,6 +99,53 @@ export async function signMessage(message: string): Promise<SignedMessage> {
   const privHex         = await getPrivKeyHex();
   const { signature, publicKey } = signHash(hash, privHex);
   return { message, signature, publicKey, timestamp: Math.floor(Date.now() / 1000) };
+}
+
+/**
+ * Build the same public-only Wallet V1 envelope used by the web PWA.
+ * The private key stays in SecureStore and is used only inside this function.
+ */
+export async function buildWalletV1SignedRequest(
+  action: 'music_artist_profile' | 'music_upload',
+  payload: Record<string, unknown> = {},
+): Promise<WalletV1SignedRequest> {
+  const wallet = await getWallet();
+  if (!wallet?.address || !wallet.address.toUpperCase().startsWith('THR')) {
+    throw new Error('Wallet V1 is not available');
+  }
+
+  const privateKeyHex = await getPrivKeyHex();
+  const privateKey = hexToBytes(privateKeyHex);
+  const publicKey = bytesToHex(secp256k1.getPublicKey(privateKey, true));
+  const timestamp = new Date().toISOString();
+  const nonce = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+  const signingPayload = {
+    action,
+    canonical_v1_address: wallet.address,
+    payload,
+    timestamp,
+    nonce,
+  };
+
+  // Keep parity with walletV1BuildSignedRequest(): the sorted replacer
+  // intentionally serializes the nested payload as {} on the server contract.
+  const signingJson = JSON.stringify(signingPayload, Object.keys(signingPayload).sort());
+  const digest = sha256(new TextEncoder().encode(signingJson));
+  const signature = secp256k1.sign(digest, privateKey).toCompactHex();
+
+  return {
+    canonical_v1_address: wallet.address,
+    from: wallet.address,
+    public_key: publicKey,
+    bound_key_address: null,
+    signature,
+    signature_format: 'compact_secp256k1_hex',
+    signing_payload_hash: bytesToHex(digest),
+    action,
+    payload,
+    timestamp,
+    nonce,
+  };
 }
 
 export function verifySignature(message: string, signature: string, publicKey: string): boolean {

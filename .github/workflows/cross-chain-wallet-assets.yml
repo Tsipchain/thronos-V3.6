@@ -15,6 +15,7 @@ on:
       - "thronos-wallet-app/src/screens/HomeScreen.tsx"
       - "thronos-wallet-app/src/screens/HistoryScreen.tsx"
       - "thronos-wallet-app/src/screens/SwapScreen.tsx"
+      - "thronos-wallet-app/src/screens/MusicScreen.tsx"
       - "tests/test_wallet_swap_device_approval.mjs"
       - "thronos-wallet-app/src/services/api.ts"
       - "thronos-wallet-app/src/services/crossChain.ts"

@@ -1,8 +1,8 @@
 # Thronos Decent Music — bounded closure audit
 
-Date: 2026-11-29  
-Repository: `Tsipchain/thronos-V3.6`  
-Canonical entry point: `server.py`  
+Date: 2026-11-29
+Repository: `Tsipchain/thronos-V3.6`
+Canonical entry point: `server.py`
 Audited baseline: `main` at `face64a7c14ec749d8834e59c50495e4350024e7`
 
 This audit distinguishes the live `main` implementation from the focused branch patch. It does not claim that the Music service is production-ready merely because the existing test/build checks pass.

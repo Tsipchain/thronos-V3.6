@@ -330,7 +330,7 @@ export default function MusicScreen({ navigation }: any) {
     }
   }, [sessionId, wallet.address]);
 
-  const loadData = useCallback  const loadData = useCallback(async () => {
+  const loadData = useCallback(async () => {
     if (!wallet.address) return;
     setLoading(true);
     try {

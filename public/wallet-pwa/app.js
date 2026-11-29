@@ -4537,8 +4537,6 @@ async function _playTrack(track) {
 
 }
 
-function _playPrev}
-
 function _playPrev() {
   if (!_trackQueue.length) return;
   _trackQueueIdx = (_trackQueueIdx - 1 + _trackQueue.length) % _trackQueue.length;

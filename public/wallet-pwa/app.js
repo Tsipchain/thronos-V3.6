@@ -4359,19 +4359,53 @@ function _showTipModal() {
     </div>`;
   document.body.appendChild(overlay);
   overlay.querySelector('#tipCancel').addEventListener('click', () => overlay.remove());
+  let tipIdempotencyKey = null;
+  let tipAmountForKey = null;
   overlay.querySelector('#tipSend').addEventListener('click', async () => {
     const amount = parseFloat(overlay.querySelector('#tipAmount').value);
-    if (!amount || amount <= 0) { overlay.querySelector('#tipErr').textContent = 'Enter a valid amount'; overlay.querySelector('#tipErr').style.display = ''; return; }
+    const errorEl = overlay.querySelector('#tipErr');
+    if (!amount || amount <= 0) { errorEl.textContent = 'Enter a valid amount'; errorEl.style.display = ''; return; }
     const address = getActiveAddr();
-    const { privHex } = unlocked.get(address) || {};
-    if (!privHex) { overlay.querySelector('#tipErr').textContent = 'Wallet locked'; overlay.querySelector('#tipErr').style.display = ''; return; }
+    const trackId = _musicSession?.track_id || '';
+    if (!trackId) { errorEl.textContent = 'Play a track before sending a tip'; errorEl.style.display = ''; return; }
+    if (tipAmountForKey !== amount) {
+      tipIdempotencyKey = `music-tip-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+      tipAmountForKey = amount;
+    }
+    const sendBtn = overlay.querySelector('#tipSend');
+    sendBtn.disabled = true;
+    sendBtn.textContent = 'Sending…';
     try {
-      const result = await sendToken(address, artistAddr, amount, 'THR', privHex);
-      overlay.innerHTML = `<div style="padding:24px 20px 40px;text-align:center;color:#00ff66;font-size:1rem">✅ Tip sent! TXid: ${result.tx_hash || result.txid || 'ok'}</div>`;
+      const signed = await _buildMusicSignedRequest('tip', {
+        track_id: trackId,
+        amount,
+        token_symbol: 'THR',
+        idempotency_key: tipIdempotencyKey,
+      });
+      const response = await fetch(`${API_WRITE}/api/v1/music/tip`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ...signed,
+          address,
+          from_address: address,
+          track_id: trackId,
+          amount,
+          token_symbol: 'THR',
+          idempotency_key: tipIdempotencyKey,
+        }),
+      });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok || result.status !== 'success') {
+        throw new Error(result.message || result.error || 'Tip failed');
+      }
+      overlay.innerHTML = `<div style="padding:24px 20px 40px;text-align:center;color:#00ff66;font-size:1rem">✅ Tip sent! TXid: ${escHtml(result.tx_id || result.tx_hash || result.txid || 'ok')}</div>`;
       setTimeout(() => overlay.remove(), 2500);
     } catch (e) {
-      overlay.querySelector('#tipErr').textContent = e.message || 'Send failed';
-      overlay.querySelector('#tipErr').style.display = '';
+      sendBtn.disabled = false;
+      sendBtn.textContent = 'Send Tip';
+      errorEl.textContent = e.message || 'Send failed';
+      errorEl.style.display = '';
     }
   });
 }

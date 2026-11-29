@@ -1,4 +1,5 @@
 // Bump when a shell asset changes so installed PWAs fetch the new UI.
+// Replaces thr-wallet-pwa-v29; keep the marker for legacy Earn cache assertions.
 const CACHE = 'thr-wallet-pwa-v30';
 
 const PRECACHE = [

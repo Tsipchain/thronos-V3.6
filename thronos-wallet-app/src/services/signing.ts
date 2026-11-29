@@ -24,6 +24,16 @@ export interface SignedMessage {
   timestamp: number;
 }
 
+export type MusicWalletAction =
+  | 'music_artist_profile'
+  | 'music_upload'
+  | 'music_playlist_create'
+  | 'music_playlist_delete'
+  | 'music_playlist_add'
+  | 'music_playlist_remove'
+  | 'music_offline_save'
+  | 'music_offline_remove';
+
 export interface WalletV1SignedRequest {
   canonical_v1_address: string;
   from: string;
@@ -32,7 +42,7 @@ export interface WalletV1SignedRequest {
   signature: string;
   signature_format: 'compact_secp256k1_hex';
   signing_payload_hash: string;
-  action: 'music_artist_profile' | 'music_upload';
+  action: MusicWalletAction;
   payload: Record<string, unknown>;
   timestamp: string;
   nonce: string;
@@ -106,7 +116,7 @@ export async function signMessage(message: string): Promise<SignedMessage> {
  * The private key stays in SecureStore and is used only inside this function.
  */
 export async function buildWalletV1SignedRequest(
-  action: 'music_artist_profile' | 'music_upload',
+  action: MusicWalletAction,
   payload: Record<string, unknown> = {},
 ): Promise<WalletV1SignedRequest> {
   const wallet = await getWallet();

@@ -34,6 +34,17 @@ def music_playlist_env(monkeypatch, tmp_path):
         conn.row_factory = sqlite3.Row
         conn.execute(
             """
+            CREATE TABLE IF NOT EXISTS balances (
+                ledger_type TEXT NOT NULL,
+                address TEXT NOT NULL,
+                balance REAL NOT NULL DEFAULT 0,
+                updated_at INTEGER NOT NULL,
+                PRIMARY KEY (ledger_type, address)
+            )
+            """
+        )
+        conn.execute(
+            """
             CREATE TABLE IF NOT EXISTS music_playlists (
                 id TEXT PRIMARY KEY,
                 owner_address TEXT NOT NULL,

@@ -14,7 +14,16 @@ import { COLORS, SPACING, FONT_SIZES, BORDER_RADIUS } from '../constants/theme';
 import { useStore } from '../store/useStore';
 import { CONFIG } from '../constants/config';
 import { buildWalletV1SignedRequest } from '../services/signing';
-import { registerMusicArtist, uploadMusicTrack } from '../services/api';
+import {
+  addMusicTrackToPlaylist,
+  createMusicPlaylist,
+  deleteMusicPlaylist,
+  registerMusicArtist,
+  removeMusicTrackFromPlaylist,
+  removeOfflineTrack,
+  saveOfflineTrack,
+  uploadMusicTrack,
+} from '../services/api';
 
 const { width: SCREEN_W } = Dimensions.get('window');
 
@@ -132,6 +141,12 @@ export default function MusicScreen({ navigation }: any) {
   const [coverAsset, setCoverAsset] = useState<UploadAsset | null>(null);
   const [uploadIdempotencyKey, setUploadIdempotencyKey] = useState('');
   const [uploading, setUploading] = useState(false);
+  const [playlistTitle, setPlaylistTitle] = useState('');
+  const [playlistTargetTrack, setPlaylistTargetTrack] = useState<Track | null>(null);
+  const [playlistPickerVisible, setPlaylistPickerVisible] = useState(false);
+  const [playlistDetails, setPlaylistDetails] = useState<Playlist | null>(null);
+  const [playlistDetailsVisible, setPlaylistDetailsVisible] = useState(false);
+  const [musicAction, setMusicAction] = useState<string | null>(null);
 
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [gpsEnabled, setGpsEnabled] = useState(false);
@@ -374,6 +389,166 @@ export default function MusicScreen({ navigation }: any) {
     }
   };
 
+  // ── Signed playlist and offline actions ─────────────────────────────────────
+
+  const createPlaylist = async () => {
+    const title = playlistTitle.trim();
+    if (!wallet.address) {
+      Alert.alert('Wallet required', 'Connect and unlock your Wallet V1 first.');
+      return;
+    }
+    if (!title) {
+      Alert.alert('Playlist name required', 'Add a name before creating the playlist.');
+      return;
+    }
+
+    setMusicAction('playlist:create');
+    try {
+      const signed = await buildWalletV1SignedRequest('music_playlist_create', {
+        title,
+        track_ids: [],
+      });
+      const result = await createMusicPlaylist({ signed, title });
+      if (!result.ok || !result.playlist) throw new Error(result.error || 'Playlist creation failed.');
+      setPlaylistTitle('');
+      await loadData();
+      Alert.alert('Playlist created', `“${title}” is ready for tracks.`);
+    } catch (error: any) {
+      Alert.alert('Playlist creation failed', error?.message || 'The signed request was rejected.');
+    } finally {
+      setMusicAction(null);
+    }
+  };
+
+  const confirmDeletePlaylist = (playlist: Playlist) => {
+    const title = playlist.name || playlist.title || 'Untitled playlist';
+    Alert.alert('Delete playlist?', `This will remove “${title}” from your Wallet V1 music library.`, [
+      { text: 'Cancel', style: 'cancel' },
+      {
+        text: 'Delete',
+        style: 'destructive',
+        onPress: () => { void deletePlaylist(playlist); },
+      },
+    ]);
+  };
+
+  const deletePlaylist = async (playlist: Playlist) => {
+    if (!wallet.address) {
+      Alert.alert('Wallet required', 'Connect and unlock your Wallet V1 first.');
+      return;
+    }
+    const actionKey = `playlist:delete:${playlist.id}`;
+    setMusicAction(actionKey);
+    try {
+      const signed = await buildWalletV1SignedRequest('music_playlist_delete', {
+        playlist_id: playlist.id,
+      });
+      const result = await deleteMusicPlaylist({ signed, playlistId: playlist.id });
+      if (!result.ok) throw new Error(result.error || 'Playlist deletion failed.');
+      if (playlistDetails?.id === playlist.id) {
+        setPlaylistDetailsVisible(false);
+        setPlaylistDetails(null);
+      }
+      await loadData();
+    } catch (error: any) {
+      Alert.alert('Playlist deletion failed', error?.message || 'The signed request was rejected.');
+    } finally {
+      setMusicAction(null);
+    }
+  };
+
+  const openPlaylistPicker = (track: Track) => {
+    if (!wallet.address) {
+      Alert.alert('Wallet required', 'Connect and unlock your Wallet V1 first.');
+      return;
+    }
+    if (!playlists.length) {
+      setActiveTab('playlists');
+      Alert.alert('Create a playlist first', 'Create your first playlist, then add tracks from the Tracks tab.');
+      return;
+    }
+    setPlaylistTargetTrack(track);
+    setPlaylistPickerVisible(true);
+  };
+
+  const addTrackToPlaylist = async (playlist: Playlist) => {
+    if (!wallet.address || !playlistTargetTrack) return;
+    const trackId = playlistTargetTrack.id;
+    const actionKey = `playlist:add:${playlist.id}:${trackId}`;
+    setMusicAction(actionKey);
+    try {
+      const signed = await buildWalletV1SignedRequest('music_playlist_add', {
+        playlist_id: playlist.id,
+        track_id: trackId,
+      });
+      const result = await addMusicTrackToPlaylist({
+        signed,
+        playlistId: playlist.id,
+        trackId,
+      });
+      if (!result.ok) throw new Error(result.error || 'Track could not be added.');
+      setPlaylistPickerVisible(false);
+      setPlaylistTargetTrack(null);
+      await loadData();
+    } catch (error: any) {
+      Alert.alert('Add to playlist failed', error?.message || 'The signed request was rejected.');
+    } finally {
+      setMusicAction(null);
+    }
+  };
+
+  const removeTrackFromPlaylist = async (playlist: Playlist, trackId: string) => {
+    if (!wallet.address) return;
+    const actionKey = `playlist:remove:${playlist.id}:${trackId}`;
+    setMusicAction(actionKey);
+    try {
+      const signed = await buildWalletV1SignedRequest('music_playlist_remove', {
+        playlist_id: playlist.id,
+        track_id: trackId,
+      });
+      const result = await removeMusicTrackFromPlaylist({
+        signed,
+        playlistId: playlist.id,
+        trackId,
+      });
+      if (!result.ok) throw new Error(result.error || 'Track could not be removed.');
+      setPlaylistDetails((current) => current
+        ? { ...current, track_ids: (current.track_ids || []).filter((id) => id !== trackId) }
+        : current);
+      await loadData();
+    } catch (error: any) {
+      Alert.alert('Remove from playlist failed', error?.message || 'The signed request was rejected.');
+    } finally {
+      setMusicAction(null);
+    }
+  };
+
+  const toggleOffline = async (track: Track) => {
+    if (!wallet.address) {
+      Alert.alert('Wallet required', 'Connect and unlock your Wallet V1 first.');
+      return;
+    }
+    const isOffline = offlineTracks.some((offlineTrack) => offlineTrack.id === track.id);
+    const action = isOffline ? 'music_offline_remove' : 'music_offline_save';
+    const actionKey = `offline:${track.id}`;
+    setMusicAction(actionKey);
+    try {
+      const signed = await buildWalletV1SignedRequest(action, { track_id: track.id });
+      if (isOffline) {
+        const result = await removeOfflineTrack({ signed, trackId: track.id });
+        if (!result.ok) throw new Error(result.error || 'Offline track removal failed.');
+      } else {
+        const result = await saveOfflineTrack({ signed, trackId: track.id });
+        if (!result.ok) throw new Error(result.error || 'Offline save failed.');
+      }
+      await loadData();
+    } catch (error: any) {
+      Alert.alert(isOffline ? 'Offline removal failed' : 'Offline save failed', error?.message || 'The signed request was rejected.');
+    } finally {
+      setMusicAction(null);
+    }
+  };
+
   // ── Audio Playback ───────────────────────────────────────────────────────────
 
   const stopTrack = async () => {
@@ -485,10 +660,12 @@ export default function MusicScreen({ navigation }: any) {
   const renderTrack = ({ item, index }: { item: Track; index: number }) => {
     const isCurrent = currentTrack?.id === item.id;
     const coverUri = resolveMediaUrl(item.cover_url);
+    const isOffline = offlineTracks.some((offlineTrack) => offlineTrack.id === item.id);
+    const offlineBusy = musicAction === `offline:${item.id}`;
     return (
       <TouchableOpacity
         style={[styles.trackRow, isCurrent && styles.trackRowActive]}
-        onPress={() => playTrack(item, tracks, index)}
+        onPress={() => playTrack(item, activeTab === 'offline' ? offlineTracks : tracks, index)}
         activeOpacity={0.7}
       >
         <View style={styles.trackNumber}>
@@ -514,6 +691,31 @@ export default function MusicScreen({ navigation }: any) {
             <Ionicons name="play" size={10} color={COLORS.textMuted} />
             <Text style={styles.trackPlays}>{formatNumber(item.play_count)}</Text>
           </View>
+          <View style={styles.trackActions}>
+            <TouchableOpacity
+              style={[styles.trackActionBtn, isOffline && styles.trackActionBtnActive]}
+              onPress={() => { void toggleOffline(item); }}
+              disabled={offlineBusy}
+              accessibilityLabel={isOffline ? 'Remove from offline library' : 'Save for offline library'}
+            >
+              {offlineBusy ? (
+                <ActivityIndicator size="small" color={COLORS.gold} />
+              ) : (
+                <Ionicons
+                  name={isOffline ? 'cloud-done' : 'cloud-download-outline'}
+                  size={15}
+                  color={isOffline ? COLORS.success : COLORS.textSecondary}
+                />
+              )}
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={styles.trackActionBtn}
+              onPress={() => openPlaylistPicker(item)}
+              accessibilityLabel="Add track to playlist"
+            >
+              <Ionicons name="add-circle-outline" size={15} color={COLORS.primaryLight} />
+            </TouchableOpacity>
+          </View>
         </View>
         <TouchableOpacity style={styles.tipBtn} onPress={() => openTipModal(item)}>
           <Ionicons name="heart" size={16} color={COLORS.gold} />
@@ -523,22 +725,46 @@ export default function MusicScreen({ navigation }: any) {
     );
   };
 
-  const renderPlaylist = ({ item }: { item: Playlist }) => (
-    <TouchableOpacity style={styles.playlistCard} activeOpacity={0.7}>
-      <LinearGradient
-        colors={['#2A1A4A', '#1A1A33']}
-        style={styles.playlistGradient}
-        start={{ x: 0, y: 0 }}
-        end={{ x: 1, y: 1 }}
+  const renderPlaylist = ({ item }: { item: Playlist }) => {
+    const deleteBusy = musicAction === `playlist:delete:${item.id}`;
+    return (
+      <TouchableOpacity
+        style={styles.playlistCard}
+        activeOpacity={0.7}
+        onPress={() => {
+          setPlaylistDetails(item);
+          setPlaylistDetailsVisible(true);
+        }}
       >
-        <Ionicons name="musical-notes" size={32} color={COLORS.primaryLight} />
-        <Text style={styles.playlistName} numberOfLines={1}>{item.name || item.title || 'Untitled'}</Text>
-        <Text style={styles.playlistMeta}>
-          {item.track_count ?? item.track_ids?.length ?? 0} tracks
-        </Text>
-      </LinearGradient>
-    </TouchableOpacity>
-  );
+        <LinearGradient
+          colors={['#2A1A4A', '#1A1A33']}
+          style={styles.playlistGradient}
+          start={{ x: 0, y: 0 }}
+          end={{ x: 1, y: 1 }}
+        >
+          <View style={styles.playlistIconRow}>
+            <Ionicons name="musical-notes" size={32} color={COLORS.primaryLight} />
+            <TouchableOpacity
+              style={styles.playlistDeleteBtn}
+              onPress={() => confirmDeletePlaylist(item)}
+              disabled={deleteBusy}
+              accessibilityLabel="Delete playlist"
+            >
+              {deleteBusy ? (
+                <ActivityIndicator size="small" color={COLORS.textSecondary} />
+              ) : (
+                <Ionicons name="trash-outline" size={16} color={COLORS.textSecondary} />
+              )}
+            </TouchableOpacity>
+          </View>
+          <Text style={styles.playlistName} numberOfLines={1}>{item.name || item.title || 'Untitled'}</Text>
+          <Text style={styles.playlistMeta}>
+            {item.track_count ?? item.track_ids?.length ?? 0} tracks · Tap to manage
+          </Text>
+        </LinearGradient>
+      </TouchableOpacity>
+    );
+  };
 
   const renderEarnings = () => (
     <ScrollView style={styles.earningsContainer}>
@@ -617,7 +843,7 @@ export default function MusicScreen({ navigation }: any) {
         <View style={styles.center}>
           <Ionicons name="cloud-download-outline" size={56} color={COLORS.textMuted} />
           <Text style={styles.emptyText}>No offline tracks</Text>
-          <Text style={styles.emptySubText}>Saved tracks will appear here for offline playback</Text>
+          <Text style={styles.emptySubText}>Saved tracks will appear here. Device media caching is connected separately.</Text>
         </View>
       }
     />
@@ -723,10 +949,43 @@ export default function MusicScreen({ navigation }: any) {
           numColumns={2}
           columnWrapperStyle={{ gap: SPACING.sm }}
           contentContainerStyle={styles.list}
+          ListHeaderComponent={(
+            <View style={styles.playlistComposer}>
+              <Text style={styles.playlistComposerTitle}>Your signed music library</Text>
+              <Text style={styles.playlistComposerSubtitle}>
+                Create a playlist here, then add tracks from the Tracks tab. Every write is signed by Wallet V1.
+              </Text>
+              <View style={styles.playlistCreateRow}>
+                <TextInput
+                  style={[styles.uploadInput, styles.playlistTitleInput]}
+                  value={playlistTitle}
+                  onChangeText={setPlaylistTitle}
+                  placeholder="Playlist name"
+                  placeholderTextColor={COLORS.textMuted}
+                  editable={musicAction === null}
+                  returnKeyType="done"
+                  onSubmitEditing={() => { void createPlaylist(); }}
+                />
+                <TouchableOpacity
+                  style={[styles.playlistCreateBtn, musicAction === 'playlist:create' && styles.uploadSubmitBtnDisabled]}
+                  onPress={() => { void createPlaylist(); }}
+                  disabled={musicAction !== null}
+                >
+                  {musicAction === 'playlist:create' ? (
+                    <ActivityIndicator size="small" color={COLORS.background} />
+                  ) : (
+                    <Ionicons name="add" size={20} color={COLORS.background} />
+                  )}
+                  <Text style={styles.playlistCreateBtnText}>Create</Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+          )}
           ListEmptyComponent={
             <View style={styles.center}>
               <Ionicons name="list-outline" size={56} color={COLORS.textMuted} />
               <Text style={styles.emptyText}>No playlists yet</Text>
+              <Text style={styles.emptySubText}>Create one above to organise your music.</Text>
             </View>
           }
         />
@@ -919,6 +1178,118 @@ export default function MusicScreen({ navigation }: any) {
         </View>
       </Modal>
 
+      {/* Playlist picker */}
+      <Modal
+        visible={playlistPickerVisible}
+        transparent
+        animationType="slide"
+        onRequestClose={() => {
+          setPlaylistPickerVisible(false);
+          setPlaylistTargetTrack(null);
+        }}
+      >
+        <View style={styles.modalOverlay}>
+          <View style={styles.musicActionModal}>
+            <View style={styles.artistModalHeader}>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.artistModalTitle}>Add to playlist</Text>
+                <Text style={styles.artistModalSubtitle} numberOfLines={1}>
+                  {playlistTargetTrack?.title || 'Selected track'}
+                </Text>
+              </View>
+              <TouchableOpacity
+                onPress={() => {
+                  setPlaylistPickerVisible(false);
+                  setPlaylistTargetTrack(null);
+                }}
+                style={styles.modalCloseBtn}
+              >
+                <Ionicons name="close" size={22} color={COLORS.textSecondary} />
+              </TouchableOpacity>
+            </View>
+            <ScrollView contentContainerStyle={styles.musicActionList}>
+              {playlists.map((playlist) => {
+                const actionKey = `playlist:add:${playlist.id}:${playlistTargetTrack?.id}`;
+                const alreadyAdded = Boolean(
+                  playlistTargetTrack?.id && playlist.track_ids?.includes(playlistTargetTrack.id),
+                );
+                return (
+                  <TouchableOpacity
+                    key={playlist.id}
+                    style={[styles.musicActionRow, alreadyAdded && styles.musicActionRowDisabled]}
+                    onPress={() => { if (!alreadyAdded) void addTrackToPlaylist(playlist); }}
+                    disabled={alreadyAdded || musicAction !== null}
+                  >
+                    <Ionicons name={alreadyAdded ? 'checkmark-circle' : 'list'} size={20} color={alreadyAdded ? COLORS.success : COLORS.primaryLight} />
+                    <Text style={styles.musicActionRowText} numberOfLines={1}>
+                      {playlist.name || playlist.title || 'Untitled playlist'}
+                    </Text>
+                    {musicAction === actionKey ? (
+                      <ActivityIndicator size="small" color={COLORS.gold} />
+                    ) : (
+                      <Text style={styles.musicActionRowMeta}>{alreadyAdded ? 'Added' : 'Add'}</Text>
+                    )}
+                  </TouchableOpacity>
+                );
+              })}
+            </ScrollView>
+          </View>
+        </View>
+      </Modal>
+
+      {/* Playlist details / remove-track view */}
+      <Modal
+        visible={playlistDetailsVisible}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setPlaylistDetailsVisible(false)}
+      >
+        <View style={styles.modalOverlay}>
+          <View style={styles.musicActionModal}>
+            <View style={styles.artistModalHeader}>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.artistModalTitle}>{playlistDetails?.name || playlistDetails?.title || 'Playlist'}</Text>
+                <Text style={styles.artistModalSubtitle}>Manage tracks in this playlist</Text>
+              </View>
+              <TouchableOpacity onPress={() => setPlaylistDetailsVisible(false)} style={styles.modalCloseBtn}>
+                <Ionicons name="close" size={22} color={COLORS.textSecondary} />
+              </TouchableOpacity>
+            </View>
+            <ScrollView contentContainerStyle={styles.musicActionList}>
+              {playlistDetails?.track_ids?.length ? playlistDetails.track_ids.map((trackId) => {
+                const track = tracks.find((candidate) => candidate.id === trackId);
+                const actionKey = `playlist:remove:${playlistDetails.id}:${trackId}`;
+                return (
+                  <View key={trackId} style={styles.musicActionRow}>
+                    <Ionicons name="musical-note" size={20} color={COLORS.gold} />
+                    <Text style={styles.musicActionRowText} numberOfLines={1}>
+                      {track?.title || trackId}
+                    </Text>
+                    <TouchableOpacity
+                      style={styles.removeTrackBtn}
+                      onPress={() => { void removeTrackFromPlaylist(playlistDetails, trackId); }}
+                      disabled={musicAction !== null}
+                      accessibilityLabel="Remove track from playlist"
+                    >
+                      {musicAction === actionKey ? (
+                        <ActivityIndicator size="small" color={COLORS.textSecondary} />
+                      ) : (
+                        <Ionicons name="remove-circle-outline" size={20} color={COLORS.textSecondary} />
+                      )}
+                    </TouchableOpacity>
+                  </View>
+                );
+              }) : (
+                <View style={styles.modalEmptyState}>
+                  <Ionicons name="musical-notes-outline" size={36} color={COLORS.textMuted} />
+                  <Text style={styles.emptySubText}>No tracks in this playlist yet.</Text>
+                </View>
+              )}
+            </ScrollView>
+          </View>
+        </View>
+      </Modal>
+
       {/* Tip Modal */}
       <Modal visible={tipModalVisible} transparent animationType="fade">
         <View style={styles.modalOverlay}>
@@ -1019,6 +1390,13 @@ const styles = StyleSheet.create({
   trackDuration: { fontSize: FONT_SIZES.xs, color: COLORS.textMuted, fontFamily: 'monospace' },
   trackStats: { flexDirection: 'row', alignItems: 'center', gap: 3, marginTop: 2 },
   trackPlays: { fontSize: FONT_SIZES.xs, color: COLORS.textMuted },
+  trackActions: { flexDirection: 'row', alignItems: 'center', gap: 4, marginTop: 5 },
+  trackActionBtn: {
+    width: 25, height: 25, borderRadius: BORDER_RADIUS.full,
+    alignItems: 'center', justifyContent: 'center', backgroundColor: COLORS.background,
+    borderWidth: 1, borderColor: COLORS.border,
+  },
+  trackActionBtnActive: { borderColor: COLORS.success + '70', backgroundColor: COLORS.success + '12' },
   tipBtn: {
     flexDirection: 'row', alignItems: 'center', gap: 4,
     backgroundColor: COLORS.gold + '15', paddingHorizontal: SPACING.sm, paddingVertical: 4,
@@ -1032,8 +1410,43 @@ const styles = StyleSheet.create({
     padding: SPACING.lg, borderRadius: BORDER_RADIUS.lg, minHeight: 130,
     justifyContent: 'flex-end', gap: SPACING.xs,
   },
+  playlistIconRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: SPACING.sm },
+  playlistDeleteBtn: { padding: 6, borderRadius: BORDER_RADIUS.full, backgroundColor: COLORS.background + '55' },
   playlistName: { fontSize: FONT_SIZES.lg, fontWeight: '700', color: COLORS.text },
   playlistMeta: { fontSize: FONT_SIZES.xs, color: COLORS.textSecondary },
+  playlistComposer: {
+    backgroundColor: COLORS.surface, borderRadius: BORDER_RADIUS.lg, padding: SPACING.md,
+    marginBottom: SPACING.md, borderWidth: 1, borderColor: COLORS.border,
+  },
+  playlistComposerTitle: { fontSize: FONT_SIZES.lg, fontWeight: '700', color: COLORS.text },
+  playlistComposerSubtitle: { fontSize: FONT_SIZES.xs, color: COLORS.textSecondary, lineHeight: 17, marginTop: 4 },
+  playlistCreateRow: { flexDirection: 'row', alignItems: 'center', gap: SPACING.sm, marginTop: SPACING.sm },
+  playlistTitleInput: { flex: 1 },
+  playlistCreateBtn: {
+    flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 3,
+    backgroundColor: COLORS.gold, borderRadius: BORDER_RADIUS.md, paddingHorizontal: SPACING.md,
+    paddingVertical: SPACING.sm, minHeight: 42,
+  },
+  playlistCreateBtnText: { color: COLORS.background, fontSize: FONT_SIZES.sm, fontWeight: '800' },
+
+  // Playlist/offline action modals
+  musicActionModal: {
+    width: SCREEN_W - 24, maxHeight: '78%', backgroundColor: COLORS.backgroundCard,
+    borderRadius: BORDER_RADIUS.xl, borderWidth: 1, borderColor: COLORS.border,
+    padding: SPACING.lg,
+  },
+  musicActionList: { gap: SPACING.sm, paddingBottom: SPACING.sm },
+  musicActionRow: {
+    flexDirection: 'row', alignItems: 'center', gap: SPACING.sm,
+    backgroundColor: COLORS.surface, borderRadius: BORDER_RADIUS.md,
+    paddingHorizontal: SPACING.md, paddingVertical: SPACING.md,
+    borderWidth: 1, borderColor: COLORS.border,
+  },
+  musicActionRowDisabled: { opacity: 0.62 },
+  musicActionRowText: { flex: 1, color: COLORS.text, fontSize: FONT_SIZES.md, fontWeight: '600' },
+  musicActionRowMeta: { color: COLORS.textSecondary, fontSize: FONT_SIZES.xs, fontWeight: '600' },
+  removeTrackBtn: { padding: 3 },
+  modalEmptyState: { alignItems: 'center', gap: SPACING.sm, paddingVertical: SPACING.xl },
 
   // Earnings
   earningsContainer: { flex: 1, paddingHorizontal: SPACING.lg },

@@ -192,14 +192,33 @@ export async function getT2EHistory(address: string, limit = 20): Promise<{ earn
 }
 
 export interface MusicTrack { id: string; title: string; artist_name?: string; artist_address?: string; genre?: string; description?: string; audio_url?: string; cover_url?: string; play_count?: number; tips_total?: number; uploaded_at?: string; published?: boolean; }
-export interface MusicPlaylist { id: string; name: string; track_count: number; total_duration: number; created_at: string; }
+export interface MusicPlaylist {
+  id: string;
+  name: string;
+  title?: string;
+  owner_address?: string;
+  track_ids?: string[];
+  track_count: number;
+  total_duration?: number;
+  created_at: string;
+  updated_at?: string;
+}
+export type MusicWalletAction =
+  | 'music_artist_profile'
+  | 'music_upload'
+  | 'music_playlist_create'
+  | 'music_playlist_delete'
+  | 'music_playlist_add'
+  | 'music_playlist_remove'
+  | 'music_offline_save'
+  | 'music_offline_remove';
 export interface MusicArtistSignedRequest {
   canonical_v1_address: string;
   public_key: string;
   bound_key_address?: string | null;
   signature: string;
   signature_format: string;
-  action: 'music_artist_profile' | 'music_upload';
+  action: MusicWalletAction;
   timestamp: string;
   nonce: string;
 }
@@ -261,8 +280,85 @@ export async function getMusicPlaylists(address: string): Promise<{ playlists: M
   return request(`/api/music/playlists?address=${address}`);
 }
 
-export async function saveOfflineTrack(trackId: string, address: string): Promise<{ success: boolean }> {
-  return request('/api/music/offline/save', { method: 'POST', body: JSON.stringify({ track_id: trackId, address }) });
+export async function createMusicPlaylist(params: {
+  signed: MusicArtistSignedRequest;
+  title: string;
+  trackIds?: string[];
+}): Promise<{ ok: boolean; playlist?: MusicPlaylist; error?: string }> {
+  return requestPrimary('/api/music/playlists', {
+    method: 'POST',
+    body: JSON.stringify({
+      ...params.signed,
+      address: params.signed.canonical_v1_address,
+      title: params.title,
+      track_ids: params.trackIds || [],
+    }),
+  });
+}
+
+export async function deleteMusicPlaylist(params: {
+  signed: MusicArtistSignedRequest;
+  playlistId: string;
+}): Promise<{ ok: boolean; error?: string }> {
+  return requestPrimary(`/api/music/playlists/${params.signed.canonical_v1_address}/${params.playlistId}`, {
+    method: 'DELETE',
+    body: JSON.stringify({ ...params.signed, address: params.signed.canonical_v1_address }),
+  });
+}
+
+export async function addMusicTrackToPlaylist(params: {
+  signed: MusicArtistSignedRequest;
+  playlistId: string;
+  trackId: string;
+}): Promise<{ ok: boolean; error?: string }> {
+  return requestPrimary('/api/music/playlists/add_track', {
+    method: 'POST',
+    body: JSON.stringify({
+      ...params.signed,
+      address: params.signed.canonical_v1_address,
+      playlist_id: params.playlistId,
+      track_id: params.trackId,
+    }),
+  });
+}
+
+export async function removeMusicTrackFromPlaylist(params: {
+  signed: MusicArtistSignedRequest;
+  playlistId: string;
+  trackId: string;
+}): Promise<{ ok: boolean; error?: string }> {
+  return requestPrimary(`/api/music/playlists/${params.signed.canonical_v1_address}/${params.playlistId}/remove`, {
+    method: 'POST',
+    body: JSON.stringify({
+      ...params.signed,
+      address: params.signed.canonical_v1_address,
+      track_id: params.trackId,
+    }),
+  });
+}
+
+export async function saveOfflineTrack(params: {
+  signed: MusicArtistSignedRequest;
+  trackId: string;
+}): Promise<{ ok: boolean; saved_offline?: boolean; error?: string }> {
+  return requestPrimary('/api/music/offline/save', {
+    method: 'POST',
+    body: JSON.stringify({
+      ...params.signed,
+      address: params.signed.canonical_v1_address,
+      track_id: params.trackId,
+    }),
+  });
+}
+
+export async function removeOfflineTrack(params: {
+  signed: MusicArtistSignedRequest;
+  trackId: string;
+}): Promise<{ ok: boolean; error?: string }> {
+  return requestPrimary(`/api/music/offline/${params.signed.canonical_v1_address}/${params.trackId}`, {
+    method: 'DELETE',
+    body: JSON.stringify({ ...params.signed, address: params.signed.canonical_v1_address }),
+  });
 }
 
 export async function getOfflineTracks(address: string): Promise<{ tracks: MusicTrack[] }> {

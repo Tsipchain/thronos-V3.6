@@ -44657,6 +44657,36 @@ def _music_upload_auth_from_form():
     return _music_artist_auth(signed, "music_upload")
 
 
+def _music_signed_json_auth(data: dict, expected_action: str, path_address: str | None = None):
+    """Authenticate a Music JSON write and return its canonical owner.
+
+    Playlist/offline writes are master-owned state changes.  Do not trust a
+    caller-supplied address or the old auth_secret field; the Wallet V1
+    envelope is the only identity source for these mutations.
+    """
+    if not isinstance(data, dict):
+        return None, (jsonify({"ok": False, "error": "invalid_json_body"}), 400)
+
+    signed = {
+        key: (data.get(key) or "").strip()
+        for key in (
+            "canonical_v1_address", "public_key", "bound_key_address", "signature",
+            "signature_format", "action", "timestamp", "nonce",
+        )
+    }
+    address, auth_error = _music_artist_auth(signed, expected_action)
+    if auth_error:
+        return None, auth_error
+
+    supplied = (data.get("address") or data.get("wallet") or data.get("owner_address") or "").strip()
+    if supplied and supplied.upper() != address.upper():
+        return None, (jsonify({"ok": False, "error": "address_mismatch"}), 403)
+    if path_address and path_address.strip().upper() != address.upper():
+        return None, (jsonify({"ok": False, "error": "address_mismatch"}), 403)
+
+    return address, None
+
+
 def enrich_track_media(track: dict) -> dict:
     """Ensure track dictionaries expose media URLs from stored paths."""
     if track.get("audio_path") and not track.get("audio_url"):
@@ -46255,7 +46285,14 @@ def api_music_create_playlist(wallet):
     PRIORITY 10: Create new playlist for wallet.
     Stores in DATA_DIR/music/playlists/<wallet>.json
     """
+    if READ_ONLY or NODE_ROLE != "master":
+        return jsonify({"ok": False, "error": "read_only_node"}), 403
+
     data = request.get_json() or {}
+    signed_address, auth_error = _music_signed_json_auth(data, "music_playlist_create", wallet)
+    if auth_error:
+        return auth_error
+
     name = data.get("name", "").strip()
     description = data.get("description", "").strip()
     track_ids = data.get("track_ids", [])
@@ -46265,11 +46302,11 @@ def api_music_create_playlist(wallet):
         return jsonify({"ok": False, "error": "Playlist name required"}), 400
 
     try:
-        new_playlist = _create_music_playlist(wallet, name)
+        new_playlist = _create_music_playlist(signed_address, name)
         if track_ids:
             for track_id in track_ids:
-                _add_track_to_playlist(new_playlist["id"], track_id, wallet)
-        app.logger.info(f"🎵 Playlist Created: {name} → {wallet} | {len(track_ids)} tracks")
+                _add_track_to_playlist(new_playlist["id"], track_id, signed_address)
+        app.logger.info(f"🎵 Playlist Created: {name} → {signed_address} | {len(track_ids)} tracks")
 
         return jsonify({
             "ok": True,
@@ -46289,8 +46326,15 @@ def api_music_create_playlist(wallet):
 @app.route("/api/music/playlists/<wallet>/<playlist_id>", methods=["DELETE"])
 def api_music_delete_playlist(wallet, playlist_id):
     """PRIORITY 10: Delete playlist."""
+    if READ_ONLY or NODE_ROLE != "master":
+        return jsonify({"ok": False, "error": "read_only_node"}), 403
+
     try:
-        deleted, message = _delete_music_playlist(playlist_id, wallet)
+        data = request.get_json(silent=True) or {}
+        signed_address, auth_error = _music_signed_json_auth(data, "music_playlist_delete", wallet)
+        if auth_error:
+            return auth_error
+        deleted, message = _delete_music_playlist(playlist_id, signed_address)
         if not deleted:
             return jsonify({"ok": False, "error": message}), 404
 
@@ -46312,60 +46356,37 @@ def api_music_delete_playlist(wallet, playlist_id):
 def api_music_offline_save():
     """
     PRIORITY 10: Save track for offline listening.
-    Tip-eligible: Users can tip 0.01 THR to artist when saving offline.
+    Offline storage is a non-financial state change. Direct tips use the
+    separate signed music tip endpoint and never piggyback on this request.
     """
-    data = request.get_json() or {}
-    wallet = data.get("wallet", "").strip()
-    track_id = data.get("track_id", "").strip()
-    send_tip = data.get("send_tip", False)
+    if READ_ONLY or NODE_ROLE != "master":
+        return jsonify({"ok": False, "error": "read_only_node"}), 403
 
-    if not wallet or not track_id:
-        return jsonify({"ok": False, "error": "Missing wallet or track_id"}), 400
+    data = request.get_json() or {}
+    wallet, auth_error = _music_signed_json_auth(data, "music_offline_save")
+    if auth_error:
+        return auth_error
+
+    track_id = data.get("track_id", "").strip()
+
+    if not track_id:
+        return jsonify({"ok": False, "error": "Missing track_id"}), 400
+    if data.get("send_tip"):
+        return jsonify({
+            "ok": False,
+            "error": "offline_tip_requires_direct_tip",
+            "message": "Offline save does not mutate the ledger; use the signed direct tip flow separately.",
+        }), 409
 
     try:
-        # Load music registry to get artist info
+        # Validate the track before recording the offline preference.
         registry = load_music_registry()
         track = next((t for t in registry["tracks"] if t["id"] == track_id), None)
 
         if not track:
             return jsonify({"ok": False, "error": "Track not found"}), 404
 
-        artist_wallet = track.get("artist_address")
-        tip_amount = 0.01  # 0.01 THR tip for offline save
-
-        # Handle optional tip
         tip_sent = False
-        if send_tip and artist_wallet and wallet != artist_wallet:
-            ledger = load_json(LEDGER_FILE, {})
-            wallet_balance = float(ledger.get(wallet, 0.0))
-
-            if wallet_balance >= tip_amount:
-                # Deduct from user, credit to artist
-                ledger[wallet] = round(wallet_balance - tip_amount, 6)
-                ledger[artist_wallet] = round(float(ledger.get(artist_wallet, 0.0)) + tip_amount, 6)
-                save_json(LEDGER_FILE, ledger)
-
-                # Create tip transaction
-                chain = load_json(CHAIN_FILE, [])
-                tx = {
-                    "type": "music_offline_tip",
-                    "tx_id": f"MUSIC_TIP-{len(chain)}-{int(time.time())}",
-                    "from": wallet,
-                    "to": artist_wallet,
-                    "amount": tip_amount,
-                    "track_id": track_id,
-                    "track_title": track.get("title", "Unknown"),
-                    "timestamp": time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime()),
-                    "status": "confirmed",
-                    "meta": {"feature": "music", "category": "music_tip"},
-                }
-                chain.append(tx)
-                save_json(CHAIN_FILE, chain)
-                update_last_block(tx, is_block=False)
-                persist_normalized_tx(tx)
-
-                tip_sent = True
-                app.logger.info(f"🎵 Offline Tip: {wallet} → {artist_wallet} | {tip_amount} THR | Track: {track_id}")
 
         # Save to offline storage
         offline_file = os.path.join(MUSIC_PLAYLISTS_DIR, f"{wallet}_offline.json")
@@ -46382,8 +46403,8 @@ def api_music_offline_save():
             "track_id": track_id,
             "saved_offline": True,
             "tip_sent": tip_sent,
-            "tip_amount": tip_amount if tip_sent else 0,
-            "message": "Track saved for offline listening" + (" with tip sent to artist" if tip_sent else "")
+            "tip_amount": 0,
+            "message": "Track saved for offline listening"
         }), 200
 
     except Exception as e:
@@ -46433,8 +46454,15 @@ def api_music_get_offline(wallet):
 @app.route("/api/music/offline/<wallet>/<track_id>", methods=["DELETE"])
 def api_music_remove_offline(wallet, track_id):
     """PRIORITY 10: Remove track from offline storage."""
+    if READ_ONLY or NODE_ROLE != "master":
+        return jsonify({"ok": False, "error": "read_only_node"}), 403
+
     try:
-        offline_file = os.path.join(MUSIC_PLAYLISTS_DIR, f"{wallet}_offline.json")
+        data = request.get_json(silent=True) or {}
+        signed_address, auth_error = _music_signed_json_auth(data, "music_offline_remove", wallet)
+        if auth_error:
+            return auth_error
+        offline_file = os.path.join(MUSIC_PLAYLISTS_DIR, f"{signed_address}_offline.json")
         offline_data = load_json(offline_file, {"tracks": []})
 
         if track_id in offline_data.get("tracks", []):
@@ -46464,14 +46492,20 @@ def api_music_remove_offline(wallet, track_id):
 @app.route("/api/music/playlists/<wallet>/<playlist_id>/add", methods=["POST"])
 def api_music_playlist_add_track(wallet, playlist_id):
     """PRIORITY 10: Add track to playlist."""
+    if READ_ONLY or NODE_ROLE != "master":
+        return jsonify({"ok": False, "error": "read_only_node"}), 403
+
     data = request.get_json() or {}
+    signed_address, auth_error = _music_signed_json_auth(data, "music_playlist_add", wallet)
+    if auth_error:
+        return auth_error
     track_id = data.get("track_id", "").strip()
 
     if not track_id:
         return jsonify({"ok": False, "error": "Missing track_id"}), 400
 
     try:
-        added, message = _add_track_to_playlist(playlist_id, track_id, wallet)
+        added, message = _add_track_to_playlist(playlist_id, track_id, signed_address)
         if not added:
             return jsonify({"ok": False, "error": message}), 404
 
@@ -46492,14 +46526,20 @@ def api_music_playlist_add_track(wallet, playlist_id):
 @app.route("/api/music/playlists/<wallet>/<playlist_id>/remove", methods=["POST"])
 def api_music_playlist_remove_track(wallet, playlist_id):
     """PRIORITY 10: Remove track from playlist."""
+    if READ_ONLY or NODE_ROLE != "master":
+        return jsonify({"ok": False, "error": "read_only_node"}), 403
+
     data = request.get_json() or {}
+    signed_address, auth_error = _music_signed_json_auth(data, "music_playlist_remove", wallet)
+    if auth_error:
+        return auth_error
     track_id = data.get("track_id", "").strip()
 
     if not track_id:
         return jsonify({"ok": False, "error": "Missing track_id"}), 400
 
     try:
-        removed, message = _remove_track_from_playlist(playlist_id, track_id, wallet)
+        removed, message = _remove_track_from_playlist(playlist_id, track_id, signed_address)
         if not removed:
             return jsonify({"ok": False, "error": message}), 404
 
@@ -46635,8 +46675,13 @@ def api_music_playlists():
 @app.route("/api/music/playlists", methods=["POST"])
 def api_music_playlists_create():
     """Create a new playlist (DB-backed)."""
+    if READ_ONLY or NODE_ROLE != "master":
+        return jsonify({"ok": False, "error": "read_only_node"}), 403
+
     data = request.get_json() or {}
-    address = (data.get("address") or "").strip()
+    address, auth_error = _music_signed_json_auth(data, "music_playlist_create")
+    if auth_error:
+        return auth_error
     title = (data.get("title") or data.get("name") or "").strip()
     track_ids = data.get("track_ids") or []
 
@@ -46664,8 +46709,13 @@ def api_music_playlists_create_alias():
 @app.route("/api/music/playlists/add_track", methods=["POST"])
 def api_music_playlists_add_track():
     """Add a track to a playlist (DB-backed)."""
+    if READ_ONLY or NODE_ROLE != "master":
+        return jsonify({"ok": False, "error": "read_only_node"}), 403
+
     data = request.get_json() or {}
-    address = (data.get("address") or "").strip()
+    address, auth_error = _music_signed_json_auth(data, "music_playlist_add")
+    if auth_error:
+        return auth_error
     playlist_id = (data.get("playlist_id") or "").strip()
     track_id = (data.get("track_id") or "").strip()
 
@@ -46685,8 +46735,13 @@ def api_music_playlists_add_track():
 @app.route("/api/music/playlists/<playlist_id>/items", methods=["POST"])
 def api_music_playlist_add_item(playlist_id):
     """Add a track to a playlist (DB-backed)."""
+    if READ_ONLY or NODE_ROLE != "master":
+        return jsonify({"ok": False, "error": "read_only_node"}), 403
+
     data = request.get_json() or {}
-    address = (data.get("address") or "").strip()
+    address, auth_error = _music_signed_json_auth(data, "music_playlist_add")
+    if auth_error:
+        return auth_error
     track_id = (data.get("track_id") or "").strip()
     if not track_id:
         return jsonify({"ok": False, "error": "track_id required"}), 400
@@ -46708,7 +46763,13 @@ def api_music_playlist_add_item(playlist_id):
 )
 def api_music_playlist_remove_item(playlist_id, track_id):
     """Remove a track from a playlist (DB-backed)."""
-    address = (request.args.get("address") or "").strip()
+    if READ_ONLY or NODE_ROLE != "master":
+        return jsonify({"ok": False, "error": "read_only_node"}), 403
+
+    data = request.get_json(silent=True) or {}
+    address, auth_error = _music_signed_json_auth(data, "music_playlist_remove")
+    if auth_error:
+        return auth_error
     if not track_id:
         return jsonify({"ok": False, "error": "track_id required"}), 400
 

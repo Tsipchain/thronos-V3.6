@@ -45596,6 +45596,21 @@ def _create_music_playlist(owner_address: str, title: str):
 def _add_track_to_playlist(playlist_id: str, track_id: str, owner_address: str | None = None):
     if not USE_SQLITE_LEDGER:
         raise RuntimeError("SQLite disabled")
+    owner_address = str(owner_address or "").strip()
+    track_id = str(track_id or "").strip()
+    if not owner_address:
+        return False, "Unauthorized"
+    if not track_id:
+        return False, "Track not found"
+
+    registry = load_music_registry()
+    tracks = registry.get("tracks", []) if isinstance(registry, dict) else []
+    if not isinstance(tracks, list) or not any(
+        isinstance(track, dict) and str(track.get("id") or "") == track_id
+        for track in tracks
+    ):
+        return False, "Track not found"
+
     with _get_ledger_db_connection() as conn:
         playlist = conn.execute(
             "SELECT id, owner_address FROM music_playlists WHERE id = ?",
@@ -45603,8 +45618,15 @@ def _add_track_to_playlist(playlist_id: str, track_id: str, owner_address: str |
         ).fetchone()
         if not playlist:
             return False, "Playlist not found"
-        if owner_address and playlist["owner_address"] != owner_address:
+        if playlist["owner_address"] != owner_address:
             return False, "Unauthorized"
+
+        existing = conn.execute(
+            "SELECT 1 FROM music_playlist_items WHERE playlist_id = ? AND track_id = ?",
+            (playlist_id, track_id),
+        ).fetchone()
+        if existing:
+            return True, ""
 
         row = conn.execute(
             "SELECT MAX(position) AS max_pos FROM music_playlist_items WHERE playlist_id = ?",
@@ -45612,23 +45634,27 @@ def _add_track_to_playlist(playlist_id: str, track_id: str, owner_address: str |
         ).fetchone()
         next_pos = int(row["max_pos"] or 0) + 1
         now = time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime())
-        conn.execute(
+        inserted = conn.execute(
             """
             INSERT OR IGNORE INTO music_playlist_items (playlist_id, track_id, position, added_at)
             VALUES (?, ?, ?, ?)
             """,
             (playlist_id, track_id, next_pos, now),
-        )
-        conn.execute(
-            "UPDATE music_playlists SET updated_at = ? WHERE id = ?",
-            (now, playlist_id),
-        )
+        ).rowcount
+        if inserted:
+            conn.execute(
+                "UPDATE music_playlists SET updated_at = ? WHERE id = ?",
+                (now, playlist_id),
+            )
     return True, ""
 
 
 def _remove_track_from_playlist(playlist_id: str, track_id: str, owner_address: str | None = None):
     if not USE_SQLITE_LEDGER:
         raise RuntimeError("SQLite disabled")
+    owner_address = str(owner_address or "").strip()
+    if not owner_address:
+        return False, "Unauthorized"
     with _get_ledger_db_connection() as conn:
         playlist = conn.execute(
             "SELECT id, owner_address FROM music_playlists WHERE id = ?",
@@ -45636,23 +45662,27 @@ def _remove_track_from_playlist(playlist_id: str, track_id: str, owner_address: 
         ).fetchone()
         if not playlist:
             return False, "Playlist not found"
-        if owner_address and playlist["owner_address"] != owner_address:
+        if playlist["owner_address"] != owner_address:
             return False, "Unauthorized"
-        conn.execute(
+        removed = conn.execute(
             "DELETE FROM music_playlist_items WHERE playlist_id = ? AND track_id = ?",
             (playlist_id, track_id),
-        )
-        now = time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime())
-        conn.execute(
-            "UPDATE music_playlists SET updated_at = ? WHERE id = ?",
-            (now, playlist_id),
-        )
+        ).rowcount
+        if removed:
+            now = time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime())
+            conn.execute(
+                "UPDATE music_playlists SET updated_at = ? WHERE id = ?",
+                (now, playlist_id),
+            )
     return True, ""
 
 
 def _delete_music_playlist(playlist_id: str, owner_address: str | None = None):
     if not USE_SQLITE_LEDGER:
         raise RuntimeError("SQLite disabled")
+    owner_address = str(owner_address or "").strip()
+    if not owner_address:
+        return False, "Unauthorized"
     with _get_ledger_db_connection() as conn:
         playlist = conn.execute(
             "SELECT id, owner_address FROM music_playlists WHERE id = ?",
@@ -45660,7 +45690,7 @@ def _delete_music_playlist(playlist_id: str, owner_address: str | None = None):
         ).fetchone()
         if not playlist:
             return False, "Playlist not found"
-        if owner_address and playlist["owner_address"] != owner_address:
+        if playlist["owner_address"] != owner_address:
             return False, "Unauthorized"
         conn.execute("DELETE FROM music_playlist_items WHERE playlist_id = ?", (playlist_id,))
         conn.execute("DELETE FROM music_playlists WHERE id = ?", (playlist_id,))
@@ -46198,11 +46228,22 @@ def api_music_playlists_create():
         return jsonify({"ok": False, "error": "address and title required"}), 400
 
     try:
+        if not isinstance(track_ids, list):
+            return jsonify({"ok": False, "error": "track_ids must be a list"}), 400
+        track_ids = [str(track_id).strip() for track_id in track_ids if str(track_id).strip()]
+        registry = load_music_registry()
+        tracks = registry.get("tracks", []) if isinstance(registry, dict) else []
+        known_track_ids = {
+            str(track.get("id") or "")
+            for track in tracks
+            if isinstance(track, dict) and track.get("id")
+        }
+        if any(track_id not in known_track_ids for track_id in track_ids):
+            return jsonify({"ok": False, "error": "Track not found"}), 404
+
         playlist = _create_music_playlist(address, title)
-        if isinstance(track_ids, list):
-            for track_id in track_ids:
-                if track_id:
-                    _add_track_to_playlist(playlist["id"], str(track_id), address)
+        for track_id in track_ids:
+            _add_track_to_playlist(playlist["id"], track_id, address)
         return jsonify({"ok": True, "playlist": playlist}), 201
     except Exception as e:
         app.logger.error(f"Failed to create playlist for {address}: {e}")
@@ -46223,11 +46264,11 @@ def api_music_playlists_add_track():
     playlist_id = (data.get("playlist_id") or "").strip()
     track_id = (data.get("track_id") or "").strip()
 
-    if not playlist_id or not track_id:
-        return jsonify({"ok": False, "error": "playlist_id and track_id required"}), 400
+    if not address or not playlist_id or not track_id:
+        return jsonify({"ok": False, "error": "address, playlist_id and track_id required"}), 400
 
     try:
-        added, message = _add_track_to_playlist(playlist_id, track_id, address or None)
+        added, message = _add_track_to_playlist(playlist_id, track_id, address)
         if not added:
             return jsonify({"ok": False, "error": message}), 404
         return jsonify({"ok": True, "message": "Track added"}), 200
@@ -46242,11 +46283,11 @@ def api_music_playlist_add_item(playlist_id):
     data = request.get_json() or {}
     address = (data.get("address") or "").strip()
     track_id = (data.get("track_id") or "").strip()
-    if not track_id:
-        return jsonify({"ok": False, "error": "track_id required"}), 400
+    if not address or not track_id:
+        return jsonify({"ok": False, "error": "address and track_id required"}), 400
 
     try:
-        added, message = _add_track_to_playlist(playlist_id, track_id, address or None)
+        added, message = _add_track_to_playlist(playlist_id, track_id, address)
         if not added:
             return jsonify({"ok": False, "error": message}), 404
         return jsonify({"ok": True, "message": "Track added"}), 200
@@ -46263,11 +46304,11 @@ def api_music_playlist_add_item(playlist_id):
 def api_music_playlist_remove_item(playlist_id, track_id):
     """Remove a track from a playlist (DB-backed)."""
     address = (request.args.get("address") or "").strip()
-    if not track_id:
-        return jsonify({"ok": False, "error": "track_id required"}), 400
+    if not address or not track_id:
+        return jsonify({"ok": False, "error": "address and track_id required"}), 400
 
     try:
-        removed, message = _remove_track_from_playlist(playlist_id, track_id, address or None)
+        removed, message = _remove_track_from_playlist(playlist_id, track_id, address)
         if not removed:
             return jsonify({"ok": False, "error": message}), 404
         return jsonify({"ok": True, "message": "Track removed"}), 200

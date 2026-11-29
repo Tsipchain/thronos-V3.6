@@ -11281,6 +11281,7 @@ window.GlobalMusicPlayer = (function() {
 let _globalTipAssets = [];
 let _globalTipAuth = null;
 let _globalTipTrack = null;  // Stores the track being tipped (from GlobalPlayer OR music page)
+let _globalTipIdempotencyKey = null;
 
 /**
  * Open the global tip modal.
@@ -11291,6 +11292,7 @@ async function openGlobalTipModal(trackOverride) {
     const track = trackOverride || window.GlobalMusicPlayer?.getCurrentTrack?.();
     if (!track) { alert('No active track'); return; }
     _globalTipTrack = track;
+    _globalTipIdempotencyKey = null;
     try {
         // Check if wallet is already unlocked - only require unlock if necessary
         let auth = _globalTipAuth;
@@ -11374,6 +11376,7 @@ function closeGlobalTipModal() {
     const el = document.getElementById('globalTipModal');
     if (el) el.style.display = 'none';
     _globalTipTrack = null;
+    _globalTipIdempotencyKey = null;
 }
 
 async function submitGlobalTip() {
@@ -11407,6 +11410,10 @@ async function submitGlobalTip() {
 
     const hint = document.getElementById('globalTipHint');
     if (hint) hint.textContent = `Sending ${amount} ${asset}...`;
+    // Keep the same key if the request times out so a retry cannot double-debit.
+    const idempotencyKey = _globalTipIdempotencyKey ||
+        `music-tip-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+    _globalTipIdempotencyKey = idempotencyKey;
 
     try {
         const tipUrl = typeof buildWalletMusicApiUrl === 'function'
@@ -11419,9 +11426,21 @@ async function submitGlobalTip() {
         const v1Unlocked = walletSession && walletSession.isUnlockedFor ? walletSession.isUnlockedFor(v1Addr) : false;
         if (v1Addr && v1Unlocked) {
             try {
-                const tipPayload = { track_id: track.id || track.track_id, amount, token_symbol: asset };
+                const tipPayload = {
+                    track_id: track.id || track.track_id,
+                    amount,
+                    token_symbol: asset,
+                    idempotency_key: idempotencyKey
+                };
                 const signedReq = await walletV1BuildSignedRequest('tip', tipPayload);
-                tipBody = { ...signedReq, track_id: track.id || track.track_id, from_address: v1Addr, amount, token_symbol: asset };
+                tipBody = {
+                    ...signedReq,
+                    track_id: track.id || track.track_id,
+                    from_address: v1Addr,
+                    amount,
+                    token_symbol: asset,
+                    idempotency_key: idempotencyKey
+                };
             } catch (signErr) {
                 throw new Error('Wallet V1 signing failed: ' + (signErr.message || signErr));
             }
@@ -11429,7 +11448,15 @@ async function submitGlobalTip() {
             const auth = _globalTipAuth || await window.WalletAuth.requireUnlockedWallet();
             _globalTipAuth = auth;
             const { address, authSecret } = auth;
-            tipBody = { track_id: track.id || track.track_id, from_address: address, amount, token_symbol: asset, auth_secret: authSecret, passphrase: '' };
+            tipBody = {
+                track_id: track.id || track.track_id,
+                from_address: address,
+                amount,
+                token_symbol: asset,
+                auth_secret: authSecret,
+                passphrase: '',
+                idempotency_key: idempotencyKey
+            };
         }
 
         const res = await fetch(tipUrl, {

@@ -1151,6 +1151,7 @@ async function tipArtist() {
     if (!amount || isNaN(amount) || parseFloat(amount) <= 0) return;
 
     try {
+        const idempotencyKey = `music-tip-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
         const auth = await window.WalletAuth.requireUnlockedWallet();
         const res = await fetch(buildApiUrl('/api/v1/music/tip'), {
             method: 'POST',
@@ -1161,7 +1162,8 @@ async function tipArtist() {
                 amount: parseFloat(amount),
                 token_symbol: 'THR',
                 auth_secret: auth.authSecret,
-                passphrase: ''
+                passphrase: '',
+                idempotency_key: idempotencyKey
             })
         });
         const data = await res.json();

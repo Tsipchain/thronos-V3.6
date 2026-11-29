@@ -44434,6 +44434,23 @@ def ai_settings_page():
 MUSIC_FILE = os.path.join(DATA_DIR, "music_registry.json")
 MUSIC_TIP_IDEMPOTENCY_FILE = os.path.join(DATA_DIR, "music_tip_idempotency.json")
 _MUSIC_TIP_IDEMPOTENCY_LOCK = threading.RLock()
+MUSIC_UPLOAD_IDEMPOTENCY_FILE = os.path.join(DATA_DIR, "music_upload_idempotency.json")
+_MUSIC_UPLOAD_IDEMPOTENCY_LOCK = threading.RLock()
+
+# Artist uploads are media/profile writes, not ledger writes.  Keep their
+# limits explicit and configurable so a mobile client cannot turn the Music
+# volume into an unbounded object store.
+MUSIC_AUDIO_MAX_BYTES = int(os.getenv("MUSIC_AUDIO_MAX_BYTES", str(50 * 1024 * 1024)))
+MUSIC_COVER_MAX_BYTES = int(os.getenv("MUSIC_COVER_MAX_BYTES", str(8 * 1024 * 1024)))
+MUSIC_UPLOAD_AUTH_MAX_AGE_SECONDS = int(os.getenv("MUSIC_UPLOAD_AUTH_MAX_AGE_SECONDS", "600"))
+MUSIC_AUDIO_EXTENSIONS = {".mp3", ".wav", ".ogg", ".flac", ".m4a"}
+MUSIC_COVER_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp"}
+MUSIC_AUDIO_MIME_TYPES = {
+    "audio/mpeg", "audio/mp3", "audio/wav", "audio/x-wav", "audio/ogg",
+    "audio/flac", "audio/x-flac", "audio/mp4", "audio/x-m4a",
+    "application/octet-stream",  # common mobile fallback; extension + magic still required
+}
+MUSIC_COVER_MIME_TYPES = {"image/jpeg", "image/png", "image/webp"}
 
 
 def _load_music_tip_idempotency() -> dict:
@@ -44450,6 +44467,17 @@ def _load_music_tip_idempotency() -> dict:
 def _save_music_tip_idempotency(state: dict) -> None:
     """Persist direct Music tip replay state without touching any pool file."""
     save_json(MUSIC_TIP_IDEMPOTENCY_FILE, state)
+
+
+def _load_music_upload_idempotency() -> dict:
+    state = load_json(MUSIC_UPLOAD_IDEMPOTENCY_FILE, {"version": 1, "records": {}})
+    if not isinstance(state, dict) or not isinstance(state.get("records"), dict):
+        return {"version": 1, "records": {}}
+    return {"version": 1, "records": state["records"]}
+
+
+def _save_music_upload_idempotency(state: dict) -> None:
+    save_json(MUSIC_UPLOAD_IDEMPOTENCY_FILE, state)
 
 
 def _music_tip_request_key(data: dict) -> tuple[str | None, str | None, int]:
@@ -44510,6 +44538,123 @@ def load_music_registry():
 def save_music_registry(registry):
     """Save music registry to file"""
     save_json(MUSIC_FILE, registry)
+
+
+def _music_upload_stream_size(file_storage) -> int:
+    """Return a multipart file size without consuming its stream."""
+    stream = file_storage.stream
+    try:
+        current = stream.tell()
+        stream.seek(0, os.SEEK_END)
+        size = int(stream.tell())
+        stream.seek(current)
+        return size
+    except (AttributeError, OSError, ValueError):
+        # Werkzeug normally exposes a seekable temporary stream.  If a custom
+        # client supplies a non-seekable stream, fail closed rather than save
+        # an unbounded upload.
+        return -1
+
+
+def _music_upload_magic_matches(file_storage, extension: str) -> bool:
+    """Check a small signature for the supported audio/container formats."""
+    stream = file_storage.stream
+    try:
+        current = stream.tell()
+        stream.seek(0)
+        header = stream.read(16)
+        stream.seek(current)
+    except (AttributeError, OSError, ValueError):
+        return False
+
+    if extension == ".mp3":
+        return header.startswith(b"ID3") or header[:2] in (b"\xff\xfb", b"\xff\xf3", b"\xff\xf2")
+    if extension == ".wav":
+        return header[:4] == b"RIFF" and header[8:12] == b"WAVE"
+    if extension == ".ogg":
+        return header.startswith(b"OggS")
+    if extension == ".flac":
+        return header.startswith(b"fLaC")
+    if extension == ".m4a":
+        return len(header) >= 8 and header[4:8] == b"ftyp"
+    return False
+
+
+def _music_upload_media_error(file_storage, *, kind: str) -> str | None:
+    """Validate extension, declared MIME, size and basic file signature."""
+    safe_name = secure_filename(file_storage.filename or "")
+    extension = os.path.splitext(safe_name)[1].lower()
+    if kind == "audio":
+        allowed_extensions = MUSIC_AUDIO_EXTENSIONS
+        allowed_mimes = MUSIC_AUDIO_MIME_TYPES
+        max_bytes = MUSIC_AUDIO_MAX_BYTES
+    else:
+        allowed_extensions = MUSIC_COVER_EXTENSIONS
+        allowed_mimes = MUSIC_COVER_MIME_TYPES
+        max_bytes = MUSIC_COVER_MAX_BYTES
+
+    if extension not in allowed_extensions:
+        return f"Invalid {kind} file extension"
+
+    mime = (file_storage.mimetype or "").split(";", 1)[0].strip().lower()
+    if mime and mime not in allowed_mimes:
+        return f"Invalid {kind} MIME type"
+
+    size = _music_upload_stream_size(file_storage)
+    if size < 1:
+        return f"Empty or unreadable {kind} file"
+    if size > max_bytes:
+        return f"{kind.title()} file exceeds the {max_bytes} byte limit"
+
+    if kind == "audio" and not _music_upload_magic_matches(file_storage, extension):
+        return "Audio file signature does not match its extension"
+    if kind == "cover":
+        try:
+            stream = file_storage.stream
+            current = stream.tell()
+            stream.seek(0)
+            with Image.open(stream) as image:
+                image.verify()
+            stream.seek(current)
+        except Exception:
+            return "Invalid cover image"
+    return None
+
+
+def _music_artist_auth(signed: dict, expected_action: str):
+    """Verify a Wallet V1 signed Music artist request and return its owner."""
+    ok, error, address = _verify_walletv1_new_format(signed, expected_action)
+    if not ok:
+        return None, (jsonify({
+            "status": "error",
+            "error": "artist_auth_failed",
+            "message": error.get("message", "Wallet signature verification failed"),
+        }), 403)
+
+    if not validate_thr_address(address):
+        return None, (jsonify({"status": "error", "error": "invalid_artist_address"}), 400)
+
+    timestamp = signed.get("timestamp", "")
+    try:
+        parsed_timestamp = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
+        if abs(time.time() - parsed_timestamp.timestamp()) > MUSIC_UPLOAD_AUTH_MAX_AGE_SECONDS:
+            return None, (jsonify({"status": "error", "error": "stale_upload_auth"}), 403)
+    except (TypeError, ValueError, OverflowError):
+        return None, (jsonify({"status": "error", "error": "invalid_upload_timestamp"}), 403)
+
+    return address, None
+
+
+def _music_upload_auth_from_form():
+    """Verify a Wallet V1 signed multipart upload and return its owner."""
+    signed = {
+        key: (request.form.get(key) or "").strip()
+        for key in (
+            "canonical_v1_address", "public_key", "bound_key_address", "signature",
+            "signature_format", "action", "timestamp", "nonce",
+        )
+    }
+    return _music_artist_auth(signed, "music_upload")
 
 
 def enrich_track_media(track: dict) -> dict:
@@ -44964,14 +45109,30 @@ def api_v1_music_artist(artist_address):
 
 @app.route("/api/v1/music/register_artist", methods=["POST"])
 def api_v1_music_register_artist():
-    """Register as an artist on the platform"""
+    """Register or update an artist profile through Wallet V1 auth."""
+    if READ_ONLY or NODE_ROLE != "master":
+        return jsonify({
+            "status": "error",
+            "error": "read_only_node",
+            "message": "Artist profile writes must be submitted to the master node",
+            "node_role": NODE_ROLE,
+        }), 403
+
     data = request.get_json() or {}
-    address = (data.get("address") or "").strip()
+    address, auth_error = _music_artist_auth(data, "music_artist_profile")
+    if auth_error:
+        return auth_error
+
+    requested_address = (data.get("address") or "").strip()
+    if requested_address and requested_address != address:
+        return jsonify({
+            "status": "error",
+            "error": "artist_ownership_mismatch",
+            "message": "address must match the signed Wallet V1 address",
+        }), 403
+
     artist_name = (data.get("name") or "").strip()
     bio = (data.get("bio") or "").strip()
-
-    if not address or not validate_thr_address(address):
-        return jsonify({"status": "error", "message": "Invalid THR address"}), 400
 
     if not artist_name or len(artist_name) < 2:
         return jsonify({"status": "error", "message": "Artist name required (min 2 chars)"}), 400
@@ -45098,24 +45259,52 @@ def _transfer_course_teacher(old_address: str, new_address: str) -> int:
 @app.route("/api/v1/music/upload", methods=["POST"])
 @app.route("/api/music/upload", methods=["POST"])
 def api_v1_music_upload():
-    """Upload a new track"""
+    """Upload a new track through the canonical Wallet V1 artist contract.
+
+    The request is multipart so browsers and mobile clients can send audio and
+    cover art together.  Identity comes from the signed Wallet V1 envelope,
+    never from a caller-controlled ``artist_address`` field.
+    """
+    if READ_ONLY or NODE_ROLE != "master":
+        return jsonify({
+            "status": "error",
+            "error": "read_only_node",
+            "message": "Music uploads must be submitted to the master node",
+            "node_role": NODE_ROLE,
+        }), 403
+
+    artist_address, auth_error = _music_upload_auth_from_form()
+    if auth_error:
+        return auth_error
+
     # Handle form data
-    artist_address = (request.form.get("artist_address") or "").strip()
+    requested_artist_address = (request.form.get("artist_address") or "").strip()
+    if requested_artist_address and requested_artist_address != artist_address:
+        return jsonify({
+            "status": "error",
+            "error": "artist_ownership_mismatch",
+            "message": "artist_address must match the signed Wallet V1 address",
+        }), 403
+
     title = (request.form.get("title") or "").strip()
     genre = (request.form.get("genre") or "Other").strip()
     description = (request.form.get("description") or "").strip()
-    status = (request.form.get("status") or "published").strip().lower()
+    status = (request.form.get("status") or "draft").strip().lower()
     raw_playlist_ids = request.form.getlist("playlist_ids") or []
     if not raw_playlist_ids:
         raw_value = (request.form.get("playlist_ids") or "").strip()
         if raw_value:
             raw_playlist_ids = [pid.strip() for pid in raw_value.split(",") if pid.strip()]
 
-    if not artist_address or not validate_thr_address(artist_address):
-        return jsonify({"status": "error", "message": "Invalid artist address"}), 400
-
     if not title or len(title) < 2:
         return jsonify({"status": "error", "message": "Track title required"}), 400
+
+    if status not in {"draft", "published"}:
+        return jsonify({
+            "status": "error",
+            "error": "invalid_track_status",
+            "message": "status must be draft or published",
+        }), 400
 
     registry = load_music_registry()
 
@@ -45131,29 +45320,98 @@ def api_v1_music_upload():
     if not audio_file.filename:
         return jsonify({"status": "error", "message": "Empty filename"}), 400
 
-    # Validate file type
-    allowed_extensions = {'.mp3', '.wav', '.ogg', '.flac', '.m4a'}
-    ext = os.path.splitext(secure_filename(audio_file.filename))[1].lower()
-    if ext not in allowed_extensions:
-        return jsonify({"status": "error", "message": f"Invalid file type. Allowed: {', '.join(allowed_extensions)}"}), 400
+    audio_error = _music_upload_media_error(audio_file, kind="audio")
+    if audio_error:
+        return jsonify({"status": "error", "error": "invalid_audio", "message": audio_error}), 400
+
+    cover_file = request.files.get("cover")
+    if cover_file and cover_file.filename:
+        cover_error = _music_upload_media_error(cover_file, kind="cover")
+        if cover_error:
+            return jsonify({"status": "error", "error": "invalid_cover", "message": cover_error}), 400
+
+    idempotency_key = (request.form.get("idempotency_key") or "").strip()
+    if not idempotency_key or len(idempotency_key) > 160 or any(ord(char) < 32 for char in idempotency_key):
+        return jsonify({
+            "status": "error",
+            "error": "idempotency_key_required",
+            "message": "idempotency_key is required for Music uploads",
+        }), 400
+
+    fingerprint_payload = {
+        "artist_address": artist_address,
+        "title": title,
+        "genre": genre,
+        "description": description,
+        "status": status,
+        "audio_filename": secure_filename(audio_file.filename),
+        "audio_size": _music_upload_stream_size(audio_file),
+        "cover_filename": secure_filename(cover_file.filename) if cover_file and cover_file.filename else "",
+        "cover_size": _music_upload_stream_size(cover_file) if cover_file and cover_file.filename else 0,
+        "playlist_ids": sorted(pid for pid in raw_playlist_ids if pid),
+    }
+    upload_fingerprint = hashlib.sha256(
+        json.dumps(fingerprint_payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("utf-8")
+    ).hexdigest()
+    upload_scope_id = _music_tip_scope_id(artist_address, f"music-upload:{idempotency_key}")
+
+    with _MUSIC_UPLOAD_IDEMPOTENCY_LOCK:
+        upload_state = _load_music_upload_idempotency()
+        existing_upload = upload_state["records"].get(upload_scope_id)
+        if existing_upload:
+            if existing_upload.get("fingerprint") != upload_fingerprint:
+                return jsonify({
+                    "status": "error",
+                    "error": "idempotency_conflict",
+                    "message": "idempotency_key was already used with different upload data",
+                }), 409
+            if existing_upload.get("status") == "confirmed" and existing_upload.get("track"):
+                return jsonify({
+                    "ok": True,
+                    "status": "success",
+                    "track": existing_upload["track"],
+                    "idempotency_key": idempotency_key,
+                    "idempotent_replay": True,
+                }), 200
+            return jsonify({
+                "status": "error",
+                "error": "upload_in_progress",
+                "message": "An upload with this idempotency_key is still being reconciled",
+            }), 409
+
+        upload_state["records"][upload_scope_id] = {
+            "status": "in_progress",
+            "fingerprint": upload_fingerprint,
+            "artist_address": artist_address,
+            "idempotency_key": idempotency_key,
+            "created_at": datetime.utcnow().isoformat(timespec="seconds") + "Z",
+        }
+        _save_music_upload_idempotency(upload_state)
+
+    saved_files = []
+    registry_saved = False
 
     try:
         # Generate track ID
         track_id = f"TRACK-{int(time.time())}-{secrets.token_hex(4)}"
 
         # Save audio file in persistent media volume
+        ext = os.path.splitext(secure_filename(audio_file.filename))[1].lower()
         audio_filename = f"{track_id}{ext}"
         audio_relative = os.path.join("music_audio", audio_filename)
-        audio_file.save(os.path.join(MEDIA_DIR, audio_relative))
+        audio_path = os.path.join(MEDIA_DIR, audio_relative)
+        audio_file.save(audio_path)
+        saved_files.append(audio_path)
 
-        # Handle cover art if provided (stored as <track_id>.jpg under music_covers)
+        # Handle cover art if provided, preserving the validated format.
         cover_relative = None
-        if "cover" in request.files:
-            cover_file = request.files["cover"]
-            if cover_file.filename:
-                cover_filename = f"{track_id}.jpg"
-                cover_relative = os.path.join("music_covers", cover_filename)
-                cover_file.save(os.path.join(MEDIA_DIR, cover_relative))
+        if cover_file and cover_file.filename:
+            cover_ext = os.path.splitext(secure_filename(cover_file.filename))[1].lower()
+            cover_filename = f"{track_id}{cover_ext}"
+            cover_relative = os.path.join("music_covers", cover_filename)
+            cover_path = os.path.join(MEDIA_DIR, cover_relative)
+            cover_file.save(cover_path)
+            saved_files.append(cover_path)
 
         # Create track entry
         published = status == "published"
@@ -45177,6 +45435,7 @@ def api_v1_music_upload():
         registry["tracks"].append(track)
         registry["plays"][track_id] = []
         save_music_registry(registry)
+        registry_saved = True
 
         logger.info(f"Track uploaded: {title} by {registry['artists'][artist_address]['name']}")
 
@@ -45190,13 +45449,31 @@ def api_v1_music_upload():
         track = enrich_track_media(track)
         track["play_count"] = 0
 
+        with _MUSIC_UPLOAD_IDEMPOTENCY_LOCK:
+            upload_state = _load_music_upload_idempotency()
+            upload_state["records"][upload_scope_id].update({
+                "status": "confirmed",
+                "track": track,
+                "confirmed_at": datetime.utcnow().isoformat(timespec="seconds") + "Z",
+            })
+            _save_music_upload_idempotency(upload_state)
+
         return jsonify({
             "ok": True,
             "status": "success",
-            "track": track
+            "track": track,
+            "idempotency_key": idempotency_key,
+            "idempotent_replay": False,
         }), 201
 
     except Exception as e:
+        if not registry_saved:
+            for saved_path in saved_files:
+                try:
+                    if os.path.isfile(saved_path):
+                        os.remove(saved_path)
+                except OSError:
+                    logger.warning("Failed to clean partial Music upload: %s", saved_path)
         logger.error(f"Track upload error: {e}", exc_info=True)
         return jsonify({"ok": False, "status": "error", "message": f"Upload failed: {str(e)}"}), 500
 

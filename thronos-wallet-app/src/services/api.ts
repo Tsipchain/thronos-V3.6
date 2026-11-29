@@ -28,6 +28,27 @@ async function request<T = any>(endpoint: string, options?: RequestInit): Promis
   throw new Error('All nodes unreachable');
 }
 
+async function requestMultipart<T = any>(endpoint: string, body: FormData): Promise<T> {
+  for (const baseUrl of [BASE, BASE_REPLICA]) {
+    try {
+      const res = await fetch(`${baseUrl}${endpoint}`, {
+        method: 'POST',
+        // Do not set Content-Type here: fetch must add the multipart boundary.
+        body,
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({ error: 'Request failed' }));
+        throw new Error(err.error || `HTTP ${res.status}`);
+      }
+      return res.json();
+    } catch (err) {
+      if (baseUrl === BASE_REPLICA) throw err;
+      continue;
+    }
+  }
+  throw new Error('All nodes unreachable');
+}
+
 // NOTE: Wallet creation is now purely client-side.
 // No server-side wallet creation or secret transmission.
 
@@ -166,6 +187,56 @@ export async function getT2EHistory(address: string, limit = 20): Promise<{ earn
 
 export interface MusicTrack { id: string; title: string; artist_name?: string; artist_address?: string; genre?: string; description?: string; audio_url?: string; cover_url?: string; play_count?: number; tips_total?: number; uploaded_at?: string; published?: boolean; }
 export interface MusicPlaylist { id: string; name: string; track_count: number; total_duration: number; created_at: string; }
+export interface MusicArtistSignedRequest {
+  canonical_v1_address: string;
+  public_key: string;
+  bound_key_address?: string | null;
+  signature: string;
+  signature_format: string;
+  action: 'music_artist_profile' | 'music_upload';
+  timestamp: string;
+  nonce: string;
+}
+
+export async function registerMusicArtist(params: {
+  signed: MusicArtistSignedRequest;
+  name: string;
+  bio?: string;
+}): Promise<{ status: string; artist?: any; error?: string }> {
+  return request('/api/v1/music/register_artist', {
+    method: 'POST',
+    body: JSON.stringify({ ...params.signed, name: params.name, bio: params.bio || '' }),
+  });
+}
+
+export async function uploadMusicTrack(params: {
+  signed: MusicArtistSignedRequest;
+  idempotencyKey: string;
+  title: string;
+  genre?: string;
+  description?: string;
+  status?: 'draft' | 'published';
+  audio: any;
+  cover?: any;
+  playlistIds?: string[];
+}): Promise<{ ok: boolean; status: string; track?: MusicTrack; error?: string }> {
+  if (!params.idempotencyKey.trim()) throw new Error('idempotencyKey is required');
+  const form = new FormData();
+  const fields: Record<string, string | null | undefined> = {
+    ...params.signed,
+    artist_address: params.signed.canonical_v1_address,
+    idempotency_key: params.idempotencyKey,
+    title: params.title,
+    genre: params.genre || 'Other',
+    description: params.description || '',
+    status: params.status || 'draft',
+  };
+  Object.entries(fields).forEach(([key, value]) => form.append(key, String(value ?? '')));
+  form.append('audio', params.audio);
+  if (params.cover) form.append('cover', params.cover);
+  (params.playlistIds || []).filter(Boolean).forEach((id) => form.append('playlist_ids', id));
+  return requestMultipart('/api/v1/music/upload', form);
+}
 
 export async function getMusicTracks(address?: string): Promise<{ tracks: MusicTrack[] }> {
   const q = address ? `?address=${address}` : '';

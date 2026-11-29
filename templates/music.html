@@ -703,6 +703,15 @@
                         <span class="lang-en">Hold Ctrl/⌘ to select multiple playlists.</span>
                     </div>
                 </div>
+                <div class="form-group">
+                    <label class="form-label">
+                        <span class="lang-el">Κατάσταση δημοσίευσης</span><span class="lang-en">Publishing status</span>
+                    </label>
+                    <select class="form-input" id="uploadStatus">
+                        <option value="draft">Draft — μόνο στο προφίλ μου / My profile only</option>
+                        <option value="published">Published — δημόσιο / Public</option>
+                    </select>
+                </div>
                 <button type="submit" class="form-submit" id="uploadBtn">
                     🚀 <span class="lang-el">Ανέβασμα</span><span class="lang-en">Upload</span>
                 </button>
@@ -1186,10 +1195,11 @@ async function registerArtist(e) {
     const bio = document.getElementById('artistBio').value.trim();
 
     try {
+        const signed = await walletV1BuildSignedRequest('music_artist_profile', { name, bio });
         const res = await fetch(buildApiUrl('/api/music/register_artist'), {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ address: wallet, name, bio })
+            body: JSON.stringify({ ...signed, address: wallet, name, bio })
         });
 
         const data = await res.json();
@@ -1245,25 +1255,40 @@ async function uploadTrack(e) {
         return;
     }
 
-    const formData = new FormData();
-    formData.append('artist_address', wallet);
-    formData.append('title', document.getElementById('trackTitle').value.trim());
-    formData.append('genre', document.getElementById('trackGenre').value);
-    formData.append('description', document.getElementById('trackDescription').value.trim());
-    formData.append('audio', selectedAudio);
-    if (selectedCover) formData.append('cover', selectedCover);
-    const playlistSelect = document.getElementById('uploadPlaylistSelect');
-    if (playlistSelect) {
-        Array.from(playlistSelect.selectedOptions)
-            .map(option => option.value)
-            .filter(Boolean)
-            .forEach(id => formData.append('playlist_ids', id));
-    }
-
     document.getElementById('uploadBtn').disabled = true;
     document.getElementById('uploadBtn').textContent = '⏳ Uploading...';
 
     try {
+        const title = document.getElementById('trackTitle').value.trim();
+        const genre = document.getElementById('trackGenre').value;
+        const description = document.getElementById('trackDescription').value.trim();
+        const status = document.getElementById('uploadStatus').value;
+        const signed = await walletV1BuildSignedRequest('music_upload', { title, genre, description, status });
+        const formData = new FormData();
+        formData.append('artist_address', wallet);
+        formData.append('title', title);
+        formData.append('genre', genre);
+        formData.append('description', description);
+        formData.append('status', status);
+        formData.append('audio', selectedAudio);
+        if (selectedCover) formData.append('cover', selectedCover);
+        const playlistSelect = document.getElementById('uploadPlaylistSelect');
+        if (playlistSelect) {
+            Array.from(playlistSelect.selectedOptions)
+                .map(option => option.value)
+                .filter(Boolean)
+                .forEach(id => formData.append('playlist_ids', id));
+        }
+        Object.entries(signed).forEach(([key, value]) => {
+            if (value !== undefined && value !== null && typeof value !== 'object') {
+                formData.append(key, String(value));
+            }
+        });
+        const idempotencyKey = (window.crypto && crypto.randomUUID)
+            ? crypto.randomUUID()
+            : `music-upload-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+        formData.append('idempotency_key', idempotencyKey);
+
         const res = await fetch(buildApiUrl('/api/music/upload'), {
             method: 'POST',
             body: formData

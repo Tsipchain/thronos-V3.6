@@ -24,6 +24,14 @@ import {
   saveOfflineTrack,
   uploadMusicTrack,
 } from '../services/api';
+import {
+  cacheMusicTrack,
+  cleanupPlayableMusicUris,
+  getPlayableMusicUri,
+  listCachedMusicTracks,
+  removeCachedMusicTrack,
+  releasePlayableMusicUri,
+} from '../services/musicCache';
 
 const { width: SCREEN_W } = Dimensions.get('window');
 
@@ -108,6 +116,13 @@ function resolveMediaUrl(url?: string): string | undefined {
   return `${CONFIG.API_URL}${url.startsWith('/') ? '' : '/'}${url}`;
 }
 
+function mergeOfflineTracks(serverTracks: Track[], cachedTracks: Track[]): Track[] {
+  const merged = new Map<string, Track>();
+  for (const track of cachedTracks) merged.set(track.id, track);
+  for (const track of serverTracks) merged.set(track.id, { ...merged.get(track.id), ...track });
+  return Array.from(merged.values());
+}
+
 // ── Component ────────────────────────────────────────────────────────────────
 
 type TabType = 'tracks' | 'playlists' | 'earnings' | 'offline';
@@ -117,6 +132,7 @@ export default function MusicScreen({ navigation }: any) {
   const [activeTab, setActiveTab] = useState<TabType>('tracks');
   const [tracks, setTracks] = useState<Track[]>([]);
   const [offlineTracks, setOfflineTracks] = useState<Track[]>([]);
+  const [cachedTrackIds, setCachedTrackIds] = useState<string[]>([]);
   const [playlists, setPlaylists] = useState<Playlist[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -155,6 +171,7 @@ export default function MusicScreen({ navigation }: any) {
 
   // Real audio state
   const soundRef = useRef<Audio.Sound | null>(null);
+  const playbackTempUriRef = useRef<string | null>(null);
   const [trackQueue, setTrackQueue] = useState<Track[]>([]);
   const [queueIdx, setQueueIdx] = useState(-1);
   const [position, setPosition] = useState(0);   // ms
@@ -178,6 +195,7 @@ export default function MusicScreen({ navigation }: any) {
 
   // Audio mode + cleanup on unmount
   useEffect(() => {
+    cleanupPlayableMusicUris().catch(() => {});
     Audio.setAudioModeAsync({
       staysActiveInBackground: true,
       playsInSilentModeIOS: true,
@@ -247,12 +265,17 @@ export default function MusicScreen({ navigation }: any) {
     if (!wallet.address) return;
     setLoading(true);
     try {
-      const [trackRes, playlistRes, artistRes, offlineRes] = await Promise.allSettled([
+      const [trackRes, playlistRes, artistRes, offlineRes, cacheRes] = await Promise.allSettled([
         fetchJSON(`/api/v1/music/tracks`),
         fetchJSON(`/api/music/playlists?address=${wallet.address}`),
         fetchJSON(`/api/v1/music/artist/${wallet.address}`),
         fetchJSON(`/api/music/offline/${wallet.address}`),
+        listCachedMusicTracks(wallet.address),
       ]);
+      const cachedTracks: Track[] = cacheRes.status === 'fulfilled'
+        ? cacheRes.value.map((record) => record.track)
+        : [];
+      setCachedTrackIds(cachedTracks.map((track) => track.id));
       if (trackRes.status === 'fulfilled' && trackRes.value?.tracks) {
         setTracks(trackRes.value.tracks);
         setTrackQueue(trackRes.value.tracks);
@@ -267,7 +290,9 @@ export default function MusicScreen({ navigation }: any) {
         }
       }
       if (offlineRes.status === 'fulfilled' && offlineRes.value?.tracks) {
-        setOfflineTracks(offlineRes.value.tracks);
+        setOfflineTracks(mergeOfflineTracks(offlineRes.value.tracks, cachedTracks));
+      } else {
+        setOfflineTracks(cachedTracks);
       }
     } catch (err) {
       console.warn('Failed to load music data:', err);
@@ -529,21 +554,34 @@ export default function MusicScreen({ navigation }: any) {
       return;
     }
     const isOffline = offlineTracks.some((offlineTrack) => offlineTrack.id === track.id);
-    const action = isOffline ? 'music_offline_remove' : 'music_offline_save';
+    const isCached = cachedTrackIds.includes(track.id);
     const actionKey = `offline:${track.id}`;
+    let cachedDuringAction = false;
     setMusicAction(actionKey);
     try {
-      const signed = await buildWalletV1SignedRequest(action, { track_id: track.id });
-      if (isOffline) {
+      if (isCached) {
+        const signed = await buildWalletV1SignedRequest('music_offline_remove', { track_id: track.id });
         const result = await removeOfflineTrack({ signed, trackId: track.id });
         if (!result.ok) throw new Error(result.error || 'Offline track removal failed.');
+        await removeCachedMusicTrack(wallet.address, track.id);
       } else {
-        const result = await saveOfflineTrack({ signed, trackId: track.id });
-        if (!result.ok) throw new Error(result.error || 'Offline save failed.');
+        const sourceUrl = resolveMediaUrl(track.audio_url);
+        if (!sourceUrl) throw new Error('This track has no downloadable audio source.');
+        await cacheMusicTrack({ address: wallet.address, track, sourceUrl });
+        cachedDuringAction = true;
+        if (!isOffline) {
+          const signed = await buildWalletV1SignedRequest('music_offline_save', { track_id: track.id });
+          const result = await saveOfflineTrack({ signed, trackId: track.id });
+          if (!result.ok) throw new Error(result.error || 'Offline save failed.');
+        }
       }
       await loadData();
     } catch (error: any) {
-      Alert.alert(isOffline ? 'Offline removal failed' : 'Offline save failed', error?.message || 'The signed request was rejected.');
+      if (cachedDuringAction && !isOffline) {
+        await removeCachedMusicTrack(wallet.address, track.id).catch(() => {});
+      }
+      const title = isCached ? 'Offline removal failed' : isOffline ? 'Offline download failed' : 'Offline save failed';
+      Alert.alert(title, error?.message || 'The offline action was rejected.');
     } finally {
       setMusicAction(null);
     }
@@ -551,12 +589,19 @@ export default function MusicScreen({ navigation }: any) {
 
   // ── Audio Playback ───────────────────────────────────────────────────────────
 
+  const releasePlaybackTemp = async () => {
+    const uri = playbackTempUriRef.current;
+    playbackTempUriRef.current = null;
+    await releasePlayableMusicUri(uri);
+  };
+
   const stopTrack = async () => {
     if (soundRef.current) {
       await soundRef.current.stopAsync().catch(() => {});
       await soundRef.current.unloadAsync().catch(() => {});
       soundRef.current = null;
     }
+    await releasePlaybackTemp();
     setIsPlaying(false);
     setCurrentTrack(null);
     setPosition(0);
@@ -578,10 +623,19 @@ export default function MusicScreen({ navigation }: any) {
       await soundRef.current.unloadAsync().catch(() => {});
       soundRef.current = null;
     }
+    await releasePlaybackTemp();
     setPosition(0);
     setDuration(0);
 
-    const url = resolveMediaUrl(track.audio_url);
+    let localUri: string | null = null;
+    if (wallet.address && cachedTrackIds.includes(track.id)) {
+      try {
+        localUri = await getPlayableMusicUri(wallet.address, track.id);
+      } catch {
+        localUri = null;
+      }
+    }
+    const url = localUri || resolveMediaUrl(track.audio_url);
     if (!url) {
       setIsLoading(false);
       return;
@@ -600,12 +654,13 @@ export default function MusicScreen({ navigation }: any) {
         }
       );
       soundRef.current = sound;
+      playbackTempUriRef.current = localUri;
       setIsPlaying(true);
       // Record play
       postJSON('/api/v1/music/play/' + track.id, { address: wallet?.address }).catch(() => {});
       if (!sessionId) startSession();
     } catch {
-      // silent
+      await releasePlayableMusicUri(localUri);
     } finally {
       setIsLoading(false);
     }
@@ -661,6 +716,7 @@ export default function MusicScreen({ navigation }: any) {
     const isCurrent = currentTrack?.id === item.id;
     const coverUri = resolveMediaUrl(item.cover_url);
     const isOffline = offlineTracks.some((offlineTrack) => offlineTrack.id === item.id);
+    const isCached = cachedTrackIds.includes(item.id);
     const offlineBusy = musicAction === `offline:${item.id}`;
     return (
       <TouchableOpacity
@@ -696,15 +752,19 @@ export default function MusicScreen({ navigation }: any) {
               style={[styles.trackActionBtn, isOffline && styles.trackActionBtnActive]}
               onPress={() => { void toggleOffline(item); }}
               disabled={offlineBusy}
-              accessibilityLabel={isOffline ? 'Remove from offline library' : 'Save for offline library'}
+              accessibilityLabel={isCached
+                ? 'Remove from offline library'
+                : isOffline
+                  ? 'Download for offline playback'
+                  : 'Save for offline playback'}
             >
               {offlineBusy ? (
                 <ActivityIndicator size="small" color={COLORS.gold} />
               ) : (
                 <Ionicons
-                  name={isOffline ? 'cloud-done' : 'cloud-download-outline'}
+                  name={isCached ? 'cloud-done' : isOffline ? 'cloud-download-outline' : 'cloud-outline'}
                   size={15}
-                  color={isOffline ? COLORS.success : COLORS.textSecondary}
+                  color={isCached ? COLORS.success : isOffline ? COLORS.gold : COLORS.textSecondary}
                 />
               )}
             </TouchableOpacity>
@@ -843,7 +903,7 @@ export default function MusicScreen({ navigation }: any) {
         <View style={styles.center}>
           <Ionicons name="cloud-download-outline" size={56} color={COLORS.textMuted} />
           <Text style={styles.emptyText}>No offline tracks</Text>
-          <Text style={styles.emptySubText}>Saved tracks will appear here. Device media caching is connected separately.</Text>
+          <Text style={styles.emptySubText}>Saved tracks are encrypted on this device for offline playback.</Text>
         </View>
       }
     />

@@ -1,3 +1,4 @@
+import json
 """Security and accounting-boundary tests for Music sessions and GPS telemetry."""
 
 from copy import deepcopy
@@ -260,3 +261,61 @@ def test_gps_after_session_end_is_rejected(music_telemetry_env):
     )
     assert response.status_code == 409
     assert response.get_json()["error"] == "session_ended"
+
+def test_closed_route_evidence_is_coordinate_free_and_amount_zero(music_telemetry_env):
+    env = music_telemetry_env
+    session_id = env["client"].post(
+        "/api/music/session/start", json=start_body()
+    ).get_json()["session_id"]
+
+    for index, (latitude, longitude) in enumerate(
+        ((40.6401, 22.9444), (40.6408, 22.9451)),
+        start=1,
+    ):
+        response = env["client"].post(
+            "/api/music/gps_telemetry",
+            json=gps_body(
+                session_id,
+                event_id=f"route-{index}",
+                latitude=latitude,
+                longitude=longitude,
+            ),
+        )
+        assert response.status_code == 200
+        assert response.get_json()["artist_reward_paid"] == 0.0
+
+    ended = env["client"].post(
+        "/api/music/session/end",
+        json={
+            **signed("music_session_end", nonce="end-route"),
+            "address": ARTIST,
+            "tenant_id": "thronos_music",
+            "app_id": "thronos_wallet_pwa",
+            "device_id": "device-001",
+            "source": "pwa",
+            "session_id": session_id,
+            "idempotency_key": "end-route",
+            "reason": "stop",
+            "tip_amount": 0,
+        },
+    )
+    assert ended.status_code == 200
+    route = ended.get_json()["route_evidence"]
+    assert route["point_count"] == 2
+    assert route["amount"] == 0
+    assert route["reward_settlement"] is False
+
+    chain = env["server"].load_json(env["server"].CHAIN_FILE, [])
+    route_tx = next(item for item in chain if item["kind"] == "music_route_evidence")
+    gps_tx = next(item for item in chain if item["kind"] == "music_gps_telemetry")
+    assert route_tx["route_digest"] == route["route_digest"]
+    assert route_tx["amount"] == 0
+    assert "lat" not in gps_tx["meta"]
+    assert "lng" not in gps_tx["meta"]
+
+    # The public chain evidence contains hashes and context only, never raw
+    # listener coordinates.
+    serialized_chain = json.dumps(chain, sort_keys=True)
+    assert "40.6401" not in serialized_chain
+    assert "22.9444" not in serialized_chain
+

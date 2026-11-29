@@ -743,8 +743,8 @@
             📥 <span class="lang-el">Τραγούδια Offline</span><span class="lang-en">Offline Tracks</span>
         </h3>
         <p style="color: #888; font-size: 13px; margin-bottom: 20px;">
-            <span class="lang-el">Αποθηκεύστε τραγούδια για offline ακρόαση. Προαιρετικά στείλτε 0.01 THR tip στον καλλιτέχνη!</span>
-            <span class="lang-en">Save tracks for offline listening. Optionally send 0.01 THR tip to the artist!</span>
+            <span class="lang-el">Αποθηκεύστε τραγούδια για offline ακρόαση. Τα tips γίνονται ξεχωριστά από την ασφαλή ροή άμεσης φιλοδωρίας.</span>
+            <span class="lang-en">Save tracks for offline listening. Tips use the separate secure direct-tip flow.</span>
         </p>
         <div id="offlineTracksGrid" class="tracks-grid"></div>
         <div id="offlineEmpty" class="empty-state" style="display: none;">
@@ -1441,13 +1441,20 @@ async function syncLocalPlaylists(wallet, localPlaylists, remotePlaylists) {
     });
     for (const playlist of toCreate) {
         try {
+            const title = playlist.title || playlist.name || 'Untitled Playlist';
+            const trackIds = playlist.track_ids || [];
+            const signed = await walletV1BuildSignedRequest('music_playlist_create', {
+                title,
+                track_ids: trackIds
+            });
             await fetch(buildApiUrl('/api/music/playlists'), {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
-                    address: wallet,
-                    title: playlist.title || playlist.name || 'Untitled Playlist',
-                    track_ids: playlist.track_ids || []
+                    ...signed,
+                    address: signed.canonical_v1_address,
+                    title,
+                    track_ids: trackIds
                 })
             });
         } catch (e) {
@@ -1584,16 +1591,19 @@ async function createNewPlaylist() {
     if (!name || !name.trim()) return;
 
     try {
-        // PR-5c: Use chain-based API with PIN-based auth
-        const { address, authSecret } = await window.WalletAuth.requireUnlockedWallet();
+        const signed = await walletV1BuildSignedRequest('music_playlist_create', {
+            title: name.trim(),
+            track_ids: []
+        });
 
         const res = await fetch(buildApiUrl('/api/music/playlists'), {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
-                address: address,
+                ...signed,
+                address: signed.canonical_v1_address,
                 title: name.trim(),
-                auth_secret: authSecret
+                track_ids: []
             })
         });
 
@@ -1605,30 +1615,7 @@ async function createNewPlaylist() {
             alert(`❌ Error: ${data.error}`);
         }
     } catch (e) {
-        // PR-5c: Handle wallet auth errors
-        if (e.code === 'WALLET_NOT_CONNECTED') {
-            alert('❌ Please connect your wallet first!');
-        } else if (e.code === 'WALLET_LOCKED') {
-            alert('❌ Wallet is locked. Please unlock with your PIN.');
-        } else {
-            const fallbackPlaylist = {
-                id: `offline-${Date.now()}`,
-                playlist_id: `offline-${Date.now()}`,
-                title: name.trim(),
-                name: name.trim(),
-                tracks: [],
-                track_ids: [],
-                created_at: new Date().toISOString(),
-                updated_at: new Date().toISOString()
-            };
-            const localPlaylists = loadLocalPlaylists(wallet);
-            localPlaylists.push(fallbackPlaylist);
-            saveLocalPlaylists(wallet, localPlaylists);
-            userPlaylists = localPlaylists;
-            renderPlaylists();
-            updateUploadPlaylistOptions();
-            alert(`⚠️ Saved playlist locally: ${e.message}`);
-        }
+        alert(`❌ Playlist creation failed: ${e.message || e}`);
     }
 }
 
@@ -1636,9 +1623,18 @@ async function deletePlaylist(playlistId) {
     if (!confirm('Are you sure you want to delete this playlist?')) return;
 
     const wallet = await getActiveWalletAddress();
+    if (!wallet) {
+        alert('Please connect your wallet first!');
+        return;
+    }
     try {
-        const res = await fetch(buildApiUrl(`/api/music/playlists/${wallet}/${playlistId}`), {
-            method: 'DELETE'
+        const signed = await walletV1BuildSignedRequest('music_playlist_delete', {
+            playlist_id: playlistId
+        });
+        const res = await fetch(buildApiUrl(`/api/music/playlists/${signed.canonical_v1_address}/${playlistId}`), {
+            method: 'DELETE',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ ...signed, address: signed.canonical_v1_address })
         });
 
         const data = await res.json();
@@ -1783,7 +1779,7 @@ async function loadOfflineTracks() {
     }
 }
 
-async function saveTrackOffline(trackId, sendTip = false) {
+async function saveTrackOffline(trackId) {
     const wallet = await getActiveWalletAddress();
     if (!wallet) {
         alert('Please connect your wallet first!');
@@ -1791,22 +1787,20 @@ async function saveTrackOffline(trackId, sendTip = false) {
     }
 
     try {
+        const signed = await walletV1BuildSignedRequest('music_offline_save', { track_id: trackId });
         const res = await fetch(buildApiUrl('/api/music/offline/save'), {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
-                wallet: wallet,
-                track_id: trackId,
-                send_tip: sendTip
+                ...signed,
+                address: signed.canonical_v1_address,
+                track_id: trackId
             })
         });
 
         const data = await res.json();
         if (data.ok) {
-            const msg = data.tip_sent
-                ? `✅ Track saved offline with 0.01 THR tip sent to artist!`
-                : `✅ Track saved for offline listening!`;
-            alert(msg);
+            alert('✅ Track saved for offline listening!');
             if (document.getElementById('offline-tab').classList.contains('active')) {
                 loadOfflineTracks();
             }
@@ -1823,8 +1817,11 @@ async function removeTrackOffline(trackId) {
     if (!confirm('Remove this track from offline storage?')) return;
 
     try {
-        const res = await fetch(buildApiUrl(`/api/music/offline/${wallet}/${trackId}`), {
-            method: 'DELETE'
+        const signed = await walletV1BuildSignedRequest('music_offline_remove', { track_id: trackId });
+        const res = await fetch(buildApiUrl(`/api/music/offline/${signed.canonical_v1_address}/${trackId}`), {
+            method: 'DELETE',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ ...signed, address: signed.canonical_v1_address })
         });
 
         const data = await res.json();
@@ -1885,11 +1882,8 @@ async function showTrackOptions(trackId) {
         <div style="position:fixed; top:0; left:0; width:100%; height:100%; background:rgba(0,0,0,0.8); z-index:9999; display:flex; align-items:center; justify-content:center;" onclick="this.remove()">
             <div style="background:#000; border:2px solid #0f0; border-radius:12px; padding:24px; max-width:400px; width:90%;" onclick="event.stopPropagation()">
                 <h3 style="color:#0f0; margin:0 0 16px 0;">Track Options</h3>
-                <button onclick="saveTrackOffline('${trackId}', false); this.closest('[style*=fixed]').remove();" style="width:100%; padding:12px; margin-bottom:8px; background:#111; color:#0f0; border:1px solid #0f0; border-radius:6px; cursor:pointer; font-family:monospace;">
-                    📥 Save for offline (no tip)
-                </button>
-                <button onclick="saveTrackOffline('${trackId}', true); this.closest('[style*=fixed]').remove();" style="width:100%; padding:12px; margin-bottom:16px; background:#111; color:#0f0; border:1px solid #0f0; border-radius:6px; cursor:pointer; font-family:monospace;">
-                    💰 Save for offline + 0.01 THR tip
+                <button onclick="saveTrackOffline('${trackId}'); this.closest('[style*=fixed]').remove();" style="width:100%; padding:12px; margin-bottom:16px; background:#111; color:#0f0; border:1px solid #0f0; border-radius:6px; cursor:pointer; font-family:monospace;">
+                    📥 Save for offline listening
                 </button>
                 <hr style="border:1px solid #333; margin:16px 0;">
                 <label style="display:block; color:#0f0; margin-bottom:8px; font-size:14px;">📋 Add to Playlist:</label>
@@ -1918,17 +1912,19 @@ async function addTrackToPlaylistUI(trackId, playlistId) {
     }
 
     try {
-        // PR-5c: Use WalletAuth for PIN-based unlock
-        const { address, authSecret } = await window.WalletAuth.requireUnlockedWallet();
+        const signed = await walletV1BuildSignedRequest('music_playlist_add', {
+            playlist_id: playlistId,
+            track_id: trackId
+        });
 
         const res = await fetch(buildApiUrl('/api/music/playlists/add_track'), {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
-                address: address,
+                ...signed,
+                address: signed.canonical_v1_address,
                 track_id: trackId,
-                playlist_id: playlistId,
-                auth_secret: authSecret
+                playlist_id: playlistId
             })
         });
 
@@ -1950,13 +1946,7 @@ async function addTrackToPlaylistUI(trackId, playlistId) {
             alert(`❌ Error: ${data.error || 'Failed to add track'}`);
         }
     } catch (e) {
-        if (e.code === 'WALLET_NOT_CONNECTED') {
-            alert('❌ Please connect your wallet first!');
-        } else if (e.code === 'WALLET_LOCKED') {
-            alert('❌ Wallet is locked. Please unlock with your PIN.');
-        } else {
-            alert(`❌ Error: ${e.message}`);
-        }
+        alert(`❌ Error: ${e.message}`);
     }
 }
 
@@ -2036,12 +2026,24 @@ async function deleteTrack(trackId) {
 
 async function addTrackToPlaylist(trackId, playlistId) {
     const wallet = await getActiveWalletAddress();
+    if (!wallet) {
+        alert('Please connect your wallet first!');
+        return;
+    }
 
     try {
-        const res = await fetch(buildApiUrl(`/api/music/playlists/${wallet}/${playlistId}/add`), {
+        const signed = await walletV1BuildSignedRequest('music_playlist_add', {
+            playlist_id: playlistId,
+            track_id: trackId
+        });
+        const res = await fetch(buildApiUrl(`/api/music/playlists/${signed.canonical_v1_address}/${playlistId}/add`), {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ track_id: trackId })
+            body: JSON.stringify({
+                ...signed,
+                address: signed.canonical_v1_address,
+                track_id: trackId
+            })
         });
 
         const data = await res.json();

@@ -4115,6 +4115,7 @@ async function showMusic() {
       <div class="header">
         <button class="btn--icon" id="backBtn">←</button>
         <span class="header__title">♪ Music</span>
+        <button class="btn--icon" id="artistStudioBtn" title="Artist Studio">🎙</button>
         <button class="btn--icon" id="musicTabBtn" title="Library/Playlists">📚</button>
       </div>
 
@@ -4158,6 +4159,7 @@ async function showMusic() {
     showWallet();
   });
   document.getElementById('tipBtn').addEventListener('click', _showTipModal);
+  document.getElementById('artistStudioBtn').addEventListener('click', _showArtistStudio);
 
   const switchTab = (tab) => {
     currentTab = tab;
@@ -4337,6 +4339,113 @@ async function _openPlaylist(playlistId, address) {
   }
 }
 
+function _showArtistStudio() {
+  const address = getActiveAddr();
+  if (!address) {
+    alert('Unlock a Wallet V1 account before opening Artist Studio.');
+    return;
+  }
+  const overlay = document.createElement('div');
+  overlay.style.cssText = 'position:fixed;inset:0;background:#000000aa;z-index:1000;display:flex;align-items:flex-end;justify-content:center;';
+  overlay.innerHTML = `
+    <div style="background:#13112a;border-radius:16px 16px 0 0;width:100%;max-width:520px;padding:20px 20px 30px;max-height:92vh;overflow-y:auto">
+      <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:14px">
+        <div>
+          <div style="font-size:1.05rem;font-weight:700;color:#fff">🎙 Artist Studio</div>
+          <div style="font-size:.76rem;color:var(--muted)">Register your profile and publish a track from this PWA.</div>
+        </div>
+        <button id="artistStudioClose" style="background:none;border:none;color:var(--muted);font-size:1.35rem;cursor:pointer">✕</button>
+      </div>
+      <label style="font-size:.78rem;color:var(--muted)">Artist / project name</label>
+      <input id="artistStudioName" class="input" maxlength="80" placeholder="Artist name" style="margin:4px 0 10px">
+      <label style="font-size:.78rem;color:var(--muted)">Bio</label>
+      <textarea id="artistStudioBio" class="input" maxlength="800" placeholder="Short artist bio" style="margin:4px 0 10px;min-height:62px;resize:vertical"></textarea>
+      <label style="font-size:.78rem;color:var(--muted)">Track title</label>
+      <input id="artistStudioTitle" class="input" maxlength="160" placeholder="Track title" style="margin:4px 0 10px">
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+        <div><label style="font-size:.78rem;color:var(--muted)">Genre</label><input id="artistStudioGenre" class="input" maxlength="60" placeholder="Other" style="margin:4px 0 10px"></div>
+        <div><label style="font-size:.78rem;color:var(--muted)">Status</label><select id="artistStudioStatus" class="input" style="margin:4px 0 10px"><option value="draft">Draft</option><option value="published">Published</option></select></div>
+      </div>
+      <label style="font-size:.78rem;color:var(--muted)">Description</label>
+      <textarea id="artistStudioDescription" class="input" maxlength="1200" placeholder="Track description" style="margin:4px 0 10px;min-height:62px;resize:vertical"></textarea>
+      <label style="font-size:.78rem;color:var(--muted)">Audio file</label>
+      <input id="artistStudioAudio" type="file" accept="audio/mpeg,audio/wav,audio/ogg,audio/flac,audio/mp4,audio/x-m4a,.mp3,.wav,.ogg,.flac,.m4a" style="display:block;width:100%;margin:5px 0 10px;color:var(--muted)">
+      <label style="font-size:.78rem;color:var(--muted)">Cover art (optional)</label>
+      <input id="artistStudioCover" type="file" accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp" style="display:block;width:100%;margin:5px 0 10px;color:var(--muted)">
+      <div id="artistStudioErr" style="display:none;margin:8px 0;color:#ff6b6b;font-size:.82rem"></div>
+      <button id="artistStudioSubmit" class="btn btn--primary" style="width:100%;padding:12px">Upload track</button>
+      <div style="margin-top:8px;color:var(--muted);font-size:.7rem">Audio limit 50 MB · cover limit 8 MB · uploads are signed by the active Wallet V1 address.</div>
+    </div>`;
+  document.body.appendChild(overlay);
+  overlay.querySelector('#artistStudioClose').addEventListener('click', () => overlay.remove());
+  const errorEl = overlay.querySelector('#artistStudioErr');
+  const submitBtn = overlay.querySelector('#artistStudioSubmit');
+  let uploadIdempotencyKey = null;
+  let uploadFingerprint = '';
+  const showError = (message) => { errorEl.textContent = message; errorEl.style.display = ''; };
+  submitBtn.addEventListener('click', async () => {
+    const name = overlay.querySelector('#artistStudioName').value.trim();
+    const bio = overlay.querySelector('#artistStudioBio').value.trim();
+    const title = overlay.querySelector('#artistStudioTitle').value.trim();
+    const genre = overlay.querySelector('#artistStudioGenre').value.trim() || 'Other';
+    const description = overlay.querySelector('#artistStudioDescription').value.trim();
+    const status = overlay.querySelector('#artistStudioStatus').value;
+    const audio = overlay.querySelector('#artistStudioAudio').files?.[0];
+    const cover = overlay.querySelector('#artistStudioCover').files?.[0];
+    errorEl.style.display = 'none';
+    if (name.length < 2) return showError('Artist name is required (minimum 2 characters).');
+    if (title.length < 2) return showError('Track title is required.');
+    if (!audio) return showError('Choose an audio file first.');
+    if (audio.size > 50 * 1024 * 1024) return showError('Audio file exceeds the 50 MB limit.');
+    if (cover && cover.size > 8 * 1024 * 1024) return showError('Cover file exceeds the 8 MB limit.');
+    const fingerprint = [name, bio, title, genre, description, status, audio.name, audio.size, cover?.name || '', cover?.size || 0].join('|');
+    if (fingerprint !== uploadFingerprint) {
+      uploadIdempotencyKey = `music-upload-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+      uploadFingerprint = fingerprint;
+    }
+    submitBtn.disabled = true;
+    submitBtn.textContent = 'Uploading…';
+    try {
+      const profileSigned = await _buildMusicSignedRequest('music_artist_profile', { name, bio });
+      const profileResponse = await fetch(`${API_WRITE}/api/v1/music/register_artist`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...profileSigned, address, name, bio }),
+      });
+      const profileResult = await profileResponse.json().catch(() => ({}));
+      if (!profileResponse.ok || profileResult.status !== 'success') throw new Error(profileResult.message || profileResult.error || 'Artist profile registration failed');
+      const signed = await _buildMusicSignedRequest('music_upload', { title, genre, description, status });
+      const formData = new FormData();
+      [
+        ['canonical_v1_address', signed.canonical_v1_address],
+        ['public_key', signed.public_key],
+        ['bound_key_address', signed.bound_key_address || ''],
+        ['signature', signed.signature],
+        ['signature_format', signed.signature_format],
+        ['action', signed.action],
+        ['timestamp', signed.timestamp],
+        ['nonce', signed.nonce],
+        ['artist_address', address],
+        ['idempotency_key', uploadIdempotencyKey],
+        ['title', title],
+        ['genre', genre],
+        ['description', description],
+        ['status', status],
+      ].forEach(([key, value]) => formData.append(key, String(value ?? '')));
+      formData.append('audio', audio, audio.name);
+      if (cover) formData.append('cover', cover, cover.name);
+      const uploadResponse = await fetch(`${API_WRITE}/api/v1/music/upload`, { method: 'POST', body: formData });
+      const uploadResult = await uploadResponse.json().catch(() => ({}));
+      if (!uploadResponse.ok || uploadResult.status !== 'success') throw new Error(uploadResult.message || uploadResult.error || 'Track upload failed');
+      overlay.innerHTML = `<div style="padding:28px 20px 38px;text-align:center;color:#00ff66;font-size:1rem">✅ ${status === 'draft' ? 'Draft saved' : 'Track published'}<br><span style="font-size:.82rem;color:#fff">${escHtml(uploadResult.track?.title || title)}</span></div>`;
+      setTimeout(() => { overlay.remove(); _loadMusicLibrary(address); }, 1400);
+    } catch (error) {
+      submitBtn.disabled = false;
+      submitBtn.textContent = 'Upload track';
+      showError(error?.message || 'Upload failed');
+    }
+  });
+}
 function _showTipModal() {
   if (!_musicSession?.artist_address) {
     alert('No artist address available for this track.');

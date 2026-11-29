@@ -241,6 +241,8 @@ function removeAccount(address) {
   LS.del(`thr_fid_${address}`);
   LS.del(`thr_env_${address}`);
   sessionStorage.removeItem(`thr_sk_${address}`);
+  // A removed wallet must not leave encrypted music blobs behind on this device.
+  if (typeof _musicCacheClear === 'function') _musicCacheClear(address).catch(() => {});
   if (getActiveAddr() === address) {
     const remaining = getAccounts();
     setActiveAddr(remaining.length ? remaining[0].address : null);
@@ -3736,10 +3738,282 @@ async function showBridge(fromToken = 'BTC', toToken = 'WBTC') {
 
 let _musicSession  = null;   // { session_id, track_id, started, artist_address }
 let _musicAudio    = null;
+let _musicObjectUrl = null; // decrypted local audio Blob URL, revoked on stop
 let _gpsWatchId    = null;   // navigator.geolocation.watchPosition id
 let _gpsPoints     = [];     // accumulated GPS points for route hash
 let _trackQueue    = [];     // ordered list of track objects for prev/next
 let _trackQueueIdx = -1;     // index of currently playing track in _trackQueue
+
+// PWA offline music is deliberately split into two records:
+// 1) the server-side signed preference (which tracks belong to this wallet),
+// 2) an encrypted IndexedDB audio cache (which makes playback possible offline).
+// The private key is used only while the wallet is unlocked and is never stored
+// in IndexedDB, Cache Storage, or sent to the server.
+const MUSIC_CACHE_DB = 'thr-wallet-music-v1';
+const MUSIC_CACHE_STORE = 'tracks';
+const MUSIC_CACHE_MAX_BYTES = 50 * 1024 * 1024;
+
+function _musicCacheKey(address, trackId) {
+  return `${String(address || '').toUpperCase()}:${String(trackId || '')}`;
+}
+
+function _openMusicCacheDb() {
+  if (!('indexedDB' in window)) return Promise.reject(new Error('Offline cache unavailable'));
+  return new Promise((resolve, reject) => {
+    const request = indexedDB.open(MUSIC_CACHE_DB, 1);
+    request.onupgradeneeded = () => {
+      const db = request.result;
+      if (!db.objectStoreNames.contains(MUSIC_CACHE_STORE)) {
+        db.createObjectStore(MUSIC_CACHE_STORE, { keyPath: 'key' });
+      }
+    };
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error || new Error('Offline cache unavailable'));
+  });
+}
+
+async function _musicCacheGet(address, trackId) {
+  const db = await _openMusicCacheDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(MUSIC_CACHE_STORE, 'readonly');
+    const request = tx.objectStore(MUSIC_CACHE_STORE).get(_musicCacheKey(address, trackId));
+    request.onsuccess = () => resolve(request.result || null);
+    request.onerror = () => reject(request.error || new Error('Offline cache read failed'));
+    tx.oncomplete = () => db.close();
+    tx.onerror = () => reject(tx.error || new Error('Offline cache read failed'));
+  });
+}
+
+async function _musicCacheList(address) {
+  const db = await _openMusicCacheDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(MUSIC_CACHE_STORE, 'readonly');
+    const request = tx.objectStore(MUSIC_CACHE_STORE).getAll();
+    request.onsuccess = () => {
+      const prefix = `${String(address || '').toUpperCase()}:`;
+      resolve((request.result || []).filter(item => String(item.key || '').startsWith(prefix)));
+    };
+    request.onerror = () => reject(request.error || new Error('Offline cache list failed'));
+    tx.oncomplete = () => db.close();
+    tx.onerror = () => reject(tx.error || new Error('Offline cache list failed'));
+  });
+}
+
+async function _musicCacheDelete(address, trackId) {
+  const db = await _openMusicCacheDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(MUSIC_CACHE_STORE, 'readwrite');
+    tx.objectStore(MUSIC_CACHE_STORE).delete(_musicCacheKey(address, trackId));
+    tx.oncomplete = () => { db.close(); resolve(); };
+    tx.onerror = () => { db.close(); reject(tx.error || new Error('Offline cache delete failed')); };
+  });
+}
+
+async function _musicCacheClear(address) {
+  const items = await _musicCacheList(address);
+  if (!items.length) return;
+  const db = await _openMusicCacheDb();
+  await new Promise((resolve, reject) => {
+    const tx = db.transaction(MUSIC_CACHE_STORE, 'readwrite');
+    const store = tx.objectStore(MUSIC_CACHE_STORE);
+    items.forEach(item => store.delete(item.key));
+    tx.oncomplete = resolve;
+    tx.onerror = () => reject(tx.error || new Error('Offline cache cleanup failed'));
+  }).finally(() => db.close());
+}
+
+async function _musicCacheKeyForWallet(address, privHex) {
+  if (!address || !privHex) throw new Error('Wallet locked');
+  const material = `thronos-music-offline-v1|${String(address).toUpperCase()}|${String(privHex).replace(/^0x/, '')}`;
+  const raw = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(material));
+  return crypto.subtle.importKey('raw', raw, { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']);
+}
+
+async function _readMusicResponseBytes(response) {
+  const headerSize = Number(response.headers.get('content-length') || 0);
+  if (headerSize > MUSIC_CACHE_MAX_BYTES) throw new Error('Audio file exceeds the 50 MB offline limit');
+  if (!response.body?.getReader) {
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    if (!bytes.length) throw new Error('Audio file is empty');
+    if (bytes.byteLength > MUSIC_CACHE_MAX_BYTES) throw new Error('Audio file exceeds the 50 MB offline limit');
+    return bytes;
+  }
+  const reader = response.body.getReader();
+  const chunks = [];
+  let total = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > MUSIC_CACHE_MAX_BYTES) {
+      await reader.cancel().catch(() => {});
+      throw new Error('Audio file exceeds the 50 MB offline limit');
+    }
+    chunks.push(value);
+  }
+  if (!total) throw new Error('Audio file is empty');
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  chunks.forEach(chunk => { bytes.set(chunk, offset); offset += chunk.byteLength; });
+  return bytes;
+}
+
+async function _cacheMusicTrack(address, track, sourceUrl) {
+  const { privHex } = unlocked.get(address) || {};
+  const key = await _musicCacheKeyForWallet(address, privHex);
+  const response = await fetch(sourceUrl, { cache: 'no-store' });
+  if (!response.ok) throw new Error(`Audio download failed (${response.status})`);
+  const plain = await _readMusicResponseBytes(response);
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const trackId = track.id || track.track_id;
+  const aad = new TextEncoder().encode(_musicCacheKey(address, trackId));
+  const ciphertext = await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: aad }, key, plain);
+  const db = await _openMusicCacheDb();
+  await new Promise((resolve, reject) => {
+    const tx = db.transaction(MUSIC_CACHE_STORE, 'readwrite');
+    tx.objectStore(MUSIC_CACHE_STORE).put({
+      key: _musicCacheKey(address, trackId),
+      track: { ...track, stream_url: '', audio_url: '', url: '' },
+      iv: new Uint8Array(iv),
+      ciphertext,
+      bytes: plain.byteLength,
+      updatedAt: Date.now(),
+    });
+    tx.oncomplete = resolve;
+    tx.onerror = () => reject(tx.error || new Error('Offline cache write failed'));
+  }).finally(() => db.close());
+}
+
+async function _loadCachedMusicAudio(address, trackId) {
+  const item = await _musicCacheGet(address, trackId);
+  if (!item) return null;
+  const { privHex } = unlocked.get(address) || {};
+  const key = await _musicCacheKeyForWallet(address, privHex);
+  const aad = new TextEncoder().encode(_musicCacheKey(address, trackId));
+  const plain = await crypto.subtle.decrypt(
+    { name: 'AES-GCM', iv: new Uint8Array(item.iv), additionalData: aad },
+    key,
+    item.ciphertext,
+  );
+  const mime = item.track?.mime_type || item.track?.mime || 'audio/mpeg';
+  return { blob: new Blob([plain], { type: mime }), track: item.track || {} };
+}
+
+async function _buildMusicSignedRequest(action, payload = {}) {
+  const address = getActiveAddr();
+  const { privHex } = unlocked.get(address) || {};
+  if (!address || !privHex || _pwaSigningCtx?.address !== address) throw new Error('Wallet locked');
+  const { secp256k1, sha256 } = await _loadNobleLibs();
+  const privateKey = hexToBytes(String(privHex).replace(/^0x/, ''));
+  const publicKey = bytesToHex(secp256k1.getPublicKey(privateKey, true));
+  const timestamp = new Date().toISOString();
+  const nonce = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+  const signingPayload = { action, canonical_v1_address: address, payload, timestamp, nonce };
+  // Mirrors walletV1BuildSignedRequest: the sorted replacer serializes the
+  // nested payload as {} for server verification.
+  const signingJson = JSON.stringify(signingPayload, Object.keys(signingPayload).sort());
+  const digest = sha256(new TextEncoder().encode(signingJson));
+  const signature = secp256k1.sign(digest, privateKey).toCompactHex();
+  return {
+    canonical_v1_address: address,
+    from: address,
+    public_key: publicKey,
+    bound_key_address: null,
+    signature,
+    signature_format: 'compact_secp256k1_hex',
+    signing_payload_hash: bytesToHex(digest),
+    action,
+    payload,
+    timestamp,
+    nonce,
+  };
+}
+
+function _musicTrackFromRow(row) {
+  return {
+    id: row.dataset.tid,
+    title: row.dataset.title,
+    artist: row.dataset.artist,
+    artist_address: row.dataset.artistAddr,
+    url: row.dataset.url,
+  };
+}
+
+async function _refreshMusicOfflineButtons(address, container = document) {
+  let cached = [];
+  try { cached = await _musicCacheList(address); } catch { return; }
+  const cachedIds = new Set(cached.map(item => String(item.track?.id || item.track?.track_id || '')));
+  container.querySelectorAll('.music-offline-btn').forEach(button => {
+    const ready = cachedIds.has(button.dataset.offlineTid);
+    button.textContent = ready ? '✅' : '⇩';
+    button.title = ready ? 'Remove encrypted offline copy' : 'Download encrypted offline copy';
+    button.dataset.cached = ready ? '1' : '0';
+  });
+}
+
+async function _toggleMusicOffline(address, track, button) {
+  if (!address || !track.id) return;
+  button.disabled = true;
+  const wasCached = button.dataset.cached === '1';
+  try {
+    if (wasCached) {
+      const signed = await _buildMusicSignedRequest('music_offline_remove', { track_id: track.id });
+      const r = await fetch(`${API_WRITE}/api/music/offline/${encodeURIComponent(address)}/${encodeURIComponent(track.id)}`, {
+        method: 'DELETE', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...signed, address }),
+      });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok || !d.ok) throw new Error(d.error || 'Offline removal failed');
+      await _musicCacheDelete(address, track.id);
+    } else {
+      if (!track.url) throw new Error('This track has no downloadable audio source');
+      await _cacheMusicTrack(address, track, track.url);
+      try {
+        const signed = await _buildMusicSignedRequest('music_offline_save', { track_id: track.id });
+        const r = await fetch(`${API_WRITE}/api/music/offline/save`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ ...signed, address, track_id: track.id }),
+        });
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok || !d.ok) throw new Error(d.error || 'Offline save failed');
+      } catch (error) {
+        await _musicCacheDelete(address, track.id).catch(() => {});
+        throw error;
+      }
+    }
+    button.dataset.cached = wasCached ? '0' : '1';
+    button.textContent = wasCached ? '⇩' : '✅';
+    button.title = wasCached ? 'Download encrypted offline copy' : 'Remove encrypted offline copy';
+    if (document.getElementById('tabOffline')?.style.background !== 'transparent') _loadMusicOffline(address);
+  } catch (error) {
+    alert(error?.message || 'Offline action failed');
+  } finally {
+    button.disabled = false;
+  }
+}
+
+function _bindMusicTrackRows(container, address) {
+  container.querySelectorAll('.music-track-row').forEach(row => {
+    row.addEventListener('click', () => {
+      const qidx = Number.parseInt(row.dataset.qidx || '', 10);
+      if (Number.isInteger(qidx)) _trackQueueIdx = qidx;
+      _playTrack(_musicTrackFromRow(row));
+    });
+  });
+  container.querySelectorAll('.music-offline-btn').forEach(button => {
+    button.addEventListener('click', event => {
+      event.stopPropagation();
+      _toggleMusicOffline(address, _musicTrackFromRow(button.closest('.music-track-row')), button);
+    });
+  });
+  _refreshMusicOfflineButtons(address, container);
+}
+
+function _resolveMusicUrl(url) {
+  if (!url) return '';
+  try { return new URL(url, API_WRITE || window.location.origin).toString(); }
+  catch { return String(url); }
+}
 
 // Detect CarPlay / Android Auto (audio session on external display)
 function _detectCarPlayOrAuto() {
@@ -3814,9 +4088,10 @@ async function showMusic() {
         <div id="carPlayBadge" style="display:none;margin-top:8px;font-size:.72rem;color:#00ff66">🚗 CarPlay · GPS · +T2E</div>
       </div>
 
-      <!-- Tabs: Library | Playlists -->
+      <!-- Tabs: Library | Offline | Playlists -->
       <div style="display:flex;gap:0;margin-bottom:10px;border:1px solid var(--border);border-radius:8px;overflow:hidden">
         <button id="tabLibrary" style="flex:1;padding:8px;background:#1a1040;border:none;color:#b08cf8;font-size:.82rem;cursor:pointer;font-weight:600">🎵 Library</button>
+        <button id="tabOffline" style="flex:1;padding:8px;background:transparent;border:none;color:var(--muted);font-size:.82rem;cursor:pointer">📥 Offline</button>
         <button id="tabPlaylists" style="flex:1;padding:8px;background:transparent;border:none;color:var(--muted);font-size:.82rem;cursor:pointer">📋 Playlists</button>
       </div>
 
@@ -3838,13 +4113,17 @@ async function showMusic() {
     currentTab = tab;
     document.getElementById('tabLibrary').style.background   = tab === 'library'   ? '#1a1040' : 'transparent';
     document.getElementById('tabLibrary').style.color        = tab === 'library'   ? '#b08cf8' : 'var(--muted)';
+    document.getElementById('tabOffline').style.background   = tab === 'offline'   ? '#1a1040' : 'transparent';
+    document.getElementById('tabOffline').style.color        = tab === 'offline'   ? '#b08cf8' : 'var(--muted)';
     document.getElementById('tabPlaylists').style.background = tab === 'playlists' ? '#1a1040' : 'transparent';
     document.getElementById('tabPlaylists').style.color      = tab === 'playlists' ? '#b08cf8' : 'var(--muted)';
     if (tab === 'library')   _loadMusicLibrary(address);
+    if (tab === 'offline')   _loadMusicOffline(address);
     if (tab === 'playlists') _loadPlaylists(address);
   };
 
   document.getElementById('tabLibrary').addEventListener('click',   () => switchTab('library'));
+  document.getElementById('tabOffline').addEventListener('click',   () => switchTab('offline'));
   document.getElementById('tabPlaylists').addEventListener('click', () => switchTab('playlists'));
 
   // Check CarPlay/car environment on open
@@ -3873,13 +4152,15 @@ function _renderTrackRow(t, idx) {
   const activeIconColor = isActive ? '#fff' : '#b08cf8';
   return `<div class="tx-item music-track-row" style="cursor:pointer;${activeBorder}"
       data-tid="${escHtml(tid)}" data-title="${escHtml(title)}" data-artist="${escHtml(artist)}"
-      data-artist-addr="${escHtml(artAddr)}" data-url="${escHtml(t.stream_url || t.audio_url || '')}" ${qidxAttr}>
+      data-artist-addr="${escHtml(artAddr)}" data-url="${escHtml(_resolveMusicUrl(t.stream_url || t.audio_url || ''))}" ${qidxAttr}>
     <div class="tx-item__dir" style="background:${activeIconBg};color:${activeIconColor};font-size:1rem">${isActive ? '🎵' : '▶'}</div>
     <div class="tx-item__info">
       <div class="tx-item__label" style="${isActive ? 'color:#b08cf8;' : ''}">${escHtml(title)}</div>
       <div class="tx-item__date">${escHtml(artist)}${dur ? ' · ' + dur : ''}</div>
     </div>
     <div class="tx-item__amount" style="color:#7c5cbf;font-size:.72rem">${isActive ? '▶ Playing' : '+T2E'}</div>
+    <button class="music-offline-btn" data-offline-tid="${escHtml(tid)}" title="Download encrypted offline copy"
+      style="margin-left:6px;background:transparent;border:1px solid #3a2b68;border-radius:6px;color:#b08cf8;padding:5px 7px;cursor:pointer;font-size:.85rem">⇩</button>
   </div>`;
 }
 
@@ -3896,19 +4177,44 @@ async function _loadMusicLibrary(address) {
     _trackQueue = visibleTracks;
     _trackQueueIdx = -1;
     el.innerHTML = visibleTracks.map((t, i) => _renderTrackRow(t, i)).join('');
-    el.querySelectorAll('.music-track-row').forEach(row => {
-      row.addEventListener('click', () => {
-        const qidx = parseInt(row.dataset.qidx, 10);
-        if (!isNaN(qidx)) _trackQueueIdx = qidx;
-        _playTrack({
-          id: row.dataset.tid, title: row.dataset.title,
-          artist: row.dataset.artist, artist_address: row.dataset.artistAddr,
-          url: row.dataset.url
-        });
-      });
-    });
+    _bindMusicTrackRows(el, address);
   } catch {
     el.innerHTML = '<p style="color:var(--muted);font-size:.88rem">Could not load tracks.</p>';
+  }
+}
+
+async function _loadMusicOffline(address) {
+  const el = document.getElementById('musicContent');
+  if (!el) return;
+  el.innerHTML = '<p style="color:var(--muted);font-size:.88rem">Loading encrypted offline library…</p>';
+  try {
+    const [serverResult, localResult] = await Promise.allSettled([
+      fetch(`${API_WRITE}/api/music/offline/${encodeURIComponent(address)}`).then(r => r.ok ? r.json() : ({ tracks: [] })),
+      _musicCacheList(address),
+    ]);
+    const serverTracks = serverResult.status === 'fulfilled' && Array.isArray(serverResult.value?.tracks)
+      ? serverResult.value.tracks : [];
+    const localItems = localResult.status === 'fulfilled' ? localResult.value : [];
+    const byId = new Map(serverTracks.map(track => [String(track.id || track.track_id), track]));
+    localItems.forEach(item => {
+      const track = item.track || {};
+      const id = String(track.id || track.track_id || '');
+      if (id && !byId.has(id)) byId.set(id, { ...track, id });
+    });
+    const tracks = Array.from(byId.values());
+    _trackQueue = tracks;
+    _trackQueueIdx = -1;
+    if (!tracks.length) {
+      el.innerHTML = `<div style="padding:18px 12px;border:1px dashed #3a2b68;border-radius:10px;color:var(--muted);font-size:.84rem">
+        <div style="color:#b08cf8;font-weight:600;margin-bottom:6px">No offline tracks yet</div>
+        <div>Use ⇩ beside a track in Library. Audio is encrypted on this device and needs an unlocked wallet to play.</div>
+      </div>`;
+      return;
+    }
+    el.innerHTML = `<div style="font-size:.76rem;color:var(--muted);margin:0 2px 4px">Encrypted on this device · wallet unlock required</div>${tracks.map((track, i) => _renderTrackRow(track, i)).join('')}`;
+    _bindMusicTrackRows(el, address);
+  } catch {
+    el.innerHTML = '<p style="color:var(--muted);font-size:.88rem">Offline library unavailable on this device.</p>';
   }
 }
 
@@ -3917,7 +4223,7 @@ async function _loadPlaylists(address) {
   if (!el) return;
   el.innerHTML = '<p style="color:var(--muted);font-size:.88rem">Loading playlists…</p>';
   try {
-    const r = await fetch(`${API_WRITE}/api/v1/music/playlists?address=${encodeURIComponent(address)}`);
+    const r = await fetch(`${API_WRITE}/api/music/playlists/${encodeURIComponent(address)}`);
     const d = r.ok ? await r.json() : {};
     const lists = Array.isArray(d) ? d : (d.playlists || []);
     if (!lists.length) {
@@ -3950,12 +4256,13 @@ async function _createPlaylist(address) {
   const name = prompt('Playlist name:');
   if (!name) return;
   try {
-    const r = await fetch(`${API_WRITE}/api/v1/music/playlists`, {
+    const signed = await _buildMusicSignedRequest('music_playlist_create', { name, track_ids: [] });
+    const r = await fetch(`${API_WRITE}/api/music/playlists/${encodeURIComponent(address)}`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ address, name })
+      body: JSON.stringify({ ...signed, address, name, track_ids: [] })
     });
     const d = await r.json().catch(() => ({}));
-    if (r.ok) { _loadPlaylists(address); }
+    if (r.ok && d.ok) { _loadPlaylists(address); }
     else { alert(d.error || 'Could not create playlist'); }
   } catch { alert('Network error'); }
 }
@@ -3965,21 +4272,16 @@ async function _openPlaylist(playlistId, address) {
   if (!el) return;
   el.innerHTML = '<p style="color:var(--muted)">Loading…</p>';
   try {
-    const r = await fetch(`${API_WRITE}/api/v1/music/playlists/${encodeURIComponent(playlistId)}?address=${encodeURIComponent(address)}`);
+    const r = await fetch(`${API_WRITE}/api/music/playlists/${encodeURIComponent(address)}/${encodeURIComponent(playlistId)}`);
     const d = r.ok ? await r.json() : {};
-    const tracks = d.tracks || [];
+    const playlist = d.playlist || d;
+    const tracks = playlist.tracks || [];
     el.innerHTML = `
       <button class="btn btn--ghost" id="backToPlaylists" style="margin-bottom:8px">← Back</button>
-      <div style="font-weight:600;color:#fff;margin-bottom:8px">${escHtml(d.name || 'Playlist')}</div>
+      <div style="font-weight:600;color:#fff;margin-bottom:8px">${escHtml(playlist.name || playlist.title || 'Playlist')}</div>
       ${tracks.length ? tracks.map(_renderTrackRow).join('') : '<p style="color:var(--muted);font-size:.85rem">Empty playlist</p>'}`;
     document.getElementById('backToPlaylists')?.addEventListener('click', () => _loadPlaylists(address));
-    el.querySelectorAll('.music-track-row').forEach(row => {
-      row.addEventListener('click', () => _playTrack({
-        id: row.dataset.tid, title: row.dataset.title,
-        artist: row.dataset.artist, artist_address: row.dataset.artistAddr,
-        url: row.dataset.url
-      }));
-    });
+    _bindMusicTrackRows(el, address);
   } catch {
     el.innerHTML = '<p style="color:var(--muted)">Could not load playlist.</p>';
   }
@@ -4069,10 +4371,22 @@ async function _playTrack(track) {
                       started: Date.now(), car: carCtx.likelyCar };
   }
 
-  // Audio playback
-  if (track.url) {
+  // Audio playback. Prefer the wallet-bound encrypted IndexedDB copy. If no
+  // local copy exists, use the normal stream while online.
+  let playbackUrl = track.url || '';
+  try {
+    const cachedAudio = await _loadCachedMusicAudio(address, track.id);
+    if (cachedAudio) {
+      _musicObjectUrl = URL.createObjectURL(cachedAudio.blob);
+      playbackUrl = _musicObjectUrl;
+    }
+  } catch {
+    // A stale/corrupt local record must not block online playback.
+    await _musicCacheDelete(address, track.id).catch(() => {});
+  }
+  if (playbackUrl) {
     if (_musicAudio) { _musicAudio.pause(); _musicAudio = null; }
-    _musicAudio = new Audio(track.url);
+    _musicAudio = new Audio(playbackUrl);
     _musicAudio.play().catch(() => {});
     _musicAudio.addEventListener('ended', _playNext);
     _musicAudio.addEventListener('timeupdate', () => {
@@ -4201,13 +4515,9 @@ async function _showArtistProfile(artistAddr, artistName) {
       overlay.remove();
       _showTipModal();
     });
+    _bindMusicTrackRows(overlay, getActiveAddr());
     overlay.querySelectorAll('.music-track-row').forEach(row => {
-      row.addEventListener('click', () => {
-        overlay.remove();
-        _playTrack({ id: row.dataset.tid, title: row.dataset.title,
-                     artist: row.dataset.artist, artist_address: row.dataset.artistAddr,
-                     url: row.dataset.url });
-      });
+      row.addEventListener('click', () => overlay.remove(), { once: true });
     });
   } catch {
     alert('Could not load artist profile');
@@ -4216,6 +4526,10 @@ async function _showArtistProfile(artistAddr, artistName) {
 
 async function _stopMusic() {
   if (_musicAudio) { _musicAudio.pause(); _musicAudio = null; }
+  if (_musicObjectUrl) {
+    URL.revokeObjectURL(_musicObjectUrl);
+    _musicObjectUrl = null;
+  }
   _stopGpsTracking();
   if (_musicSession?._gpsInterval) clearInterval(_musicSession._gpsInterval);
 

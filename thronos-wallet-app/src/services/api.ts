@@ -29,24 +29,30 @@ async function request<T = any>(endpoint: string, options?: RequestInit): Promis
 }
 
 async function requestMultipart<T = any>(endpoint: string, body: FormData): Promise<T> {
-  for (const baseUrl of [BASE, BASE_REPLICA]) {
-    try {
-      const res = await fetch(`${baseUrl}${endpoint}`, {
-        method: 'POST',
-        // Do not set Content-Type here: fetch must add the multipart boundary.
-        body,
-      });
-      if (!res.ok) {
-        const err = await res.json().catch(() => ({ error: 'Request failed' }));
-        throw new Error(err.error || `HTTP ${res.status}`);
-      }
-      return res.json();
-    } catch (err) {
-      if (baseUrl === BASE_REPLICA) throw err;
-      continue;
-    }
+  // Multipart upload is a master-only write. Never retry it against the
+  // replica, otherwise a primary timeout could turn into an ambiguous write.
+  const res = await fetch(`${BASE}${endpoint}`, {
+    method: 'POST',
+    // Do not set Content-Type here: fetch must add the multipart boundary.
+    body,
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ error: 'Request failed' }));
+    throw new Error(err.error || `HTTP ${res.status}`);
   }
-  throw new Error('All nodes unreachable');
+  return res.json();
+}
+
+async function requestPrimary<T = any>(endpoint: string, options?: RequestInit): Promise<T> {
+  const res = await fetch(`${BASE}${endpoint}`, {
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+    ...options,
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ error: 'Request failed' }));
+    throw new Error(err.error || `HTTP ${res.status}`);
+  }
+  return res.json();
 }
 
 // NOTE: Wallet creation is now purely client-side.
@@ -203,7 +209,7 @@ export async function registerMusicArtist(params: {
   name: string;
   bio?: string;
 }): Promise<{ status: string; artist?: any; error?: string }> {
-  return request('/api/v1/music/register_artist', {
+  return requestPrimary('/api/v1/music/register_artist', {
     method: 'POST',
     body: JSON.stringify({ ...params.signed, name: params.name, bio: params.bio || '' }),
   });

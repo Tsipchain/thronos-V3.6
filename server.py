@@ -44432,6 +44432,74 @@ def ai_settings_page():
 # THR royalties from plays and tips from listeners.
 
 MUSIC_FILE = os.path.join(DATA_DIR, "music_registry.json")
+MUSIC_TIP_IDEMPOTENCY_FILE = os.path.join(DATA_DIR, "music_tip_idempotency.json")
+_MUSIC_TIP_IDEMPOTENCY_LOCK = threading.RLock()
+
+
+def _load_music_tip_idempotency() -> dict:
+    """Load the master-owned durable state for direct Music tip replays."""
+    state = load_json(MUSIC_TIP_IDEMPOTENCY_FILE, {"version": 1, "records": {}})
+    if not isinstance(state, dict):
+        state = {}
+    records = state.get("records")
+    if not isinstance(records, dict):
+        records = {}
+    return {"version": 1, "records": records}
+
+
+def _save_music_tip_idempotency(state: dict) -> None:
+    """Persist direct Music tip replay state without touching any pool file."""
+    save_json(MUSIC_TIP_IDEMPOTENCY_FILE, state)
+
+
+def _music_tip_request_key(data: dict) -> tuple[str | None, str | None, int]:
+    """Return the canonical tip key, accepting source_event_id only as an alias.
+
+    Direct tips are financial writes.  Requests without a key are rejected so
+    legacy callers cannot accidentally create an un-replayable debit.
+    """
+    raw_idempotency_key = data.get("idempotency_key")
+    raw_source_event_id = data.get("source_event_id")
+
+    if raw_idempotency_key is not None and not isinstance(raw_idempotency_key, str):
+        return None, "Invalid idempotency_key", 400
+    if raw_source_event_id is not None and not isinstance(raw_source_event_id, str):
+        return None, "Invalid source_event_id", 400
+
+    idempotency_key = (raw_idempotency_key or "").strip()
+    source_event_id = (raw_source_event_id or "").strip()
+    if idempotency_key and source_event_id and idempotency_key != source_event_id:
+        return None, "idempotency_key conflicts with source_event_id", 409
+
+    key = idempotency_key or source_event_id
+    if not key:
+        return None, "idempotency_key is required for direct Music tips", 400
+    if len(key) > 160 or any(ord(char) < 32 for char in key):
+        return None, "Invalid idempotency_key", 400
+    return key, None, 200
+
+
+def _music_tip_scope_id(sender: str, idempotency_key: str) -> str:
+    """Scope the caller-provided key to the authenticated sender."""
+    payload = {"sender": sender, "idempotency_key": idempotency_key}
+    encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
+def _music_tip_fingerprint(sender: str, track_id: str, artist_address: str,
+                           token_symbol: str, amount_dec: Decimal,
+                           network_fee: float) -> str:
+    """Fingerprint every value that affects a direct tip debit or credit."""
+    payload = {
+        "sender": sender,
+        "track_id": track_id,
+        "artist_address": artist_address,
+        "token_symbol": token_symbol,
+        "amount": str(amount_dec),
+        "fee": str(network_fee),
+    }
+    encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
 
 def load_music_registry():
@@ -45247,7 +45315,34 @@ def api_v1_music_tip():
         return jsonify({"status": "error", "message": f"Tip error: {type(_tip_exc).__name__}: {_tip_exc}"}), 500
 
 def _api_v1_music_tip_impl():
-    data = request.get_json() or {}
+    """Create one direct artist tip with a sender-scoped replay guard.
+
+    ``idempotency_key`` is required for all three public aliases.  The older
+    ``source_event_id`` name is accepted as a compatibility alias; if both
+    names are present they must match.  A missing key is rejected because a
+    financial debit without a replay identity cannot be made safely
+    backward-compatible.
+    """
+    data = request.get_json(silent=True) or {}
+    if not isinstance(data, dict):
+        return jsonify({"status": "error", "message": "Invalid tip payload"}), 400
+
+    # Direct tip writes are authoritative master writes.  Keep the explicit
+    # check in addition to the global read-only middleware so a misconfigured
+    # replica cannot reach the ledger mutation path.
+    if READ_ONLY or NODE_ROLE != "master":
+        return jsonify({
+            "status": "error",
+            "error": "read_only_node",
+            "message": "Music tip writes must be submitted to the master node",
+            "node_role": NODE_ROLE,
+        }), 403
+
+    idempotency_key, key_error, key_status = _music_tip_request_key(data)
+    if key_error:
+        error_name = "idempotency_conflict" if key_status == 409 else "idempotency_key_required" if "required" in key_error else "invalid_idempotency_key"
+        return jsonify({"status": "error", "error": error_name, "message": key_error}), key_status
+
     track_id = (data.get("track_id") or "").strip()
     from_address = (data.get("from_address") or "").strip()
     token_symbol = (data.get("token_symbol") or "THR").strip().upper() or "THR"
@@ -45271,6 +45366,8 @@ def _api_v1_music_tip_impl():
     if not track:
         return jsonify({"status": "error", "message": "Track not found"}), 404
 
+    # The artist is resolved from the registered track, never from the
+    # request body.  This keeps ownership and payment attribution coupled.
     artist_address = track["artist_address"]
 
     # Support walletV1BuildSignedRequest format (canonical_v1_address + signature at top level)
@@ -45278,7 +45375,8 @@ def _api_v1_music_tip_impl():
         tip_auth_ok, tip_auth_err, tip_addr = _verify_walletv1_new_format(data, "tip")
         if not tip_auth_ok:
             return jsonify({"status": "error", "message": tip_auth_err.get("message", "Signature verification failed")}), 403
-        # Override from_address with verified canonical address
+        # Override from_address with verified canonical address before the key
+        # is scoped or fingerprinted.
         from_address = tip_addr or from_address
     else:
         ok, _, error_key = validate_effective_auth(from_address, auth_secret, passphrase)
@@ -45301,165 +45399,236 @@ def _api_v1_music_tip_impl():
     artist_amount = amount
     network_fee = 0.0
     fee_split_info = {}
+    token_meta = None
 
     if token_symbol == "THR":
-        # Calculate network fee on top of tip amount
         network_fee = round(max(MUSIC_TIP_MIN_FEE, amount * MUSIC_TIP_FEE_RATE), 6)
-        total_cost = round(amount + network_fee, 6)
-
-        ledger = load_json(LEDGER_FILE, {})
-        sender_balance = float(ledger.get(from_address, 0))
-        if sender_balance < total_cost:
-            return jsonify({"status": "error", "message": f"Insufficient balance (need {total_cost} THR: {amount} tip + {network_fee} fee)"}), 400
-
-        # Debit sender: tip + fee
-        ledger[from_address] = round(sender_balance - total_cost, 6)
-        # Credit artist: 100% of tip amount
-        ledger[artist_address] = round(float(ledger.get(artist_address, 0)) + amount, 6)
-        save_json(LEDGER_FILE, ledger)
-
-        # Split the fee: 50% agent wallet, 50% burned
-        fee_split_info = split_and_credit_fee(network_fee, source="music_tip")
-        new_balance = ledger[from_address]
     elif token_symbol == "WBTC":
-        wbtc_ledger = load_json(WBTC_LEDGER_FILE, {})
-        sender_balance = float(wbtc_ledger.get(from_address, 0.0))
-        if sender_balance < amount:
-            return jsonify({"status": "error", "message": "Insufficient WBTC balance"}), 400
-        wbtc_ledger[from_address] = round(sender_balance - amount, 8)
-        wbtc_ledger[artist_address] = round(float(wbtc_ledger.get(artist_address, 0.0)) + amount, 8)
-        save_json(WBTC_LEDGER_FILE, wbtc_ledger)
-        new_balance = wbtc_ledger[from_address]
+        pass
     else:
-        token_balances = load_token_balances()
-        # Use get_all_tokens() (base + custom catalog) instead of CUSTOM_TOKENS_FILE directly
+        # Validate the asset before reserving the idempotency key so an
+        # unsupported asset can never leave a pending financial intent.
         token_meta = next((t for t in get_all_tokens() if (t.get("symbol") or "").upper() == token_symbol), None)
         if not token_meta:
             return jsonify({"status": "error", "message": f"Unknown token: {token_symbol}"}), 400
         if not token_meta.get("transferable", True):
             return jsonify({"status": "error", "message": f"Token {token_symbol} is not transferable"}), 400
 
-        token_balances.setdefault(token_symbol, {})
-        sender_balance = float(token_balances[token_symbol].get(from_address, 0.0))
-        if sender_balance < amount:
-            return jsonify({"status": "error", "message": f"Insufficient {token_symbol} balance"}), 400
-
-        tok_dec = _token_decimals(token_symbol)
-        token_balances[token_symbol][from_address] = round(sender_balance - amount, tok_dec)
-        token_balances[token_symbol][artist_address] = round(float(token_balances[token_symbol].get(artist_address, 0.0)) + amount, tok_dec)
-        save_token_balances(token_balances)
-        new_balance = token_balances[token_symbol][from_address]
-
-    for t in registry["tracks"]:
-        if t["id"] == track_id:
-            if token_symbol == "THR":
-                t["tips_total"] = float(t.get("tips_total", 0)) + amount
-            token_totals = t.get("tips_by_token") if isinstance(t.get("tips_by_token"), dict) else {}
-            token_totals[token_symbol] = round(float(token_totals.get(token_symbol, 0.0)) + amount, 6)
-            t["tips_by_token"] = token_totals
-            break
-
-    if artist_address in registry["artists"]:
-        earnings = registry["artists"][artist_address].get("token_earnings")
-        earnings = earnings if isinstance(earnings, dict) else {}
-        earnings[token_symbol] = round(float(earnings.get(token_symbol, 0.0)) + artist_amount, 6)
-        registry["artists"][artist_address]["token_earnings"] = earnings
-        if token_symbol == "THR":
-            registry["artists"][artist_address]["total_earnings"] = float(registry["artists"][artist_address].get("total_earnings", 0)) + artist_amount
-
-    save_music_registry(registry)
-
-    # Record on-chain transaction
-    chain = load_json(CHAIN_FILE, [])
-    tx_id = f"MUSIC-TIP-{token_symbol}-{int(time.time())}-{secrets.token_hex(4)}"
-    ts_now = time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime())
-    tx = {
-        "type": "music_tip",
-        "kind": "music_tip",
-        "category": "music_tip",
-        "track_id": track_id,
-        "track_title": track["title"],
-        "from": from_address,
-        "to": artist_address,
-        "amount": amount,
-        "artist_amount": artist_amount,
-        "fee_burned": network_fee,
-        "fee_split": fee_split_info if fee_split_info else None,
-        "symbol": token_symbol,
-        "asset_symbol": token_symbol,
-        "token_symbol": token_symbol,
-        "timestamp": ts_now,
-        "tx_id": tx_id,
-        "status": "confirmed",
-        "thr_address": from_address,
-        "note": f"Music tip: {track['title']} ({amount} {token_symbol})",
-        "meta": {
-            "track_id": track_id,
-            "track_title": track.get("title"),
-            "artist_address": artist_address,
-            "artist_name": track.get("artist_name", "Unknown"),
-            "tip_type": "music_tip",
-            "fee": network_fee,
-            "fee_agent_share": fee_split_info.get("agent_share", 0) if fee_split_info else 0,
-            "fee_burned": fee_split_info.get("burn_share", 0) if fee_split_info else 0,
-        }
-    }
-
-    gps_data = None
-    if gps_lat is not None and gps_lng is not None:
-        gps_data = {"lat": gps_lat, "lng": gps_lng}
-        tx["gps_data"] = gps_data
-        tx["gps_recorded"] = True
-
-    chain.append(tx)
-    save_json(CHAIN_FILE, chain)
-    # Also persist to tx_log for wallet history
-    persist_normalized_tx(tx)
-    update_last_block(tx, is_block=False)
-
-    _track_music_play(
-        track_id=track_id,
-        wallet_address=from_address,
-        artist_address=artist_address,
-        duration_seconds=duration_seconds,
-        gps_lat=gps_lat,
-        gps_lng=gps_lng,
-        tip_amount=amount if token_symbol == "THR" else 0.0,
+    fingerprint = _music_tip_fingerprint(
+        from_address,
+        track_id,
+        artist_address,
+        token_symbol,
+        amount_dec,
+        network_fee,
     )
+    scope_id = _music_tip_scope_id(from_address, idempotency_key)
 
-    if gps_data:
-        record_training_contribution(
-            device_id=f"TIPPER-{from_address[:16]}",
+    # The in-process lock serializes the check/reserve/debit sequence on the
+    # master.  The durable reservation is written before the debit: if the
+    # process fails after a partial financial write, a retry fails closed with
+    # tip_in_progress rather than risking a second debit.
+    with _MUSIC_TIP_IDEMPOTENCY_LOCK:
+        idempotency_state = _load_music_tip_idempotency()
+        existing = idempotency_state["records"].get(scope_id)
+        if existing:
+            if existing.get("fingerprint") != fingerprint:
+                return jsonify({
+                    "status": "error",
+                    "error": "idempotency_conflict",
+                    "message": "Idempotency key was already used with a different tip payload",
+                }), 409
+            if existing.get("status") == "confirmed" and isinstance(existing.get("response"), dict):
+                replay = dict(existing["response"])
+                replay["idempotent_replay"] = True
+                return jsonify(replay), 200
+            return jsonify({
+                "status": "error",
+                "error": "tip_in_progress",
+                "message": "A tip with this idempotency key is already being processed",
+            }), 409
+
+        # Preflight balances while the same lock protects the reservation.
+        ledger = None
+        wbtc_ledger = None
+        token_balances = None
+        total_cost = amount
+        if token_symbol == "THR":
+            total_cost = round(amount + network_fee, 6)
+            ledger = load_json(LEDGER_FILE, {})
+            sender_balance = float(ledger.get(from_address, 0))
+            if sender_balance < total_cost:
+                return jsonify({"status": "error", "message": f"Insufficient balance (need {total_cost} THR: {amount} tip + {network_fee} fee)"}), 400
+        elif token_symbol == "WBTC":
+            wbtc_ledger = load_json(WBTC_LEDGER_FILE, {})
+            sender_balance = float(wbtc_ledger.get(from_address, 0.0))
+            if sender_balance < amount:
+                return jsonify({"status": "error", "message": "Insufficient WBTC balance"}), 400
+        else:
+            token_balances = load_token_balances()
+            token_balances.setdefault(token_symbol, {})
+            sender_balance = float(token_balances[token_symbol].get(from_address, 0.0))
+            if sender_balance < amount:
+                return jsonify({"status": "error", "message": f"Insufficient {token_symbol} balance"}), 400
+
+        idempotency_state["records"][scope_id] = {
+            "version": 1,
+            "idempotency_key": idempotency_key,
+            "sender": from_address,
+            "fingerprint": fingerprint,
+            "status": "processing",
+            "created_at": datetime.utcnow().isoformat(timespec="seconds") + "Z",
+        }
+        _save_music_tip_idempotency(idempotency_state)
+
+        if token_symbol == "THR":
+            # Debit sender: tip + fee
+            ledger[from_address] = round(sender_balance - total_cost, 6)
+            # Credit artist: 100% of tip amount
+            ledger[artist_address] = round(float(ledger.get(artist_address, 0)) + amount, 6)
+            save_json(LEDGER_FILE, ledger)
+
+            # Split the fee: 50% agent wallet, 50% burned
+            fee_split_info = split_and_credit_fee(network_fee, source="music_tip")
+            new_balance = ledger[from_address]
+        elif token_symbol == "WBTC":
+            wbtc_ledger[from_address] = round(sender_balance - amount, 8)
+            wbtc_ledger[artist_address] = round(float(wbtc_ledger.get(artist_address, 0.0)) + amount, 8)
+            save_json(WBTC_LEDGER_FILE, wbtc_ledger)
+            new_balance = wbtc_ledger[from_address]
+        else:
+            tok_dec = _token_decimals(token_symbol)
+            token_balances[token_symbol][from_address] = round(sender_balance - amount, tok_dec)
+            token_balances[token_symbol][artist_address] = round(float(token_balances[token_symbol].get(artist_address, 0.0)) + amount, tok_dec)
+            save_token_balances(token_balances)
+            new_balance = token_balances[token_symbol][from_address]
+
+        for t in registry["tracks"]:
+            if t["id"] == track_id:
+                if token_symbol == "THR":
+                    t["tips_total"] = float(t.get("tips_total", 0)) + amount
+                token_totals = t.get("tips_by_token") if isinstance(t.get("tips_by_token"), dict) else {}
+                token_totals[token_symbol] = round(float(token_totals.get(token_symbol, 0.0)) + amount, 6)
+                t["tips_by_token"] = token_totals
+                break
+
+        if artist_address in registry["artists"]:
+            earnings = registry["artists"][artist_address].get("token_earnings")
+            earnings = earnings if isinstance(earnings, dict) else {}
+            earnings[token_symbol] = round(float(earnings.get(token_symbol, 0.0)) + artist_amount, 6)
+            registry["artists"][artist_address]["token_earnings"] = earnings
+            if token_symbol == "THR":
+                registry["artists"][artist_address]["total_earnings"] = float(registry["artists"][artist_address].get("total_earnings", 0)) + artist_amount
+
+        save_music_registry(registry)
+
+        # Record on-chain transaction
+        chain = load_json(CHAIN_FILE, [])
+        tx_id = f"MUSIC-TIP-{token_symbol}-{int(time.time())}-{secrets.token_hex(4)}"
+        ts_now = time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime())
+        tx = {
+            "type": "music_tip",
+            "kind": "music_tip",
+            "category": "music_tip",
+            "track_id": track_id,
+            "track_title": track["title"],
+            "from": from_address,
+            "to": artist_address,
+            "amount": amount,
+            "artist_amount": artist_amount,
+            "fee_burned": network_fee,
+            "fee_split": fee_split_info if fee_split_info else None,
+            "symbol": token_symbol,
+            "asset_symbol": token_symbol,
+            "token_symbol": token_symbol,
+            "idempotency_key": idempotency_key,
+            "timestamp": ts_now,
+            "tx_id": tx_id,
+            "status": "confirmed",
+            "thr_address": from_address,
+            "note": f"Music tip: {track['title']} ({amount} {token_symbol})",
+            "meta": {
+                "track_id": track_id,
+                "track_title": track.get("title"),
+                "artist_address": artist_address,
+                "artist_name": track.get("artist_name", "Unknown"),
+                "tip_type": "music_tip",
+                "fee": network_fee,
+                "fee_agent_share": fee_split_info.get("agent_share", 0) if fee_split_info else 0,
+                "fee_burned": fee_split_info.get("burn_share", 0) if fee_split_info else 0,
+                "idempotency_key": idempotency_key,
+            }
+        }
+
+        gps_data = None
+        if gps_lat is not None and gps_lng is not None:
+            gps_data = {"lat": gps_lat, "lng": gps_lng}
+            tx["gps_data"] = gps_data
+            tx["gps_recorded"] = True
+
+        chain.append(tx)
+        save_json(CHAIN_FILE, chain)
+        # Also persist to tx_log for wallet history
+        persist_normalized_tx(tx)
+        update_last_block(tx, is_block=False)
+
+        _track_music_play(
+            track_id=track_id,
             wallet_address=from_address,
-            data_type="music_telemetry",
-            data_points=1,
-            gps_data=gps_data
+            artist_address=artist_address,
+            duration_seconds=duration_seconds,
+            gps_lat=gps_lat,
+            gps_lng=gps_lng,
+            tip_amount=amount if token_symbol == "THR" else 0.0,
         )
 
-    event = emit_crosschain_event("MUSIC_TIP", {
-        "tx_id": tx_id,
-        "track_id": track_id,
-        "from": from_address,
-        "to": artist_address,
-        "token_symbol": token_symbol,
-        "amount": str(amount_dec),
-        "fee": str(network_fee),
-    }, status="confirmed")
+        if gps_data:
+            record_training_contribution(
+                device_id=f"TIPPER-{from_address[:16]}",
+                wallet_address=from_address,
+                data_type="music_telemetry",
+                data_points=1,
+                gps_data=gps_data
+            )
 
-    return jsonify({
-        "status": "success",
-        "tx_status": "confirmed",
-        "event_id": event.get("event_id"),
-        "tx_id": tx_id,
-        "token_symbol": token_symbol,
-        "amount": amount,
-        "artist_amount": artist_amount,
-        "network_fee": network_fee,
-        "fee_split": fee_split_info,
-        "new_balance": new_balance,
-        "gps_recorded": bool(gps_lat and gps_lng),
-        "t2e_contribution_recorded": bool(gps_data)
-    }), 200
+        event = emit_crosschain_event("MUSIC_TIP", {
+            "tx_id": tx_id,
+            "track_id": track_id,
+            "from": from_address,
+            "to": artist_address,
+            "token_symbol": token_symbol,
+            "amount": str(amount_dec),
+            "fee": str(network_fee),
+            "idempotency_key": idempotency_key,
+        }, status="confirmed")
+
+        response_payload = {
+            "status": "success",
+            "tx_status": "confirmed",
+            "event_id": event.get("event_id"),
+            "tx_id": tx_id,
+            "token_symbol": token_symbol,
+            "idempotency_key": idempotency_key,
+            "amount": amount,
+            "artist_amount": artist_amount,
+            "network_fee": network_fee,
+            "fee_split": fee_split_info,
+            "new_balance": new_balance,
+            "gps_recorded": bool(gps_lat and gps_lng),
+            "t2e_contribution_recorded": bool(gps_data),
+            "idempotent_replay": False,
+        }
+
+        idempotency_state["records"][scope_id].update({
+            "status": "confirmed",
+            "tx_id": tx_id,
+            "event_id": event.get("event_id"),
+            "response": response_payload,
+            "confirmed_at": datetime.utcnow().isoformat(timespec="seconds") + "Z",
+        })
+        _save_music_tip_idempotency(idempotency_state)
+
+        return jsonify(response_payload), 200
 
 
 @app.route("/api/v1/music/search")

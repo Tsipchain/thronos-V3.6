@@ -234,7 +234,16 @@ export interface MusicArtistServicePlan {
   service: string;
   billing_period: string;
   availability: string;
-  price: { amount: number | null; currency: string; status: string };
+  price: { amount: number | null; currency: string; status: string; equivalent_value_quote_required?: boolean };
+  payment_options?: Array<{
+    asset: string;
+    network: string;
+    amount: number | null;
+    settlement: string;
+  }>;
+  discounts?: { thc_clip_discount_percent?: number; thc_eligible_subscription_percent?: number };
+  benefits?: string[];
+  sponsorship?: string;
   entitlements: string[];
   description: string;
 }

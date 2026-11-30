@@ -4416,11 +4416,22 @@ function _showArtistStudio() {
     }
     const cards = plans.map(plan => {
       const amount = plan?.price?.amount;
-      const price = amount === 0 ? 'Free' : amount === null || amount === undefined ? 'Price pending configuration' : `${escHtml(String(amount))} ${escHtml(plan?.price?.currency || 'THR')}`;
+      const price = amount === 0 ? 'Free' : amount === null || amount === undefined ? 'Price pending configuration' : `${String(amount)} ${plan?.price?.currency || 'THR'}`;
       const availability = plan.availability === 'available' ? 'Available' : plan.availability === 'quote_required' ? 'Quote required' : 'Planned';
-      return `<div style="margin-top:7px;padding-top:7px;border-top:1px solid #2e2850"><strong style="color:#fff">${escHtml(plan.description || plan.plan_id || 'Artist service')}</strong><br><span style="color:#b9abd8">${escHtml(plan.billing_period || '—')} · ${escHtml(price)} · ${escHtml(availability)}</span></div>`;
+      const paymentOptions = Array.isArray(plan?.payment_options)
+        ? plan.payment_options.map(option => {
+          const asset = option?.asset || 'asset';
+          const optionAmount = option?.amount;
+          return optionAmount === null || optionAmount === undefined
+            ? `${asset} equivalent cross-chain quote`
+            : `${asset} ${optionAmount}`;
+        }).join(' / ')
+        : '';
+      const benefits = Array.isArray(plan?.benefits) ? plan.benefits.join(' · ') : '';
+      const discount = plan?.discounts?.thc_clip_discount_percent;
+      return `<div style="margin-top:7px;padding-top:7px;border-top:1px solid #2e2850"><strong style="color:#fff">${escHtml(plan.description || plan.plan_id || 'Artist service')}</strong><br><span style="color:#b9abd8">${escHtml(plan.billing_period || '—')} · ${escHtml(price)} · ${escHtml(availability)}</span>${paymentOptions ? `<br><span style="color:#8ed6ff">Pay: ${escHtml(paymentOptions)}</span>` : ''}${discount ? `<br><span style="color:#ffd36a">THC videoclip discount: ${escHtml(String(discount))}%</span>` : ''}${benefits ? `<br><span style="color:#b9abd8">Benefits: ${escHtml(benefits)}</span>` : ''}</div>`;
     }).join('');
-    plansEl.innerHTML = `<strong style="color:#b08cf8">Artist Services</strong><br><span>Profile and uploads are free. Paid services unlock Studio, promotion and future event NFT tickets.</span>${cards}`;
+    plansEl.innerHTML = `<strong style="color:#b08cf8">Artist Services</strong><br><span>Profile and uploads are free. Monthly access is 3 THR, annual access is 50 THR, or equivalent USDT/USDC cross-chain quote. THC eligibility can unlock 5% videoclip discount, loyalty rewards and ThronosDecent Music sponsorship.</span>${cards}`;
   };
   fetch(`${API_READ}/api/v1/music/artist/plans`)
     .then(response => response.ok ? response.json() : null)

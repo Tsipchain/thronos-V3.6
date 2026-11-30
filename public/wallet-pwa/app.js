@@ -4359,7 +4359,7 @@ function _showArtistStudio() {
       <div id="artistStudioServiceStatus" style="margin-bottom:14px;padding:10px 12px;border:1px solid #3b3566;border-radius:10px;background:#0d0b20;color:var(--muted);font-size:.74rem;line-height:1.45">Loading profile and Studio service status…</div>
       <div id="artistStudioClipPanel" style="margin-bottom:16px;padding:12px;border:1px solid #443774;border-radius:10px;background:#171333">
         <div style="font-weight:700;color:#fff;font-size:.86rem;margin-bottom:4px">🎬 Request a videoclip quote</div>
-        <div style="font-size:.7rem;color:var(--muted);line-height:1.4;margin-bottom:10px">Choose one of your uploaded tracks. This records a quote request only; no THR is charged and no rig work starts before approval.</div>
+        <div style="font-size:.7rem;color:var(--muted);line-height:1.4;margin-bottom:10px">Profile creation and music uploads are free. This records a quote request only; the active subscription and payment are checked before Studio execution or rig work.</div>
         <label style="font-size:.78rem;color:var(--muted)">Track</label>
         <select id="artistStudioClipTrack" class="input" style="margin:4px 0 9px"><option value="">Loading your tracks…</option></select>
         <label style="font-size:.78rem;color:var(--muted)">Clip request title</label>
@@ -4404,7 +4404,7 @@ function _showArtistStudio() {
   const clipResultEl = overlay.querySelector('#artistStudioClipResult');
   const renderClipOrders = (orders) => {
     if (!orders.length) return '';
-    const rows = orders.map(order => `<div style="margin-top:6px;padding-top:6px;border-top:1px solid #2e2850"><strong style="color:#fff">${escHtml(order.title || order.track_title || 'Videoclip')}</strong><br><span style="color:#b9abd8">${escHtml(order.production_status || 'awaiting_quote')} · ${escHtml(order.quote_status || 'not_issued')} · ${escHtml(order.rig_dispatch || 'not_dispatched')}</span></div>`).join('');
+    const rows = orders.map(order => `<div style="margin-top:6px;padding-top:6px;border-top:1px solid #2e2850"><strong style="color:#fff">${escHtml(order.title || order.track_title || 'Videoclip')}</strong><br><span style="color:#b9abd8">${escHtml(order.production_status || 'awaiting_quote')} · ${escHtml(order.quote_status || 'not_issued')} · ${escHtml(order.payment_status || 'subscription_required')} · ${escHtml(order.rig_dispatch || 'not_dispatched')}</span></div>`).join('');
     return `<div style="margin-top:8px;color:#b08cf8;font-size:.7rem">Recent Studio requests${rows}</div>`;
   };
   const refreshArtistStudioStatus = async () => {
@@ -4426,7 +4426,7 @@ function _showArtistStudio() {
       } catch { /* Public profile status is still useful if signing is unavailable. */ }
       const profile = services.profile || {};
       const studio = services.studio || {};
-      serviceStatusEl.innerHTML = `🎤 Profile: <strong style="color:#fff">${escHtml(profile.access_status || 'preview')}</strong><br>🎬 Studio: <strong style="color:#fff">${escHtml(studio.clip_production || 'quote required')}</strong> · ${Number(studio.clip_orders_count || 0)} request(s)<br><span style="font-size:.68rem">Billing is not active yet; videoclip production requires a quote and approval before any rig work.</span>${renderClipOrders(orders)}`;
+      serviceStatusEl.innerHTML = `🎤 Profile: <strong style="color:#fff">${escHtml(profile.access_status || 'free')}</strong> · uploads free<br>🎬 Studio: <strong style="color:#fff">${escHtml(studio.clip_production || 'subscription required')}</strong> · ${Number(studio.clip_orders_count || 0)} request(s)<br><span style="font-size:.68rem">Active subscription and payment are checked before videoclip, promotion or event execution; NFT tickets remain a later service.</span>${renderClipOrders(orders)}`;
     } catch {
       serviceStatusEl.textContent = 'Profile service status unavailable. Upload remains signed and protected.';
     }
@@ -4495,7 +4495,7 @@ function _showArtistStudio() {
       });
       const result = await response.json().catch(() => ({}));
       if (!response.ok || result.status !== 'success') throw new Error(result.message || result.error || 'Could not request a videoclip quote');
-      clipResultEl.textContent = `✅ Request recorded: ${result.order?.production_status || 'awaiting_quote'}. No payment or rig dispatch was made.`;
+      clipResultEl.textContent = `✅ Request recorded: ${result.order?.production_status || 'awaiting_quote'}. No payment was taken yet; payment and subscription are checked before execution.`;
       clipResultEl.style.display = '';
       await refreshArtistStudioStatus();
     } catch (error) {

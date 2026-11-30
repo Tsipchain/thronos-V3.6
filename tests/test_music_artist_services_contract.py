@@ -80,11 +80,13 @@ def test_plan_catalog_is_read_only_and_prices_are_not_faked(artist_services_env)
     body = response.get_json()
     assert body["billing_enabled"] is False
     assert {plan["plan_id"] for plan in body["plans"]} == {
-        "artist_profile_monthly",
-        "artist_profile_annual",
+        "artist_profile_free",
+        "artist_services_monthly",
+        "artist_services_annual",
         "studio_clip_production",
     }
-    assert all(plan["price"]["amount"] is None for plan in body["plans"])
+    assert next(plan for plan in body["plans"] if plan["plan_id"] == "artist_profile_free")["price"]["amount"] == 0
+    assert all(plan["price"]["amount"] is None for plan in body["plans"] if plan["plan_id"] != "artist_profile_free")
     assert not (env["tmp_path"] / "ledger.json").exists()
 
 
@@ -95,9 +97,12 @@ def test_artist_services_report_preview_and_quote_required(artist_services_env):
     assert response.status_code == 200
     services = response.get_json()["services"]
     assert services["billing_enabled"] is False
-    assert services["profile"]["access_status"] == "preview"
-    assert services["studio"]["clip_production"] == "quote_required"
-    assert services["studio"]["rig_dispatch"] == "approval_required"
+    assert services["profile"]["access_status"] == "free"
+    assert services["profile"]["upload_enabled"] is True
+    assert services["studio"]["clip_production"] == "subscription_required"
+    assert services["studio"]["promotion"] == "subscription_required"
+    assert services["studio"]["event_nft_tickets"] == "planned"
+    assert services["studio"]["rig_dispatch"] == "payment_required"
 
 
 def test_clip_order_is_signed_owned_idempotent_and_non_financial(artist_services_env):
@@ -110,6 +115,7 @@ def test_clip_order_is_signed_owned_idempotent_and_non_financial(artist_services
     assert first_body["rig_dispatched"] is False
     assert first_body["order"]["production_status"] == "awaiting_quote"
     assert first_body["order"]["billing_status"] == "quote_required"
+    assert first_body["order"]["payment_status"] == "subscription_required"
 
     replay = env["client"].post("/api/v1/music/artist/clip-orders", json=clip_order_body(nonce="retry"))
     assert replay.status_code == 200

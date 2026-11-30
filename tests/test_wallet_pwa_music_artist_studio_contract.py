@@ -51,8 +51,11 @@ def test_artist_studio_exposes_non_financial_service_status():
     studio = _studio_code()
 
     assert 'id="artistStudioServiceStatus"' in studio
+    assert 'id="artistStudioPlans"' in studio
     assert "/api/v1/music/artist/" in studio
     assert "/services`" in studio
+    assert "/api/v1/music/artist/plans" in studio
+    assert "Price pending configuration" in studio
     assert "Profile creation and music uploads are free" in studio
     assert "Active subscription and payment" in studio
 

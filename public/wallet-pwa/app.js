@@ -4357,6 +4357,7 @@ function _showArtistStudio() {
         <button id="artistStudioClose" style="background:none;border:none;color:var(--muted);font-size:1.35rem;cursor:pointer">✕</button>
       </div>
       <div id="artistStudioServiceStatus" style="margin-bottom:14px;padding:10px 12px;border:1px solid #3b3566;border-radius:10px;background:#0d0b20;color:var(--muted);font-size:.74rem;line-height:1.45">Loading profile and Studio service status…</div>
+      <div id="artistStudioPlans" style="margin-bottom:16px;padding:10px 12px;border:1px solid #30295a;border-radius:10px;background:#100d25;color:var(--muted);font-size:.72rem;line-height:1.4">Loading Artist Services plans…</div>
       <div id="artistStudioClipPanel" style="margin-bottom:16px;padding:12px;border:1px solid #443774;border-radius:10px;background:#171333">
         <div style="font-weight:700;color:#fff;font-size:.86rem;margin-bottom:4px">🎬 Request a videoclip quote</div>
         <div style="font-size:.7rem;color:var(--muted);line-height:1.4;margin-bottom:10px">Profile creation and music uploads are free. This records a quote request only; the active subscription and payment are checked before Studio execution or rig work.</div>
@@ -4395,6 +4396,7 @@ function _showArtistStudio() {
   document.body.appendChild(overlay);
   overlay.querySelector('#artistStudioClose').addEventListener('click', () => overlay.remove());
   const serviceStatusEl = overlay.querySelector('#artistStudioServiceStatus');
+  const plansEl = overlay.querySelector('#artistStudioPlans');
   const clipTrackEl = overlay.querySelector('#artistStudioClipTrack');
   const clipTitleEl = overlay.querySelector('#artistStudioClipTitle');
   const clipBriefEl = overlay.querySelector('#artistStudioClipBrief');
@@ -4407,6 +4409,23 @@ function _showArtistStudio() {
     const rows = orders.map(order => `<div style="margin-top:6px;padding-top:6px;border-top:1px solid #2e2850"><strong style="color:#fff">${escHtml(order.title || order.track_title || 'Videoclip')}</strong><br><span style="color:#b9abd8">${escHtml(order.production_status || 'awaiting_quote')} · ${escHtml(order.quote_status || 'not_issued')} · ${escHtml(order.payment_status || 'subscription_required')} · ${escHtml(order.rig_dispatch || 'not_dispatched')}</span></div>`).join('');
     return `<div style="margin-top:8px;color:#b08cf8;font-size:.7rem">Recent Studio requests${rows}</div>`;
   };
+  const renderArtistPlans = (plans) => {
+    if (!plans.length) {
+      plansEl.textContent = 'Artist Services plan catalogue unavailable.';
+      return;
+    }
+    const cards = plans.map(plan => {
+      const amount = plan?.price?.amount;
+      const price = amount === 0 ? 'Free' : amount === null || amount === undefined ? 'Price pending configuration' : `${escHtml(String(amount))} ${escHtml(plan?.price?.currency || 'THR')}`;
+      const availability = plan.availability === 'available' ? 'Available' : plan.availability === 'quote_required' ? 'Quote required' : 'Planned';
+      return `<div style="margin-top:7px;padding-top:7px;border-top:1px solid #2e2850"><strong style="color:#fff">${escHtml(plan.description || plan.plan_id || 'Artist service')}</strong><br><span style="color:#b9abd8">${escHtml(plan.billing_period || '—')} · ${escHtml(price)} · ${escHtml(availability)}</span></div>`;
+    }).join('');
+    plansEl.innerHTML = `<strong style="color:#b08cf8">Artist Services</strong><br><span>Profile and uploads are free. Paid services unlock Studio, promotion and future event NFT tickets.</span>${cards}`;
+  };
+  fetch(`${API_READ}/api/v1/music/artist/plans`)
+    .then(response => response.ok ? response.json() : null)
+    .then(result => renderArtistPlans(Array.isArray(result?.plans) ? result.plans : []))
+    .catch(() => { plansEl.textContent = 'Artist Services plan catalogue unavailable.'; });
   const refreshArtistStudioStatus = async () => {
     try {
       const publicResponse = await fetch(`${API_READ}/api/v1/music/artist/${encodeURIComponent(address)}/services`);

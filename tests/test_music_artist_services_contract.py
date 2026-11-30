@@ -72,13 +72,15 @@ def clip_order_body(**overrides):
     return body
 
 
-def test_plan_catalog_is_read_only_and_prices_are_not_faked(artist_services_env):
+def test_plan_catalog_exposes_configured_prices_without_enabling_billing(artist_services_env):
     env = artist_services_env
     response = env["client"].get("/api/v1/music/artist/plans")
 
     assert response.status_code == 200
     body = response.get_json()
     assert body["billing_enabled"] is False
+    assert body["pricing_status"] == "configured_payment_pending"
+    assert body["supported_payment_assets"] == ["THR", "USDT", "USDC"]
     assert {plan["plan_id"] for plan in body["plans"]} == {
         "artist_profile_free",
         "artist_services_monthly",
@@ -86,7 +88,18 @@ def test_plan_catalog_is_read_only_and_prices_are_not_faked(artist_services_env)
         "studio_clip_production",
     }
     assert next(plan for plan in body["plans"] if plan["plan_id"] == "artist_profile_free")["price"]["amount"] == 0
-    assert all(plan["price"]["amount"] is None for plan in body["plans"] if plan["plan_id"] != "artist_profile_free")
+    monthly = next(plan for plan in body["plans"] if plan["plan_id"] == "artist_services_monthly")
+    annual = next(plan for plan in body["plans"] if plan["plan_id"] == "artist_services_annual")
+    clip = next(plan for plan in body["plans"] if plan["plan_id"] == "studio_clip_production")
+    assert monthly["price"]["amount"] == 3
+    assert annual["price"]["amount"] == 50
+    assert {option["asset"] for option in monthly["payment_options"]} == {"THR", "USDT", "USDC"}
+    assert {option["asset"] for option in annual["payment_options"]} == {"THR", "USDT", "USDC"}
+    assert monthly["discounts"]["thc_clip_discount_percent"] == 5
+    assert annual["discounts"]["thc_clip_discount_percent"] == 5
+    assert "fan_loyalty_rewards_boost" in monthly["entitlements"]
+    assert monthly["sponsorship"] == "thronosdecent_music"
+    assert clip["discounts"]["thc_eligible_subscription_percent"] == 5
     assert not (env["tmp_path"] / "ledger.json").exists()
 
 

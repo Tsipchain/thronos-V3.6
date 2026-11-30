@@ -309,6 +309,21 @@ if (typeof window.MusicPlaylist !== 'undefined') {
       return window.MusicModal?.normalizeMediaUrl(url) || url;
     }
 
+    async function buildSignedPlaylistRequest(action, payload) {
+      const signer = typeof window.walletV1BuildSignedRequest === 'function'
+        ? window.walletV1BuildSignedRequest
+        : (typeof walletV1BuildSignedRequest === 'function' ? walletV1BuildSignedRequest : null);
+      if (!signer) {
+        throw new Error('Wallet V1 signing is unavailable');
+      }
+      const signed = await signer(action, payload);
+      const owner = signed?.canonical_v1_address || getAddress();
+      if (!owner) {
+        throw new Error('Connect and unlock Wallet V1 first');
+      }
+      return { ...signed, address: owner };
+    }
+
     async function loadPlaylists() {
       const wallet = getAddress();
       if (!wallet) {
@@ -347,10 +362,15 @@ if (typeof window.MusicPlaylist !== 'undefined') {
         const exists = playlists.some(p => p.name === name);
         if (!exists) {
           try {
-            const resp = await fetch(resolveMasterUrl(`/api/music/playlists/${wallet}`), {
+            const signed = await buildSignedPlaylistRequest('music_playlist_create', {
+              name,
+              track_ids: []
+            });
+            const owner = signed.canonical_v1_address || wallet;
+            const resp = await fetch(resolveMasterUrl(`/api/music/playlists/${owner}`), {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ name })
+              body: JSON.stringify({ ...signed, address: owner, name, track_ids: [] })
             });
             const data = await resp.json().catch(() => ({}));
             if (data.ok && data.playlist) {
@@ -448,10 +468,15 @@ if (typeof window.MusicPlaylist !== 'undefined') {
       }
 
       try {
-        const resp = await fetch(resolveMasterUrl(`/api/music/playlists/${wallet}`), {
+        const signed = await buildSignedPlaylistRequest('music_playlist_create', {
+          name,
+          track_ids: []
+        });
+        const owner = signed.canonical_v1_address || wallet;
+        const resp = await fetch(resolveMasterUrl(`/api/music/playlists/${owner}`), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ name })
+          body: JSON.stringify({ ...signed, address: owner, name, track_ids: [] })
         });
         const data = await resp.json().catch(() => ({}));
 
@@ -476,8 +501,14 @@ if (typeof window.MusicPlaylist !== 'undefined') {
       if (!confirm('Delete this playlist?')) return;
 
       try {
-        const resp = await fetch(resolveMasterUrl(`/api/music/playlists/${wallet}/${playlistId}`), {
-          method: 'DELETE'
+        const signed = await buildSignedPlaylistRequest('music_playlist_delete', {
+          playlist_id: playlistId
+        });
+        const owner = signed.canonical_v1_address || wallet;
+        const resp = await fetch(resolveMasterUrl(`/api/music/playlists/${owner}/${playlistId}`), {
+          method: 'DELETE',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ ...signed, address: owner })
         });
         const data = await resp.json().catch(() => ({}));
 
@@ -514,10 +545,15 @@ if (typeof window.MusicPlaylist !== 'undefined') {
       if (!wallet || !playlistId || !trackId) return false;
 
       try {
-        const resp = await fetch(resolveMasterUrl(`/api/music/playlists/${wallet}/${playlistId}/add`), {
+        const signed = await buildSignedPlaylistRequest('music_playlist_add', {
+          playlist_id: playlistId,
+          track_id: trackId
+        });
+        const owner = signed.canonical_v1_address || wallet;
+        const resp = await fetch(resolveMasterUrl(`/api/music/playlists/${owner}/${playlistId}/add`), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ track_id: trackId })
+          body: JSON.stringify({ ...signed, address: owner, track_id: trackId })
         });
         const data = await resp.json().catch(() => ({}));
 
@@ -538,10 +574,15 @@ if (typeof window.MusicPlaylist !== 'undefined') {
       if (!wallet || !playlistId || !trackId) return false;
 
       try {
-        const resp = await fetch(resolveMasterUrl(`/api/music/playlists/${wallet}/${playlistId}/remove`), {
+        const signed = await buildSignedPlaylistRequest('music_playlist_remove', {
+          playlist_id: playlistId,
+          track_id: trackId
+        });
+        const owner = signed.canonical_v1_address || wallet;
+        const resp = await fetch(resolveMasterUrl(`/api/music/playlists/${owner}/${playlistId}/remove`), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ track_id: trackId })
+          body: JSON.stringify({ ...signed, address: owner, track_id: trackId })
         });
         const data = await resp.json().catch(() => ({}));
 

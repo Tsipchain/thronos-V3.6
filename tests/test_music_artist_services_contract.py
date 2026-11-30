@@ -136,6 +136,30 @@ def test_clip_order_cannot_use_another_artists_track(artist_services_env):
     assert response.get_json()["error"] == "track_not_found"
 
 
+def test_clip_order_status_is_signed_owner_only_and_hides_private_brief(artist_services_env):
+    env = artist_services_env
+    created = env["client"].post("/api/v1/music/artist/clip-orders", json=clip_order_body())
+    assert created.status_code == 201
+
+    status = env["client"].post(
+        "/api/v1/music/artist/clip-orders/status",
+        json=signed("music_clip_order_status"),
+    )
+    assert status.status_code == 200
+    orders = status.get_json()["orders"]
+    assert len(orders) == 1
+    assert orders[0]["production_status"] == "awaiting_quote"
+    assert orders[0]["billing_status"] == "quote_required"
+    assert "brief" not in orders[0]
+    assert "notes" not in orders[0]
+
+    foreign = env["client"].post(
+        "/api/v1/music/artist/clip-orders/status",
+        json={**signed("music_clip_order_status", address=OTHER_ARTIST), "artist_address": ARTIST},
+    )
+    assert foreign.status_code == 403
+
+
 def test_unsigned_or_replica_clip_order_fails_closed(artist_services_env, monkeypatch):
     env = artist_services_env
     unsigned = env["client"].post(

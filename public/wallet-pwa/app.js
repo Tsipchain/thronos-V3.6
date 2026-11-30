@@ -4357,6 +4357,21 @@ function _showArtistStudio() {
         <button id="artistStudioClose" style="background:none;border:none;color:var(--muted);font-size:1.35rem;cursor:pointer">✕</button>
       </div>
       <div id="artistStudioServiceStatus" style="margin-bottom:14px;padding:10px 12px;border:1px solid #3b3566;border-radius:10px;background:#0d0b20;color:var(--muted);font-size:.74rem;line-height:1.45">Loading profile and Studio service status…</div>
+      <div id="artistStudioClipPanel" style="margin-bottom:16px;padding:12px;border:1px solid #443774;border-radius:10px;background:#171333">
+        <div style="font-weight:700;color:#fff;font-size:.86rem;margin-bottom:4px">🎬 Request a videoclip quote</div>
+        <div style="font-size:.7rem;color:var(--muted);line-height:1.4;margin-bottom:10px">Choose one of your uploaded tracks. This records a quote request only; no THR is charged and no rig work starts before approval.</div>
+        <label style="font-size:.78rem;color:var(--muted)">Track</label>
+        <select id="artistStudioClipTrack" class="input" style="margin:4px 0 9px"><option value="">Loading your tracks…</option></select>
+        <label style="font-size:.78rem;color:var(--muted)">Clip request title</label>
+        <input id="artistStudioClipTitle" class="input" maxlength="160" placeholder="Official videoclip" style="margin:4px 0 9px">
+        <label style="font-size:.78rem;color:var(--muted)">Creative brief</label>
+        <textarea id="artistStudioClipBrief" class="input" maxlength="4000" placeholder="Describe the story, mood, characters, locations or visual references…" style="margin:4px 0 9px;min-height:72px;resize:vertical"></textarea>
+        <label style="font-size:.78rem;color:var(--muted)">Notes for the Studio</label>
+        <textarea id="artistStudioClipNotes" class="input" maxlength="2000" placeholder="Optional notes, language or delivery details" style="margin:4px 0 9px;min-height:52px;resize:vertical"></textarea>
+        <button id="artistStudioClipRequest" class="btn btn--primary" style="width:100%;padding:11px">Request quote</button>
+        <div id="artistStudioClipErr" style="display:none;margin-top:8px;color:#ff6b6b;font-size:.78rem"></div>
+        <div id="artistStudioClipResult" style="display:none;margin-top:8px;color:#9ee6b8;font-size:.78rem"></div>
+      </div>
       <label style="font-size:.78rem;color:var(--muted)">Artist / project name</label>
       <input id="artistStudioName" class="input" maxlength="80" placeholder="Artist name" style="margin:4px 0 10px">
       <label style="font-size:.78rem;color:var(--muted)">Bio</label>
@@ -4380,21 +4395,117 @@ function _showArtistStudio() {
   document.body.appendChild(overlay);
   overlay.querySelector('#artistStudioClose').addEventListener('click', () => overlay.remove());
   const serviceStatusEl = overlay.querySelector('#artistStudioServiceStatus');
-  fetch(`${API_READ}/api/v1/music/artist/${encodeURIComponent(address)}/services`)
-    .then(response => response.ok ? response.json() : null)
-    .then(result => {
-      const services = result?.services;
-      if (!services) {
-        serviceStatusEl.textContent = 'Profile service status unavailable. Upload remains signed and protected.';
-        return;
-      }
+  const clipTrackEl = overlay.querySelector('#artistStudioClipTrack');
+  const clipTitleEl = overlay.querySelector('#artistStudioClipTitle');
+  const clipBriefEl = overlay.querySelector('#artistStudioClipBrief');
+  const clipNotesEl = overlay.querySelector('#artistStudioClipNotes');
+  const clipRequestBtn = overlay.querySelector('#artistStudioClipRequest');
+  const clipErrorEl = overlay.querySelector('#artistStudioClipErr');
+  const clipResultEl = overlay.querySelector('#artistStudioClipResult');
+  const renderClipOrders = (orders) => {
+    if (!orders.length) return '';
+    const rows = orders.map(order => `<div style="margin-top:6px;padding-top:6px;border-top:1px solid #2e2850"><strong style="color:#fff">${escHtml(order.title || order.track_title || 'Videoclip')}</strong><br><span style="color:#b9abd8">${escHtml(order.production_status || 'awaiting_quote')} · ${escHtml(order.quote_status || 'not_issued')} · ${escHtml(order.rig_dispatch || 'not_dispatched')}</span></div>`).join('');
+    return `<div style="margin-top:8px;color:#b08cf8;font-size:.7rem">Recent Studio requests${rows}</div>`;
+  };
+  const refreshArtistStudioStatus = async () => {
+    try {
+      const publicResponse = await fetch(`${API_READ}/api/v1/music/artist/${encodeURIComponent(address)}/services`);
+      const publicResult = publicResponse.ok ? await publicResponse.json() : null;
+      const services = publicResult?.services;
+      if (!services) throw new Error('status unavailable');
+      let orders = [];
+      try {
+        const statusSigned = await _buildMusicSignedRequest('music_clip_order_status', {});
+        const statusResponse = await fetch(`${API_READ}/api/v1/music/artist/clip-orders/status`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ ...statusSigned, artist_address: address }),
+        });
+        const statusResult = statusResponse.ok ? await statusResponse.json() : null;
+        orders = Array.isArray(statusResult?.orders) ? statusResult.orders : [];
+      } catch { /* Public profile status is still useful if signing is unavailable. */ }
       const profile = services.profile || {};
       const studio = services.studio || {};
-      serviceStatusEl.innerHTML = `🎤 Profile: <strong style="color:#fff">${escHtml(profile.access_status || 'preview')}</strong><br>🎬 Studio: <strong style="color:#fff">${escHtml(studio.clip_production || 'quote required')}</strong> · ${Number(studio.clip_orders_count || 0)} request(s)<br><span style="font-size:.68rem">Billing is not active yet; videoclip production requires a quote and approval before any rig work.</span>`;
-    })
-    .catch(() => {
+      serviceStatusEl.innerHTML = `🎤 Profile: <strong style="color:#fff">${escHtml(profile.access_status || 'preview')}</strong><br>🎬 Studio: <strong style="color:#fff">${escHtml(studio.clip_production || 'quote required')}</strong> · ${Number(studio.clip_orders_count || 0)} request(s)<br><span style="font-size:.68rem">Billing is not active yet; videoclip production requires a quote and approval before any rig work.</span>${renderClipOrders(orders)}`;
+    } catch {
       serviceStatusEl.textContent = 'Profile service status unavailable. Upload remains signed and protected.';
-    });
+    }
+  };
+  const loadArtistStudioTracks = async () => {
+    try {
+      const response = await fetch(`${API_READ}/api/v1/music/artist/${encodeURIComponent(address)}`);
+      const result = response.ok ? await response.json() : null;
+      const tracks = Array.isArray(result?.tracks) ? result.tracks : [];
+      clipTrackEl.innerHTML = '';
+      if (!tracks.length) {
+        clipTrackEl.innerHTML = '<option value="">Upload a track first</option>';
+        clipRequestBtn.disabled = true;
+        return;
+      }
+      clipTrackEl.innerHTML = '<option value="">Select an uploaded track…</option>';
+      tracks.forEach(track => {
+        const option = document.createElement('option');
+        option.value = String(track.id || track.track_id || '');
+        option.textContent = String(track.title || track.name || option.value);
+        clipTrackEl.appendChild(option);
+      });
+    } catch {
+      clipTrackEl.innerHTML = '<option value="">Could not load tracks</option>';
+      clipRequestBtn.disabled = true;
+    }
+  };
+  clipTrackEl.addEventListener('change', () => {
+    const selected = clipTrackEl.options[clipTrackEl.selectedIndex];
+    if (selected?.value && !clipTitleEl.value.trim()) clipTitleEl.value = `${selected.textContent} — Official Videoclip`;
+  });
+  refreshArtistStudioStatus();
+  loadArtistStudioTracks();
+  let clipIdempotencyKey = null;
+  let clipFingerprint = '';
+  clipRequestBtn.addEventListener('click', async () => {
+    const trackId = clipTrackEl.value;
+    const title = clipTitleEl.value.trim();
+    const brief = clipBriefEl.value.trim();
+    const notes = clipNotesEl.value.trim();
+    clipErrorEl.style.display = 'none';
+    clipResultEl.style.display = 'none';
+    if (!trackId) { clipErrorEl.textContent = 'Select one of your uploaded tracks first.'; clipErrorEl.style.display = ''; return; }
+    if (title.length < 2) { clipErrorEl.textContent = 'Add a title for the videoclip request.'; clipErrorEl.style.display = ''; return; }
+    if (brief.length < 10) { clipErrorEl.textContent = 'Add a short creative brief so the Studio can prepare a useful quote.'; clipErrorEl.style.display = ''; return; }
+    const fingerprint = [trackId, title, brief, notes].join('|');
+    if (fingerprint !== clipFingerprint) {
+      clipIdempotencyKey = `music-clip-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+      clipFingerprint = fingerprint;
+    }
+    clipRequestBtn.disabled = true;
+    clipRequestBtn.textContent = 'Sending request…';
+    try {
+      const signed = await _buildMusicSignedRequest('music_clip_order', {
+        track_id: trackId,
+        title,
+        brief,
+        deliverables: ['16:9', '9:16', 'thumbnail'],
+        language: 'EN/GR',
+        notes,
+      });
+      const response = await fetch(`${API_WRITE}/api/v1/music/artist/clip-orders`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...signed, artist_address: address, track_id: trackId, title, brief, deliverables: ['16:9', '9:16', 'thumbnail'], language: 'EN/GR', notes, idempotency_key: clipIdempotencyKey }),
+      });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok || result.status !== 'success') throw new Error(result.message || result.error || 'Could not request a videoclip quote');
+      clipResultEl.textContent = `✅ Request recorded: ${result.order?.production_status || 'awaiting_quote'}. No payment or rig dispatch was made.`;
+      clipResultEl.style.display = '';
+      await refreshArtistStudioStatus();
+    } catch (error) {
+      clipErrorEl.textContent = error?.message || 'Could not request a videoclip quote';
+      clipErrorEl.style.display = '';
+    } finally {
+      clipRequestBtn.disabled = false;
+      clipRequestBtn.textContent = 'Request quote';
+    }
+  });
   const errorEl = overlay.querySelector('#artistStudioErr');
   const submitBtn = overlay.querySelector('#artistStudioSubmit');
   let uploadIdempotencyKey = null;

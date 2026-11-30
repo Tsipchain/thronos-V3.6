@@ -55,3 +55,15 @@ def test_artist_studio_exposes_non_financial_service_status():
     assert "/services`" in studio
     assert "Billing is not active yet" in studio
     assert "quote and approval" in studio
+
+
+def test_artist_studio_can_request_and_track_a_videoclip_quote():
+    studio = _studio_code()
+
+    assert 'id="artistStudioClipPanel"' in studio
+    assert 'id="artistStudioClipTrack"' in studio
+    assert 'id="artistStudioClipBrief"' in studio
+    assert "_buildMusicSignedRequest('music_clip_order'" in studio
+    assert "/api/v1/music/artist/clip-orders" in studio
+    assert "music_clip_order_status" in studio
+    assert "No payment or rig dispatch was made" in studio

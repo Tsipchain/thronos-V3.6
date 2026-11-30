@@ -45272,6 +45272,22 @@ def _save_music_artist_services(state: dict) -> None:
     save_json(MUSIC_ARTIST_SERVICES_FILE, state)
 
 
+def _music_clip_order_status_view(order: dict) -> dict:
+    """Return only the owner-facing status fields for a clip order."""
+    return {
+        "order_id": order.get("order_id"),
+        "track_id": order.get("track_id"),
+        "track_title": order.get("track_title", ""),
+        "title": order.get("title", ""),
+        "billing_status": order.get("billing_status", "quote_required"),
+        "quote_status": order.get("quote_status", "not_issued"),
+        "production_status": order.get("production_status", "awaiting_quote"),
+        "rig_dispatch": order.get("rig_dispatch", "not_dispatched"),
+        "published": bool(order.get("published", False)),
+        "created_at": order.get("created_at"),
+    }
+
+
 def _music_artist_service_summary(artist_address: str, services: dict | None = None) -> dict:
     """Return public service state without exposing private briefs or billing data."""
     services = services or _load_music_artist_services()
@@ -45457,6 +45473,38 @@ def api_music_artist_clip_order():
         "rig_dispatched": False,
         "message": "Videoclip request recorded; Studio quote and approval are required before production.",
     }), 201
+
+
+@app.route("/api/v1/music/artist/clip-orders/status", methods=["POST"])
+@app.route("/api/music/artist/clip-orders/status", methods=["POST"])
+def api_music_artist_clip_order_status():
+    """Return quote/production status for the authenticated artist only."""
+    data = request.get_json(silent=True) or {}
+    address, auth_error = _music_artist_auth(data, "music_clip_order_status")
+    if auth_error:
+        return auth_error
+
+    supplied_address = str(data.get("artist_address") or data.get("address") or "").strip()
+    if supplied_address and supplied_address.upper() != address.upper():
+        return jsonify({
+            "status": "error",
+            "error": "artist_ownership_mismatch",
+            "message": "artist_address must match the signed Wallet V1 address",
+        }), 403
+
+    with _MUSIC_ARTIST_SERVICES_LOCK:
+        services = _load_music_artist_services()
+        orders = [
+            order for order in services["clip_orders"].values()
+            if order.get("artist_address", "").upper() == address.upper()
+        ]
+    orders.sort(key=lambda order: order.get("created_at", ""), reverse=True)
+    return jsonify({
+        "status": "success",
+        "artist_address": address,
+        "billing_enabled": False,
+        "orders": [_music_clip_order_status_view(order) for order in orders[:20]],
+    }), 200
 
 
 @app.route("/api/v1/music/artist/<artist_address>/services")

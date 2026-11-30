@@ -3945,31 +3945,28 @@ async function _sendMusicGpsPoint(position) {
   const coords = position.coords;
   try {
     const eventId = `music-gps-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
-    const signed = await _buildMusicSignedRequest('music_gps_telemetry', {
+    const telemetryPayload = {
       tenant_id: session.tenant_id,
       app_id: session.app_id,
       device_id: session.device_id,
       session_id: session.session_id,
       event_id: eventId,
-    });
+      source: session.source,
+      latitude: coords.latitude,
+      longitude: coords.longitude,
+      altitude: coords.altitude,
+      speed: coords.speed,
+      heading: coords.heading,
+      timestamp: new Date().toISOString(),
+    };
+    const signed = await _buildMusicSignedRequest('music_gps_telemetry', telemetryPayload);
     await fetch(`${API_WRITE}/api/music/gps_telemetry`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         ...signed,
         address: getActiveAddr(),
-        tenant_id: session.tenant_id,
-        app_id: session.app_id,
-        device_id: session.device_id,
-        source: session.source,
-        session_id: session.session_id,
-        event_id: eventId,
-        latitude: coords.latitude,
-        longitude: coords.longitude,
-        altitude: coords.altitude,
-        speed: coords.speed,
-        heading: coords.heading,
-        timestamp: new Date().toISOString(),
+        ...telemetryPayload,
       }),
     });
   } catch {
@@ -4537,7 +4534,8 @@ async function _playTrack(track) {
       album:  'Thronos Network',
     });
     navigator.mediaSession.setActionHandler('stop',          _stopMusic);
-    navigator.mediaSession.setActionHandler('pause',         _stopMusic);
+    navigator.mediaSession.setActionHandler('pause',         _pauseMusic);
+    navigator.mediaSession.setActionHandler('play',          _resumeMusic);
     navigator.mediaSession.setActionHandler('previoustrack', _playPrev);
     navigator.mediaSession.setActionHandler('nexttrack',     _playNext);
   }
@@ -4553,26 +4551,22 @@ async function _playTrack(track) {
       source,
     };
     const idempotencyKey = `music-start-${track.id}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
-    const signed = await _buildMusicSignedRequest('music_session_start', {
+    const startPayload = {
       ...context,
       idempotency_key: idempotencyKey,
       track_id: track.id,
       artist_address: track.artist_address || '',
-    });
-    const carPayload = carCtx.likelyCar
-      ? { car_context: true, platform: source }
-      : {};
+      car_context: Boolean(carCtx.likelyCar),
+      platform: source,
+    };
+    const signed = await _buildMusicSignedRequest('music_session_start', startPayload);
     const r = await fetch(`${API_WRITE}/api/music/session/start`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         ...signed,
         address,
-        ...context,
-        idempotency_key: idempotencyKey,
-        track_id: track.id,
-        artist_address: track.artist_address || '',
-        ...carPayload,
+        ...startPayload,
       }),
     });
     const d = await r.json().catch(() => ({}));
@@ -4609,6 +4603,7 @@ async function _playTrack(track) {
     if (_musicAudio) { _musicAudio.pause(); _musicAudio = null; }
     _musicAudio = new Audio(playbackUrl);
     _musicAudio.play().catch(() => {});
+    if ('mediaSession' in navigator) navigator.mediaSession.playbackState = 'playing';
     _musicAudio.addEventListener('ended', _playNext);
     _musicAudio.addEventListener('timeupdate', () => {
       const progressEl = document.getElementById('npProgress');
@@ -4642,11 +4637,9 @@ async function _playTrack(track) {
       ppBtn.onclick = () => {
         if (!_musicAudio) return;
         if (_musicAudio.paused) {
-          _musicAudio.play().catch(() => {});
-          ppBtn.textContent = '⏸ Pause';
+          _resumeMusic();
         } else {
-          _musicAudio.pause();
-          ppBtn.textContent = '▶ Resume';
+          _pauseMusic();
         }
       };
     }
@@ -4678,6 +4671,22 @@ async function _playTrack(track) {
     timerEl.textContent = `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2,'0')}`;
   }, 1000);
 
+}
+
+function _pauseMusic() {
+  if (!_musicAudio) return;
+  _musicAudio.pause();
+  if ('mediaSession' in navigator) navigator.mediaSession.playbackState = 'paused';
+  const button = document.getElementById('playPauseBtn');
+  if (button) button.textContent = '▶ Resume';
+}
+
+function _resumeMusic() {
+  if (!_musicAudio) return;
+  _musicAudio.play().catch(() => {});
+  if ('mediaSession' in navigator) navigator.mediaSession.playbackState = 'playing';
+  const button = document.getElementById('playPauseBtn');
+  if (button) button.textContent = '⏸ Pause';
 }
 
 function _playPrev() {
@@ -4745,27 +4754,24 @@ async function _stopMusic() {
   if (_musicSession?.session_id) {
     try {
       const session = _musicSession;
-      const signed = await _buildMusicSignedRequest('music_session_end', {
+      const endPayload = {
         tenant_id: session.tenant_id,
         app_id: session.app_id,
         device_id: session.device_id,
+        source: session.source,
         session_id: session.session_id,
         idempotency_key: session.end_idempotency_key || `music-end-${session.session_id}`,
-      });
+        reason: 'stop',
+        tip_amount: 0,
+      };
+      const signed = await _buildMusicSignedRequest('music_session_end', endPayload);
       const r = await fetch(`${API_WRITE}/api/music/session/end`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           ...signed,
           address: getActiveAddr(),
-          tenant_id: session.tenant_id,
-          app_id: session.app_id,
-          device_id: session.device_id,
-          source: session.source,
-          session_id: session.session_id,
-          idempotency_key: session.end_idempotency_key || `music-end-${session.session_id}`,
-          reason: 'stop',
-          tip_amount: 0,
+          ...endPayload,
         }),
       });
       if (!r.ok) throw new Error('Music session end failed');
@@ -4782,8 +4788,10 @@ async function _stopMusic() {
   if ('mediaSession' in navigator) {
     navigator.mediaSession.setActionHandler('stop',          null);
     navigator.mediaSession.setActionHandler('pause',         null);
+    navigator.mediaSession.setActionHandler('play',          null);
     navigator.mediaSession.setActionHandler('previoustrack', null);
     navigator.mediaSession.setActionHandler('nexttrack',     null);
+    navigator.mediaSession.playbackState = 'none';
   }
 }
 

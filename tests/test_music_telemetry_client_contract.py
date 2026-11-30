@@ -22,6 +22,18 @@ def test_pwa_music_session_and_gps_use_signed_context():
     assert "api/music/telemetry/route" not in source
 
 
+def test_pwa_media_controls_pause_without_ending_session():
+    source = (ROOT / "public/wallet-pwa/app.js").read_text(encoding="utf-8")
+    assert "setActionHandler('pause',         _pauseMusic)" in source
+    assert "setActionHandler('play',          _resumeMusic)" in source
+    assert "function _pauseMusic()" in source
+    assert "function _resumeMusic()" in source
+    assert "navigator.mediaSession.playbackState = 'paused'" in source
+    assert "navigator.mediaSession.playbackState = 'playing'" in source
+    assert "navigator.mediaSession.playbackState = 'none'" in source
+    assert "_buildMusicSignedRequest('music_gps_telemetry', telemetryPayload)" in source
+
+
 def test_global_music_modal_uses_signed_context():
     source = (ROOT / "public/static/music_module.js").read_text(encoding="utf-8")
     for marker in (

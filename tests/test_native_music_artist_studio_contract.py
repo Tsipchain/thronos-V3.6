@@ -16,6 +16,8 @@ def test_native_signing_and_api_expose_the_shared_artist_service_actions():
     assert "createMusicArtistClipOrder" in api
     assert "getMusicArtistClipOrderStatus" in api
     assert "/api/v1/music/artist/clip-orders" in api
+    assert "payment_options" in api
+    assert "thc_clip_discount_percent" in api
 
 
 def test_native_artist_studio_keeps_profile_uploads_free_and_quote_only():
@@ -28,6 +30,9 @@ def test_native_artist_studio_keeps_profile_uploads_free_and_quote_only():
     assert "dispatch a rig" in screen
     assert "setClipOrders" in screen
     assert "artistTracks" in screen
+    assert "formatArtistPlanPayments" in screen
+    assert "formatArtistPlanBenefits" in screen
+    assert "equivalent cross-chain quote" in screen
 
 
 def test_native_artist_studio_uses_owner_bound_wallet_v1_signing():

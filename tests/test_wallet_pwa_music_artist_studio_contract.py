@@ -56,6 +56,9 @@ def test_artist_studio_exposes_non_financial_service_status():
     assert "/services`" in studio
     assert "/api/v1/music/artist/plans" in studio
     assert "Price pending configuration" in studio
+    assert "payment_options" in studio
+    assert "thc_clip_discount_percent" in studio
+    assert "equivalent USDT/USDC cross-chain quote" in studio
     assert "Profile creation and music uploads are free" in studio
     assert "Active subscription and payment" in studio
 

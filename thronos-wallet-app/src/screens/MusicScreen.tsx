@@ -17,12 +17,20 @@ import { buildWalletV1SignedRequest } from '../services/signing';
 import {
   addMusicTrackToPlaylist,
   createMusicPlaylist,
+  createMusicArtistClipOrder,
   deleteMusicPlaylist,
+  getMusicArtistClipOrderStatus,
+  getMusicArtistPlans,
+  getMusicArtistProfile,
+  getMusicArtistServices,
   registerMusicArtist,
   removeMusicTrackFromPlaylist,
   removeOfflineTrack,
   saveOfflineTrack,
   uploadMusicTrack,
+  type MusicArtistServicePlan,
+  type MusicArtistServiceStatus,
+  type MusicClipOrderStatus,
 } from '../services/api';
 import {
   cacheMusicTrack,
@@ -158,6 +166,18 @@ export default function MusicScreen({ navigation }: any) {
   const [coverAsset, setCoverAsset] = useState<UploadAsset | null>(null);
   const [uploadIdempotencyKey, setUploadIdempotencyKey] = useState('');
   const [uploading, setUploading] = useState(false);
+  const [artistPlans, setArtistPlans] = useState<MusicArtistServicePlan[]>([]);
+  const [artistServices, setArtistServices] = useState<MusicArtistServiceStatus | null>(null);
+  const [artistTracks, setArtistTracks] = useState<Track[]>([]);
+  const [clipOrders, setClipOrders] = useState<MusicClipOrderStatus[]>([]);
+  const [clipTrackId, setClipTrackId] = useState('');
+  const [clipTitle, setClipTitle] = useState('');
+  const [clipBrief, setClipBrief] = useState('');
+  const [clipNotes, setClipNotes] = useState('');
+  const [clipResult, setClipResult] = useState<string | null>(null);
+  const [clipError, setClipError] = useState<string | null>(null);
+  const [clipSubmitting, setClipSubmitting] = useState(false);
+  const clipIdempotencyRef = useRef<{ fingerprint: string; key: string } | null>(null);
   const [playlistTitle, setPlaylistTitle] = useState('');
   const [playlistTargetTrack, setPlaylistTargetTrack] = useState<Track | null>(null);
   const [playlistPickerVisible, setPlaylistPickerVisible] = useState(false);
@@ -379,6 +399,37 @@ export default function MusicScreen({ navigation }: any) {
     setRefreshing(false);
   }, [loadData]);
 
+  const loadArtistStudioMeta = useCallback(async () => {
+    if (!wallet.address) return;
+    const [plansResult, profileResult, servicesResult] = await Promise.allSettled([
+      getMusicArtistPlans(),
+      getMusicArtistProfile(wallet.address),
+      getMusicArtistServices(wallet.address),
+    ]);
+
+    if (plansResult.status === 'fulfilled') setArtistPlans(plansResult.value.plans || []);
+    if (profileResult.status === 'fulfilled') {
+      const profile = profileResult.value;
+      setArtistTracks((profile.tracks || []) as Track[]);
+      if (profile.artist?.name) setArtistFormName(profile.artist.name);
+      if (profile.artist?.bio) setArtistBio(profile.artist.bio);
+      if (profile.stats) setArtistStats(profile.stats);
+    }
+    if (servicesResult.status === 'fulfilled') setArtistServices(servicesResult.value.services);
+
+    try {
+      const signed = await buildWalletV1SignedRequest('music_clip_order_status', {});
+      const status = await getMusicArtistClipOrderStatus({
+        signed,
+        artistAddress: wallet.address,
+      });
+      setClipOrders(status.orders || []);
+    } catch {
+      // A new artist has no private order history yet; keep the Studio usable.
+      setClipOrders([]);
+    }
+  }, [wallet.address]);
+
   const openArtistStudio = () => {
     if (!wallet.address) {
       Alert.alert('Wallet required', 'Connect and unlock the Wallet V1 signer before uploading music.');
@@ -393,7 +444,65 @@ export default function MusicScreen({ navigation }: any) {
     setAudioAsset(null);
     setCoverAsset(null);
     setUploadIdempotencyKey(`music-upload-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`);
+    setClipTrackId('');
+    setClipTitle('');
+    setClipBrief('');
+    setClipNotes('');
+    setClipResult(null);
+    setClipError(null);
+    clipIdempotencyRef.current = null;
     setArtistStudioVisible(true);
+    void loadArtistStudioMeta();
+  };
+
+  const submitClipOrder = async () => {
+    const title = clipTitle.trim();
+    const brief = clipBrief.trim();
+    const notes = clipNotes.trim();
+    if (!wallet.address) return Alert.alert('Wallet required', 'Connect your Wallet V1 first.');
+    if (!clipTrackId) return setClipError('Select one of your uploaded tracks first.');
+    if (title.length < 2) return setClipError('Add a title for the videoclip request.');
+    if (brief.length < 10) return setClipError('Add a short creative brief for the Studio quote.');
+
+    const fingerprint = [clipTrackId, title, brief, notes].join('|');
+    if (clipIdempotencyRef.current?.fingerprint !== fingerprint) {
+      clipIdempotencyRef.current = {
+        fingerprint,
+        key: `music-clip-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`,
+      };
+    }
+
+    setClipSubmitting(true);
+    setClipError(null);
+    setClipResult(null);
+    try {
+      const signed = await buildWalletV1SignedRequest('music_clip_order', {
+        track_id: clipTrackId,
+        title,
+        brief,
+        deliverables: ['16:9', '9:16', 'thumbnail'],
+        language: 'EN/GR',
+        notes,
+      });
+      const result = await createMusicArtistClipOrder({
+        signed,
+        artistAddress: wallet.address,
+        trackId: clipTrackId,
+        title,
+        brief,
+        notes,
+        deliverables: ['16:9', '9:16', 'thumbnail'],
+        language: 'EN/GR',
+        idempotencyKey: clipIdempotencyRef.current.key,
+      });
+      if (result.status !== 'success') throw new Error(result.message || result.error || 'The quote request was rejected.');
+      setClipResult(`Request recorded: ${result.order?.production_status || 'awaiting_quote'}. No payment was taken; subscription and payment are checked before execution.`);
+      await loadArtistStudioMeta();
+    } catch (error: any) {
+      setClipError(error?.message || 'Could not request a videoclip quote.');
+    } finally {
+      setClipSubmitting(false);
+    }
   };
 
   const pickMusicAsset = async (kind: 'audio' | 'cover') => {
@@ -1203,6 +1312,123 @@ export default function MusicScreen({ navigation }: any) {
                 </TouchableOpacity>
               </View>
 
+              <View style={styles.artistServiceCard}>
+                <View style={styles.serviceCardHeading}>
+                  <Ionicons name="sparkles-outline" size={18} color={COLORS.gold} />
+                  <Text style={styles.serviceCardTitle}>Artist Services</Text>
+                </View>
+                <Text style={styles.serviceCardText}>
+                  Profile and song uploads are free. Videoclips and promotion require an active Artist Services subscription and payment before production starts.
+                </Text>
+                <View style={styles.serviceStatusRow}>
+                  <Text style={styles.serviceStatusLabel}>Profile / uploads</Text>
+                  <Text style={[styles.serviceStatusValue, { color: COLORS.success }]}>FREE</Text>
+                </View>
+                <View style={styles.serviceStatusRow}>
+                  <Text style={styles.serviceStatusLabel}>Videoclip production</Text>
+                  <Text style={styles.serviceStatusValue}>{artistServices?.studio.clip_production || 'subscription required'}</Text>
+                </View>
+                <View style={styles.serviceStatusRow}>
+                  <Text style={styles.serviceStatusLabel}>Promotion</Text>
+                  <Text style={styles.serviceStatusValue}>{artistServices?.studio.promotion || 'subscription required'}</Text>
+                </View>
+                <View style={styles.serviceStatusRow}>
+                  <Text style={styles.serviceStatusLabel}>Event NFT tickets</Text>
+                  <Text style={styles.serviceStatusValue}>{artistServices?.studio.event_nft_tickets || 'planned'}</Text>
+                </View>
+                <Text style={styles.serviceCardFootnote}>
+                  {artistServices?.billing_enabled ? 'Billing is enabled for this artist.' : 'Billing catalogue only: no THR is charged from this screen yet.'}
+                </Text>
+                {artistPlans.slice(0, 3).map((plan) => (
+                  <View key={plan.plan_id} style={styles.planRow}>
+                    <View style={{ flex: 1 }}>
+                      <Text style={styles.planName}>{plan.billing_period === 'none' ? 'Free profile & uploads' : `${plan.billing_period[0].toUpperCase()}${plan.billing_period.slice(1)} Artist Services`}</Text>
+                      <Text style={styles.planDescription} numberOfLines={2}>{plan.description}</Text>
+                    </View>
+                    <Text style={[styles.planAvailability, plan.availability === 'available' ? { color: COLORS.success } : { color: COLORS.warning }]}>
+                      {plan.price.status === 'free' ? 'FREE' : plan.price.amount == null ? plan.availability === 'planned' ? 'PLANNED' : 'QUOTE' : `${plan.price.amount} ${plan.price.currency}`}
+                    </Text>
+                  </View>
+                ))}
+              </View>
+
+              <View style={styles.clipRequestCard}>
+                <View style={styles.serviceCardHeading}>
+                  <Ionicons name="videocam-outline" size={18} color={COLORS.primaryLight} />
+                  <Text style={styles.serviceCardTitle}>Request a videoclip quote</Text>
+                </View>
+                <Text style={styles.serviceCardText}>
+                  This creates a quote request only. It does not debit THR, create a ledger entry, or dispatch a rig.
+                </Text>
+                {artistTracks.length ? (
+                  <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.clipTrackPicker}>
+                    {artistTracks.map((track) => (
+                      <TouchableOpacity
+                        key={track.id}
+                        style={[styles.clipTrackChip, clipTrackId === track.id && styles.clipTrackChipActive]}
+                        onPress={() => {
+                          setClipTrackId(track.id);
+                          if (!clipTitle.trim()) setClipTitle(`${track.title} — Official Videoclip`);
+                        }}
+                        disabled={clipSubmitting}
+                      >
+                        <Ionicons name="musical-note" size={14} color={clipTrackId === track.id ? COLORS.background : COLORS.primaryLight} />
+                        <Text style={[styles.clipTrackChipText, clipTrackId === track.id && styles.clipTrackChipTextActive]} numberOfLines={1}>{track.title}</Text>
+                      </TouchableOpacity>
+                    ))}
+                  </ScrollView>
+                ) : (
+                  <Text style={styles.serviceCardFootnote}>Upload a track first; it will appear here for a videoclip request.</Text>
+                )}
+                <TextInput
+                  style={styles.uploadInput}
+                  value={clipTitle}
+                  onChangeText={setClipTitle}
+                  placeholder="Videoclip title"
+                  placeholderTextColor={COLORS.textMuted}
+                  editable={!clipSubmitting}
+                />
+                <TextInput
+                  style={[styles.uploadInput, styles.uploadMultiline]}
+                  value={clipBrief}
+                  onChangeText={setClipBrief}
+                  placeholder="Creative brief (at least 10 characters)"
+                  placeholderTextColor={COLORS.textMuted}
+                  multiline
+                  editable={!clipSubmitting}
+                />
+                <TextInput
+                  style={[styles.uploadInput, styles.uploadMultiline]}
+                  value={clipNotes}
+                  onChangeText={setClipNotes}
+                  placeholder="Notes / references (optional)"
+                  placeholderTextColor={COLORS.textMuted}
+                  multiline
+                  editable={!clipSubmitting}
+                />
+                {clipError ? <Text style={styles.clipError}>{clipError}</Text> : null}
+                {clipResult ? <Text style={styles.clipResult}>{clipResult}</Text> : null}
+                <TouchableOpacity
+                  style={[styles.clipRequestBtn, (clipSubmitting || !artistTracks.length) && styles.uploadSubmitBtnDisabled]}
+                  onPress={submitClipOrder}
+                  disabled={clipSubmitting || !artistTracks.length}
+                >
+                  {clipSubmitting ? <ActivityIndicator color={COLORS.background} /> : <Ionicons name="document-text-outline" size={18} color={COLORS.background} />}
+                  <Text style={styles.uploadSubmitText}>{clipSubmitting ? 'Sending request…' : 'Request quote'}</Text>
+                </TouchableOpacity>
+                {clipOrders.length ? (
+                  <View style={styles.clipOrdersBox}>
+                    <Text style={styles.clipOrdersTitle}>Your recent Studio requests</Text>
+                    {clipOrders.map((order) => (
+                      <View key={order.order_id} style={styles.clipOrderRow}>
+                        <Text style={styles.clipOrderTitle} numberOfLines={1}>{order.title || order.track_title || 'Videoclip'}</Text>
+                        <Text style={styles.clipOrderMeta}>{order.production_status} · {order.quote_status} · {order.payment_status}</Text>
+                      </View>
+                    ))}
+                  </View>
+                ) : null}
+              </View>
+
               <Text style={styles.uploadLabel}>Artist / project name</Text>
               <TextInput
                 style={styles.uploadInput}
@@ -1683,6 +1909,38 @@ const styles = StyleSheet.create({
   artistModalTitle: { fontSize: FONT_SIZES.xl, fontWeight: '800', color: COLORS.text },
   artistModalSubtitle: { fontSize: FONT_SIZES.xs, color: COLORS.textMuted, marginTop: 4 },
   modalCloseBtn: { padding: SPACING.xs },
+  artistServiceCard: {
+    backgroundColor: COLORS.surface, borderRadius: BORDER_RADIUS.lg,
+    borderWidth: 1, borderColor: COLORS.gold + '35', padding: SPACING.md, marginBottom: SPACING.md,
+  },
+  clipRequestCard: {
+    backgroundColor: COLORS.surface, borderRadius: BORDER_RADIUS.lg,
+    borderWidth: 1, borderColor: COLORS.primaryLight + '35', padding: SPACING.md, marginBottom: SPACING.md,
+  },
+  serviceCardHeading: { flexDirection: 'row', alignItems: 'center', gap: SPACING.xs, marginBottom: SPACING.xs },
+  serviceCardTitle: { color: COLORS.text, fontSize: FONT_SIZES.md, fontWeight: '800' },
+  serviceCardText: { color: COLORS.textSecondary, fontSize: FONT_SIZES.xs, lineHeight: 17, marginBottom: SPACING.sm },
+  serviceStatusRow: { flexDirection: 'row', justifyContent: 'space-between', gap: SPACING.sm, paddingVertical: 4 },
+  serviceStatusLabel: { color: COLORS.textSecondary, fontSize: FONT_SIZES.xs },
+  serviceStatusValue: { color: COLORS.warning, fontSize: FONT_SIZES.xs, fontWeight: '700', textTransform: 'uppercase' },
+  serviceCardFootnote: { color: COLORS.textMuted, fontSize: FONT_SIZES.xs, lineHeight: 16, marginTop: SPACING.xs },
+  planRow: { flexDirection: 'row', alignItems: 'center', gap: SPACING.sm, borderTopWidth: 1, borderTopColor: COLORS.border, paddingTop: SPACING.sm, marginTop: SPACING.sm },
+  planName: { color: COLORS.text, fontSize: FONT_SIZES.xs, fontWeight: '700' },
+  planDescription: { color: COLORS.textMuted, fontSize: 10, lineHeight: 14, marginTop: 2 },
+  planAvailability: { fontSize: 10, fontWeight: '800' },
+  clipTrackPicker: { gap: SPACING.sm, paddingVertical: SPACING.xs, marginBottom: SPACING.sm },
+  clipTrackChip: { flexDirection: 'row', alignItems: 'center', gap: 4, maxWidth: 190, paddingHorizontal: SPACING.sm, paddingVertical: SPACING.sm, borderRadius: BORDER_RADIUS.full, backgroundColor: COLORS.background, borderWidth: 1, borderColor: COLORS.border },
+  clipTrackChipActive: { backgroundColor: COLORS.primaryLight, borderColor: COLORS.primaryLight },
+  clipTrackChipText: { color: COLORS.textSecondary, fontSize: FONT_SIZES.xs, fontWeight: '600' },
+  clipTrackChipTextActive: { color: COLORS.background },
+  clipRequestBtn: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: SPACING.sm, backgroundColor: COLORS.primaryLight, borderRadius: BORDER_RADIUS.lg, paddingVertical: SPACING.md, marginTop: SPACING.sm },
+  clipError: { color: COLORS.error, fontSize: FONT_SIZES.xs, lineHeight: 16, marginTop: SPACING.sm },
+  clipResult: { color: COLORS.success, fontSize: FONT_SIZES.xs, lineHeight: 16, marginTop: SPACING.sm },
+  clipOrdersBox: { marginTop: SPACING.md, borderTopWidth: 1, borderTopColor: COLORS.border, paddingTop: SPACING.sm },
+  clipOrdersTitle: { color: COLORS.text, fontSize: FONT_SIZES.xs, fontWeight: '700', marginBottom: SPACING.xs },
+  clipOrderRow: { paddingVertical: SPACING.xs },
+  clipOrderTitle: { color: COLORS.textSecondary, fontSize: FONT_SIZES.xs, fontWeight: '600' },
+  clipOrderMeta: { color: COLORS.textMuted, fontSize: 10, marginTop: 2 },
   uploadLabel: { fontSize: FONT_SIZES.sm, color: COLORS.textSecondary, fontWeight: '600', marginTop: SPACING.sm, marginBottom: SPACING.xs },
   uploadInput: {
     backgroundColor: COLORS.surface, borderWidth: 1, borderColor: COLORS.border,

@@ -142,6 +142,7 @@ export default function MusicScreen({ navigation }: any) {
   const [tipModalVisible, setTipModalVisible] = useState(false);
   const [tipAmount, setTipAmount] = useState(1);
   const [tipTarget, setTipTarget] = useState<Track | null>(null);
+  const tipIdempotencyKeyRef = useRef<string | null>(null);
   const [artistStats, setArtistStats] = useState<ArtistStats>({
     total_tracks: 0, total_plays: 0, total_earnings_thr: 0,
   });
@@ -761,21 +762,36 @@ export default function MusicScreen({ navigation }: any) {
   const openTipModal = (track: Track) => {
     setTipTarget(track);
     setTipAmount(1);
+    tipIdempotencyKeyRef.current = `music-tip-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
     setTipModalVisible(true);
   };
 
   const sendTip = async () => {
     if (!tipTarget || !wallet.address) return;
+    const idempotencyKey = tipIdempotencyKeyRef.current ||
+      `music-tip-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+    tipIdempotencyKeyRef.current = idempotencyKey;
     try {
-      await postJSON('/api/v1/music/tip', {
-        address: wallet.address,
+      const signed = await buildWalletV1SignedRequest('tip', {
         track_id: tipTarget.id,
-        artist: tipTarget.artist_address,
         amount: tipAmount,
+        token_symbol: 'THR',
+        idempotency_key: idempotencyKey,
       });
-    } catch {
-      // Silent fail
+      await postJSON('/api/v1/music/tip', {
+        ...signed,
+        address: wallet.address,
+        from_address: wallet.address,
+        track_id: tipTarget.id,
+        amount: tipAmount,
+        token_symbol: 'THR',
+        idempotency_key: idempotencyKey,
+      });
+    } catch (error) {
+      Alert.alert('Tip failed', error instanceof Error ? error.message : 'The tip was not sent.');
+      return;
     }
+    tipIdempotencyKeyRef.current = null;
     setTipModalVisible(false);
   };
 

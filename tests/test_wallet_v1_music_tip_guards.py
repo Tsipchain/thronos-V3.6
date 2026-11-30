@@ -132,3 +132,36 @@ def test_tip_asset_dropdown_sorting():
     assert "sortOrder = " in modal_code, "Should define sort order for assets"
     assert "'THR'" in modal_code and "'WBTC'" in modal_code, \
         "Sort order should include THR and WBTC"
+
+
+def test_web_tip_requests_are_replay_safe():
+    """Every web tip branch must send the server-required replay key."""
+    base_html = Path(__file__).parent.parent / "templates" / "base.html"
+    base = base_html.read_text()
+    submit_start = base.find("async function submitGlobalTip")
+    submit_end = base.find("\nfunction closeGlobalTipModal", submit_start)
+    submit_code = base[submit_start:submit_end]
+
+    assert "_globalTipIdempotencyKey" in submit_code
+    assert "idempotency_key: idempotencyKey" in submit_code
+    assert submit_code.count("idempotency_key: idempotencyKey") >= 2
+
+    music_html = Path(__file__).parent.parent / "templates" / "music.html"
+    music = music_html.read_text()
+    fallback_start = music.find("async function tipArtist()")
+    fallback_end = music.find("\nasync function registerArtist", fallback_start)
+    fallback_code = music[fallback_start:fallback_end]
+    assert "idempotency_key" in fallback_code
+
+
+def test_native_tip_uses_wallet_v1_and_replay_key():
+    """The native client must use the canonical signed tip contract."""
+    screen = (Path(__file__).parent.parent /
+              "thronos-wallet-app" / "src" / "screens" / "MusicScreen.tsx").read_text()
+    signing = (Path(__file__).parent.parent /
+               "thronos-wallet-app" / "src" / "services" / "signing.ts").read_text()
+
+    assert "buildWalletV1SignedRequest('tip'" in screen
+    assert "idempotency_key: idempotencyKey" in screen
+    assert "Alert.alert('Tip failed'" in screen
+    assert "| 'tip'" in signing

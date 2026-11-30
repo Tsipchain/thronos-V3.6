@@ -25,6 +25,7 @@ export interface SignedMessage {
 }
 
 export type MusicWalletAction =
+  | 'tip'
   | 'music_artist_profile'
   | 'music_upload'
   | 'music_playlist_create'

@@ -140,9 +140,9 @@ def test_address_and_derivation_index_are_never_reused(tmp_path):
 
 def test_expired_address_is_kept_and_late_payment_is_quarantined(tmp_path):
     reg = registry(tmp_path)
-    reserve(reg, expires=1_699_999_999)
+    reserve(reg, expires=1_700_000_300)
 
-    assert reg.expire_allocations() == 1
+    assert reg.expire_allocations(now=1_700_000_400) == 1
     observation = reg.attribute_output(
         txid=TXID_A,
         vout=0,

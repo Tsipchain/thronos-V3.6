@@ -36,7 +36,9 @@ export type MusicWalletAction =
   | 'music_offline_remove'
   | 'music_session_start'
   | 'music_session_end'
-  | 'music_gps_telemetry';
+  | 'music_gps_telemetry'
+  | 'music_clip_order'
+  | 'music_clip_order_status';
 
 export interface WalletV1SignedRequest {
   canonical_v1_address: string;

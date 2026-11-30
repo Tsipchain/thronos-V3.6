@@ -1,5 +1,6 @@
 """Security and accounting-boundary tests for Music sessions and GPS telemetry."""
 
+import json
 from copy import deepcopy
 from datetime import datetime, timezone
 
@@ -260,3 +261,154 @@ def test_gps_after_session_end_is_rejected(music_telemetry_env):
     )
     assert response.status_code == 409
     assert response.get_json()["error"] == "session_ended"
+
+
+def test_closed_route_evidence_is_coordinate_free_and_amount_zero(music_telemetry_env):
+    env = music_telemetry_env
+    session_id = env["client"].post(
+        "/api/music/session/start", json=start_body()
+    ).get_json()["session_id"]
+
+    for index in (1, 2):
+        response = env["client"].post(
+            "/api/music/gps_telemetry",
+            json=gps_body(
+                session_id,
+                event_id=f"route-{index}",
+                latitude=40.6401 + index / 10000,
+                longitude=22.9444 + index / 10000,
+            ),
+        )
+        assert response.status_code == 200
+        assert response.get_json()["artist_reward_paid"] == 0.0
+
+    ended = env["client"].post(
+        "/api/music/session/end",
+        json={
+            **signed("music_session_end", nonce="end-route"),
+            "address": ARTIST,
+            "tenant_id": "thronos_music",
+            "app_id": "thronos_wallet_pwa",
+            "device_id": "device-001",
+            "source": "pwa",
+            "session_id": session_id,
+            "idempotency_key": "end-route",
+            "reason": "stop",
+            "tip_amount": 0,
+        },
+    )
+    assert ended.status_code == 200
+    route = ended.get_json()["route_evidence"]
+    assert route["point_count"] == 2
+    assert route["amount"] == 0
+    assert route["reward_settlement"] is False
+
+    chain = env["server"].load_json(env["server"].CHAIN_FILE, [])
+    route_tx = next(item for item in chain if item["kind"] == "music_route_evidence")
+    gps_tx = next(item for item in chain if item["kind"] == "music_gps_telemetry")
+    assert route_tx["route_digest"] == route["route_digest"]
+    assert route_tx["amount"] == 0
+    assert "lat" not in gps_tx["meta"]
+    assert "lng" not in gps_tx["meta"]
+
+    serialized_chain = json.dumps(chain, sort_keys=True)
+    assert "40.6402" not in serialized_chain
+    assert "22.9445" not in serialized_chain
+
+
+def test_route_evidence_replay_recovers_after_chain_write_failure(music_telemetry_env, monkeypatch):
+    env = music_telemetry_env
+    session_id = env["client"].post(
+        "/api/music/session/start", json=start_body()
+    ).get_json()["session_id"]
+    assert env["client"].post(
+        "/api/music/gps_telemetry", json=gps_body(session_id)
+    ).status_code == 200
+
+    original_save_json = env["server"].save_json
+
+    def fail_chain_write(path, value):
+        if path == env["server"].CHAIN_FILE:
+            raise OSError("simulated chain storage outage")
+        return original_save_json(path, value)
+
+    monkeypatch.setattr(env["server"], "save_json", fail_chain_write)
+    first = env["client"].post(
+        "/api/music/session/end",
+        json={
+            **signed("music_session_end", nonce="end-failure"),
+            "address": ARTIST,
+            "tenant_id": "thronos_music",
+            "app_id": "thronos_wallet_pwa",
+            "device_id": "device-001",
+            "source": "pwa",
+            "session_id": session_id,
+            "idempotency_key": "end-failure",
+            "reason": "stop",
+            "tip_amount": 0,
+        },
+    )
+    assert first.status_code == 200
+    assert first.get_json()["route_evidence"] is None
+
+    monkeypatch.setattr(env["server"], "save_json", original_save_json)
+    replay = env["client"].post(
+        "/api/music/session/end",
+        json={
+            **signed("music_session_end", nonce="end-failure-replay"),
+            "address": ARTIST,
+            "tenant_id": "thronos_music",
+            "app_id": "thronos_wallet_pwa",
+            "device_id": "device-001",
+            "source": "pwa",
+            "session_id": session_id,
+            "idempotency_key": "end-failure",
+            "reason": "stop",
+            "tip_amount": 0,
+        },
+    )
+    assert replay.status_code == 200
+    assert replay.get_json()["idempotent_replay"] is True
+    assert replay.get_json()["route_evidence"]["idempotent_replay"] is False
+
+
+def test_route_evidence_ignores_foreign_context_points(music_telemetry_env):
+    env = music_telemetry_env
+    session_id = env["client"].post(
+        "/api/music/session/start", json=start_body()
+    ).get_json()["session_id"]
+    assert env["client"].post(
+        "/api/music/gps_telemetry", json=gps_body(session_id)
+    ).status_code == 200
+
+    gps_data = env["server"].load_json(env["server"].MUSIC_GPS_FILE, [])
+    gps_data.append({
+        "session_id": session_id,
+        "address": ARTIST,
+        "tenant_id": "thronos_music",
+        "app_id": "another_app",
+        "device_id": "device-001",
+        "source": "pwa",
+        "event_id": "foreign-context",
+        "telemetry_hash": "foreign-hash",
+        "server_timestamp": "9999-01-01T00:00:00Z",
+    })
+    env["server"].save_json(env["server"].MUSIC_GPS_FILE, gps_data)
+
+    ended = env["client"].post(
+        "/api/music/session/end",
+        json={
+            **signed("music_session_end", nonce="end-context"),
+            "address": ARTIST,
+            "tenant_id": "thronos_music",
+            "app_id": "thronos_wallet_pwa",
+            "device_id": "device-001",
+            "source": "pwa",
+            "session_id": session_id,
+            "idempotency_key": "end-context",
+            "reason": "stop",
+            "tip_amount": 0,
+        },
+    )
+    assert ended.status_code == 200
+    assert ended.get_json()["route_evidence"]["point_count"] == 1

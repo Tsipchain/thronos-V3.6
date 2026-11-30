@@ -44746,6 +44746,7 @@ MUSIC_GPS_FILE = os.path.join(DATA_DIR, "music_gps_telemetry.json")
 
 MUSIC_TELEMETRY_TENANT_ID = "thronos_music"
 MUSIC_TELEMETRY_MAX_FIELD_LENGTH = 120
+MUSIC_ROUTE_EVIDENCE_MAX_POINTS = 200
 
 
 def _music_telemetry_context(payload: dict, *, require_session: bool = False,
@@ -44938,6 +44939,105 @@ def api_music_session_start():
     }), 200
 
 
+def _music_route_evidence(session: dict, address: str):
+    """Append one coordinate-free, amount-zero evidence event for a route."""
+    session_id = str(session.get("session_id") or "").strip()
+    owner = str(address or "").strip()
+    if not session_id or not owner:
+        return None
+
+    context_keys = ("tenant_id", "app_id", "device_id", "source")
+    gps_data = load_json(MUSIC_GPS_FILE, [])
+    raw_points = [
+        item for item in gps_data
+        if str(item.get("session_id") or "") == session_id
+        and str(item.get("address") or "").upper() == owner.upper()
+        and all(str(item.get(key) or "") == str(session.get(key) or "")
+                for key in context_keys)
+        and item.get("telemetry_hash")
+    ]
+    if not raw_points:
+        return None
+
+    raw_points.sort(key=lambda item: (
+        str(item.get("server_timestamp") or ""),
+        str(item.get("event_id") or ""),
+    ))
+    sampled = len(raw_points) > MUSIC_ROUTE_EVIDENCE_MAX_POINTS
+    points = raw_points[-MUSIC_ROUTE_EVIDENCE_MAX_POINTS:]
+    point_refs = [
+        {
+            "event_id": str(item.get("event_id") or ""),
+            "telemetry_hash": str(item.get("telemetry_hash") or ""),
+            "server_timestamp": str(item.get("server_timestamp") or ""),
+        }
+        for item in points
+    ]
+    digest_payload = {
+        "tenant_id": str(session.get("tenant_id") or ""),
+        "app_id": str(session.get("app_id") or ""),
+        "device_id": str(session.get("device_id") or ""),
+        "source": str(session.get("source") or ""),
+        "session_id": session_id,
+        "point_refs": point_refs,
+    }
+    route_digest = _music_hash(digest_payload)
+
+    chain = load_json(CHAIN_FILE, [])
+    for existing in chain:
+        if (existing.get("kind") == "music_route_evidence"
+                and existing.get("session_id") == session_id
+                and str(existing.get("thr_address") or "").upper() == owner.upper()):
+            return {
+                "tx_id": existing.get("tx_id"),
+                "route_digest": existing.get("route_digest"),
+                "point_count": existing.get("point_count", 0),
+                "amount": 0,
+                "reward_settlement": False,
+                "idempotent_replay": True,
+            }
+
+    ts_now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+    tx_id = f"MUSIC-ROUTE-{int(time.time())}-{secrets.token_hex(4)}"
+    chain.append({
+        "type": "iot_telemetry",
+        "kind": "music_route_evidence",
+        "category": "iot",
+        "from": owner,
+        "to": AI_WALLET_ADDRESS,
+        "amount": 0,
+        "route_digest": route_digest,
+        "session_id": session_id,
+        "point_count": len(point_refs),
+        "timestamp": ts_now,
+        "tx_id": tx_id,
+        "status": "confirmed",
+        "thr_address": owner,
+        "meta": {
+            "data_type": "music_route_evidence",
+            "route_digest": route_digest,
+            "point_count": len(point_refs),
+            "sampled": sampled,
+            "tenant_id": str(session.get("tenant_id") or ""),
+            "app_id": str(session.get("app_id") or ""),
+            "device_id": str(session.get("device_id") or ""),
+            "source": str(session.get("source") or ""),
+            "session_id": session_id,
+            "survival_layer": "music_route_evidence_v1",
+            "reward_settlement": "not_in_telemetry",
+        },
+    })
+    save_json(CHAIN_FILE, chain)
+    return {
+        "tx_id": tx_id,
+        "route_digest": route_digest,
+        "point_count": len(point_refs),
+        "amount": 0,
+        "reward_settlement": False,
+        "idempotent_replay": False,
+    }
+
+
 @app.route("/api/music/session/end", methods=["POST"])
 def api_music_session_end():
     payload = request.get_json(silent=True) or {}
@@ -44976,7 +45076,17 @@ def api_music_session_end():
     })
     if session.get("ended_at"):
         if session.get("end_idempotency_key") == context["idempotency_key"] and session.get("end_request_hash") == request_hash:
-            return jsonify({"ok": True, "session_id": context["session_id"], "idempotent_replay": True}), 200
+            route_evidence = None
+            try:
+                route_evidence = _music_route_evidence(session, address)
+            except Exception:
+                logger.exception("[MUSIC] Failed to recover route evidence on replay")
+            return jsonify({
+                "ok": True,
+                "session_id": context["session_id"],
+                "route_evidence": route_evidence,
+                "idempotent_replay": True,
+            }), 200
         return jsonify({"ok": False, "error": "session_already_ended"}), 409
 
     ended_at = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
@@ -44992,12 +45102,22 @@ def api_music_session_end():
     except (TypeError, ValueError, OverflowError):
         duration_seconds = None
     save_json(MUSIC_SESSIONS_FILE, sessions)
+    route_evidence = None
+    try:
+        route_evidence = _music_route_evidence(session, address)
+    except Exception:
+        logger.exception("[MUSIC] Failed to persist route evidence")
     if session.get("track_id") and session.get("address"):
         try:
             _update_music_play_tip(session["track_id"], session["address"], 0.0, duration_seconds)
         except Exception as exc:
             logger.warning("[MUSIC] Failed to update session duration: %s", exc)
-    return jsonify({"ok": True, "session_id": context["session_id"], "duration_seconds": duration_seconds}), 200
+    return jsonify({
+        "ok": True,
+        "session_id": context["session_id"],
+        "duration_seconds": duration_seconds,
+        "route_evidence": route_evidence,
+    }), 200
 
 
 @app.route("/api/music/gps_telemetry", methods=["POST"])
@@ -45115,8 +45235,7 @@ def api_music_gps_telemetry():
         "thr_address": address,
         "meta": {
             "data_type": "music_gps_telemetry",
-            "lat": latitude,
-            "lng": longitude,
+            "coordinate_visibility": "private_server_store",
             "telemetry_hash": entry["telemetry_hash"],
             "tenant_id": context["tenant_id"],
             "app_id": context["app_id"],

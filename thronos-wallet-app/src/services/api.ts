@@ -215,7 +215,9 @@ export type MusicWalletAction =
   | 'music_offline_remove'
   | 'music_session_start'
   | 'music_session_end'
-  | 'music_gps_telemetry';
+  | 'music_gps_telemetry'
+  | 'music_clip_order'
+  | 'music_clip_order_status';
 export interface MusicArtistSignedRequest {
   canonical_v1_address: string;
   public_key: string;
@@ -225,6 +227,135 @@ export interface MusicArtistSignedRequest {
   action: MusicWalletAction;
   timestamp: string;
   nonce: string;
+}
+
+export interface MusicArtistServicePlan {
+  plan_id: string;
+  service: string;
+  billing_period: string;
+  availability: string;
+  price: { amount: number | null; currency: string; status: string };
+  entitlements: string[];
+  description: string;
+}
+
+export interface MusicArtistServiceStatus {
+  contract_version: number;
+  billing_enabled: boolean;
+  billing_status: string;
+  profile: {
+    visibility: string;
+    access_status: string;
+    upload_enabled: boolean;
+    subscription_status: string;
+    plan_id?: string | null;
+    current_period_end?: string | null;
+  };
+  studio: {
+    clip_production: string;
+    promotion: string;
+    event_nft_tickets: string;
+    payment_gate: string;
+    rig_dispatch: string;
+    clip_orders_count: number;
+    published_clips_count: number;
+  };
+}
+
+export interface MusicClipOrderStatus {
+  order_id: string;
+  track_id: string;
+  track_title?: string;
+  title: string;
+  billing_status: string;
+  payment_status: string;
+  quote_status: string;
+  production_status: string;
+  rig_dispatch: string;
+  published: boolean;
+  created_at?: string;
+}
+
+export async function getMusicArtistPlans(): Promise<{
+  status: string;
+  contract_version: number;
+  billing_enabled: boolean;
+  currency: string;
+  plans: MusicArtistServicePlan[];
+  message?: string;
+}> {
+  return request('/api/v1/music/artist/plans');
+}
+
+export async function getMusicArtistProfile(address: string): Promise<{
+  status: string;
+  artist?: { name?: string; bio?: string };
+  tracks?: MusicTrack[];
+  stats?: { total_tracks: number; total_plays: number; total_earnings_thr: number };
+  services?: MusicArtistServiceStatus;
+}> {
+  return request(`/api/v1/music/artist/${address}`);
+}
+
+export async function getMusicArtistServices(address: string): Promise<{
+  status: string;
+  artist_address: string;
+  services: MusicArtistServiceStatus;
+  plans_url?: string;
+}> {
+  return request(`/api/v1/music/artist/${address}/services`);
+}
+
+export async function createMusicArtistClipOrder(params: {
+  signed: MusicArtistSignedRequest;
+  artistAddress: string;
+  trackId: string;
+  title: string;
+  brief: string;
+  notes?: string;
+  deliverables?: string[];
+  language?: string;
+  idempotencyKey: string;
+}): Promise<{
+  status: string;
+  order?: MusicClipOrderStatus & Record<string, unknown>;
+  billing_mutated?: boolean;
+  rig_dispatched?: boolean;
+  message?: string;
+  error?: string;
+}> {
+  return requestPrimary('/api/v1/music/artist/clip-orders', {
+    method: 'POST',
+    body: JSON.stringify({
+      ...params.signed,
+      artist_address: params.artistAddress,
+      track_id: params.trackId,
+      title: params.title,
+      brief: params.brief,
+      notes: params.notes || '',
+      deliverables: params.deliverables || ['16:9', '9:16', 'thumbnail'],
+      language: params.language || 'EN/GR',
+      idempotency_key: params.idempotencyKey,
+    }),
+  });
+}
+
+export async function getMusicArtistClipOrderStatus(params: {
+  signed: MusicArtistSignedRequest;
+  artistAddress: string;
+}): Promise<{
+  status: string;
+  artist_address: string;
+  billing_enabled: boolean;
+  orders: MusicClipOrderStatus[];
+}> {
+  return request('/api/v1/music/artist/clip-orders/status', {
+    method: 'POST',
+    body: JSON.stringify({
+      ...params.signed,
+      artist_address: params.artistAddress,
+    }),
+  });
 }
 
 export async function registerMusicArtist(params: {

@@ -45,3 +45,13 @@ def test_artist_studio_upload_is_replay_safe_and_bounded():
     assert "50 * 1024 * 1024" in studio
     assert "8 * 1024 * 1024" in studio
     assert "status === 'draft'" in studio
+
+
+def test_artist_studio_exposes_non_financial_service_status():
+    studio = _studio_code()
+
+    assert 'id="artistStudioServiceStatus"' in studio
+    assert "/api/v1/music/artist/" in studio
+    assert "/services`" in studio
+    assert "Billing is not active yet" in studio
+    assert "quote and approval" in studio

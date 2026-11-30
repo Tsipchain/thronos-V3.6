@@ -4356,6 +4356,7 @@ function _showArtistStudio() {
         </div>
         <button id="artistStudioClose" style="background:none;border:none;color:var(--muted);font-size:1.35rem;cursor:pointer">✕</button>
       </div>
+      <div id="artistStudioServiceStatus" style="margin-bottom:14px;padding:10px 12px;border:1px solid #3b3566;border-radius:10px;background:#0d0b20;color:var(--muted);font-size:.74rem;line-height:1.45">Loading profile and Studio service status…</div>
       <label style="font-size:.78rem;color:var(--muted)">Artist / project name</label>
       <input id="artistStudioName" class="input" maxlength="80" placeholder="Artist name" style="margin:4px 0 10px">
       <label style="font-size:.78rem;color:var(--muted)">Bio</label>
@@ -4378,6 +4379,22 @@ function _showArtistStudio() {
     </div>`;
   document.body.appendChild(overlay);
   overlay.querySelector('#artistStudioClose').addEventListener('click', () => overlay.remove());
+  const serviceStatusEl = overlay.querySelector('#artistStudioServiceStatus');
+  fetch(`${API_READ}/api/v1/music/artist/${encodeURIComponent(address)}/services`)
+    .then(response => response.ok ? response.json() : null)
+    .then(result => {
+      const services = result?.services;
+      if (!services) {
+        serviceStatusEl.textContent = 'Profile service status unavailable. Upload remains signed and protected.';
+        return;
+      }
+      const profile = services.profile || {};
+      const studio = services.studio || {};
+      serviceStatusEl.innerHTML = `🎤 Profile: <strong style="color:#fff">${escHtml(profile.access_status || 'preview')}</strong><br>🎬 Studio: <strong style="color:#fff">${escHtml(studio.clip_production || 'quote required')}</strong> · ${Number(studio.clip_orders_count || 0)} request(s)<br><span style="font-size:.68rem">Billing is not active yet; videoclip production requires a quote and approval before any rig work.</span>`;
+    })
+    .catch(() => {
+      serviceStatusEl.textContent = 'Profile service status unavailable. Upload remains signed and protected.';
+    });
   const errorEl = overlay.querySelector('#artistStudioErr');
   const submitBtn = overlay.querySelector('#artistStudioSubmit');
   let uploadIdempotencyKey = null;

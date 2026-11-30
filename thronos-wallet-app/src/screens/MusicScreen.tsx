@@ -118,6 +118,22 @@ function formatNumber(n: number | undefined): string {
   return String(n);
 }
 
+function formatArtistPlanPayments(plan: MusicArtistServicePlan): string {
+  if (!Array.isArray(plan.payment_options)) return '';
+  return plan.payment_options.map((option) => (
+    option.amount == null ? `${option.asset} equivalent cross-chain quote` : `${option.asset} ${option.amount}`
+  )).join(' / ');
+}
+
+function formatArtistPlanBenefits(plan: MusicArtistServicePlan): string {
+  const benefits = Array.isArray(plan.benefits) ? [...plan.benefits] : [];
+  const discount = plan.discounts?.thc_clip_discount_percent;
+  if (discount && !benefits.some((benefit) => benefit.includes(`${discount}%`))) {
+    benefits.unshift(`THC videoclip discount ${discount}%`);
+  }
+  return benefits.join(' · ');
+}
+
 function resolveMediaUrl(url?: string): string | undefined {
   if (!url) return undefined;
   if (url.startsWith('http')) return url;
@@ -1344,6 +1360,8 @@ export default function MusicScreen({ navigation }: any) {
                     <View style={{ flex: 1 }}>
                       <Text style={styles.planName}>{plan.billing_period === 'none' ? 'Free profile & uploads' : `${plan.billing_period[0].toUpperCase()}${plan.billing_period.slice(1)} Artist Services`}</Text>
                       <Text style={styles.planDescription} numberOfLines={2}>{plan.description}</Text>
+                      {!!formatArtistPlanPayments(plan) && <Text style={styles.planPayment} numberOfLines={2}>Pay: {formatArtistPlanPayments(plan)}</Text>}
+                      {!!formatArtistPlanBenefits(plan) && <Text style={styles.planBenefits} numberOfLines={3}>Benefits: {formatArtistPlanBenefits(plan)}</Text>}
                     </View>
                     <Text style={[styles.planAvailability, plan.availability === 'available' ? { color: COLORS.success } : { color: COLORS.warning }]}>
                       {plan.price.status === 'free' ? 'FREE' : plan.price.amount == null ? plan.availability === 'planned' ? 'PLANNED' : 'QUOTE' : `${plan.price.amount} ${plan.price.currency}`}
@@ -1927,6 +1945,8 @@ const styles = StyleSheet.create({
   planRow: { flexDirection: 'row', alignItems: 'center', gap: SPACING.sm, borderTopWidth: 1, borderTopColor: COLORS.border, paddingTop: SPACING.sm, marginTop: SPACING.sm },
   planName: { color: COLORS.text, fontSize: FONT_SIZES.xs, fontWeight: '700' },
   planDescription: { color: COLORS.textMuted, fontSize: 10, lineHeight: 14, marginTop: 2 },
+  planPayment: { color: '#8ed6ff', fontSize: 10, lineHeight: 14, marginTop: 2 },
+  planBenefits: { color: '#ffd36a', fontSize: 10, lineHeight: 14, marginTop: 2 },
   planAvailability: { fontSize: 10, fontWeight: '800' },
   clipTrackPicker: { gap: SPACING.sm, paddingVertical: SPACING.xs, marginBottom: SPACING.sm },
   clipTrackChip: { flexDirection: 'row', alignItems: 'center', gap: 4, maxWidth: 190, paddingHorizontal: SPACING.sm, paddingVertical: SPACING.sm, borderRadius: BORDER_RADIUS.full, backgroundColor: COLORS.background, borderWidth: 1, borderColor: COLORS.border },

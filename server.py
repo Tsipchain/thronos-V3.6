@@ -44437,6 +44437,76 @@ _MUSIC_TIP_IDEMPOTENCY_LOCK = threading.RLock()
 MUSIC_UPLOAD_IDEMPOTENCY_FILE = os.path.join(DATA_DIR, "music_upload_idempotency.json")
 _MUSIC_UPLOAD_IDEMPOTENCY_LOCK = threading.RLock()
 
+# Artist services are deliberately separate from the Music registry and the
+# financial ledger.  This lets us introduce profile subscriptions and Studio
+# production requests without pretending that a fee was paid or dispatching a
+# rig job before the commercial rules are approved.
+MUSIC_ARTIST_SERVICES_FILE = os.path.join(DATA_DIR, "music_artist_services.json")
+_MUSIC_ARTIST_SERVICES_LOCK = threading.RLock()
+MUSIC_ARTIST_PLAN_CATALOG = [
+    {
+        "plan_id": "artist_profile_free",
+        "service": "artist_profile",
+        "billing_period": "none",
+        "availability": "available",
+        "price": {"amount": 0, "currency": "THR", "status": "free"},
+        "entitlements": ["public_artist_profile", "music_upload", "published_catalog"],
+        "description": "Create an artist profile and upload music without a subscription.",
+    },
+    {
+        "plan_id": "artist_services_monthly",
+        "service": "artist_services",
+        "billing_period": "monthly",
+        "availability": "planned",
+        "price": {"amount": 3, "currency": "THR", "status": "configured", "equivalent_value_quote_required": True},
+        "payment_options": [
+            {"asset": "THR", "network": "thronos", "amount": 3, "settlement": "native"},
+            {"asset": "USDT", "network": "supported_crosschain", "amount": None, "settlement": "equivalent_value_quote"},
+            {"asset": "USDC", "network": "supported_crosschain", "amount": None, "settlement": "equivalent_value_quote"},
+        ],
+        "discounts": {"thc_clip_discount_percent": 5},
+        "benefits": [
+            "5% videoclip discount when the THC eligibility/payment rule is satisfied",
+            "enhanced fan loyalty rewards",
+            "ThronosDecent Music sponsored promotion",
+        ],
+        "sponsorship": "thronosdecent_music",
+        "entitlements": ["studio_clip_quotes", "studio_clip_production", "promotion_campaigns", "event_nft_ticket_access", "thc_clip_discount_5pct", "fan_loyalty_rewards_boost", "thronosdecent_music_sponsorship"],
+        "description": "Monthly Artist Services access for 3 THR, or the equivalent USDT/USDC cross-chain quote, while the profile remains active.",
+    },
+    {
+        "plan_id": "artist_services_annual",
+        "service": "artist_services",
+        "billing_period": "annual",
+        "availability": "planned",
+        "price": {"amount": 50, "currency": "THR", "status": "configured", "equivalent_value_quote_required": True},
+        "payment_options": [
+            {"asset": "THR", "network": "thronos", "amount": 50, "settlement": "native"},
+            {"asset": "USDT", "network": "supported_crosschain", "amount": None, "settlement": "equivalent_value_quote"},
+            {"asset": "USDC", "network": "supported_crosschain", "amount": None, "settlement": "equivalent_value_quote"},
+        ],
+        "discounts": {"thc_clip_discount_percent": 5},
+        "benefits": [
+            "5% videoclip discount when the THC eligibility/payment rule is satisfied",
+            "enhanced fan loyalty rewards",
+            "ThronosDecent Music sponsored promotion",
+        ],
+        "sponsorship": "thronosdecent_music",
+        "entitlements": ["studio_clip_quotes", "studio_clip_production", "promotion_campaigns", "event_nft_ticket_access", "thc_clip_discount_5pct", "fan_loyalty_rewards_boost", "thronosdecent_music_sponsorship"],
+        "description": "Annual Artist Services access for 50 THR, or the equivalent USDT/USDC cross-chain quote, while the profile remains active.",
+    },
+    {
+        "plan_id": "studio_clip_production",
+        "service": "studio_production",
+        "billing_period": "per_order",
+        "availability": "quote_required",
+        "price": {"amount": None, "currency": "THR", "status": "quote_required"},
+        "discounts": {"thc_eligible_subscription_percent": 5},
+        "entitlements": ["clip_brief_review", "rig_production_queue", "qa_delivery"],
+        "description": "A separately quoted videoclip production job handled by Studio.",
+    },
+]
+
 # Artist uploads are media/profile writes, not ledger writes.  Keep their
 # limits explicit and configurable so a mobile client cannot turn the Music
 # volume into an unbounded object store.
@@ -45214,6 +45284,289 @@ def api_v1_music_trending():
         return jsonify({"status": "success", "tracks": [], "error": str(e)}), 200
 
 
+def _load_music_artist_services() -> dict:
+    """Load non-financial artist service state."""
+    state = load_json(MUSIC_ARTIST_SERVICES_FILE, {
+        "version": 1,
+        "artists": {},
+        "clip_orders": {},
+        "idempotency": {},
+    })
+    if not isinstance(state, dict):
+        state = {}
+    return {
+        "version": 1,
+        "artists": state.get("artists") if isinstance(state.get("artists"), dict) else {},
+        "clip_orders": state.get("clip_orders") if isinstance(state.get("clip_orders"), dict) else {},
+        "idempotency": state.get("idempotency") if isinstance(state.get("idempotency"), dict) else {},
+    }
+
+
+def _save_music_artist_services(state: dict) -> None:
+    save_json(MUSIC_ARTIST_SERVICES_FILE, state)
+
+
+def _music_clip_order_status_view(order: dict) -> dict:
+    """Return only the owner-facing status fields for a clip order."""
+    return {
+        "order_id": order.get("order_id"),
+        "track_id": order.get("track_id"),
+        "track_title": order.get("track_title", ""),
+        "title": order.get("title", ""),
+        "billing_status": order.get("billing_status", "quote_required"),
+        "payment_status": order.get("payment_status", "subscription_required"),
+        "quote_status": order.get("quote_status", "not_issued"),
+        "production_status": order.get("production_status", "awaiting_quote"),
+        "rig_dispatch": order.get("rig_dispatch", "not_dispatched"),
+        "published": bool(order.get("published", False)),
+        "created_at": order.get("created_at"),
+    }
+
+
+def _music_artist_service_summary(artist_address: str, services: dict | None = None) -> dict:
+    """Return public service state without exposing private briefs or billing data."""
+    services = services or _load_music_artist_services()
+    artist_state = services["artists"].get(artist_address, {})
+    orders = [
+        order for order in services["clip_orders"].values()
+        if order.get("artist_address") == artist_address
+    ]
+    published_clips = sum(
+        1 for order in orders
+        if order.get("production_status") == "delivered" and order.get("published") is True
+    )
+    return {
+        "contract_version": 1,
+        "billing_enabled": False,
+        "billing_status": "not_configured",
+        "profile": {
+            "visibility": "public",
+            "access_status": artist_state.get("access_status", "free"),
+            "upload_enabled": True,
+            "subscription_status": artist_state.get("subscription_status", "not_active"),
+            "plan_id": artist_state.get("plan_id"),
+            "current_period_end": artist_state.get("current_period_end"),
+        },
+        "studio": {
+            "clip_production": "subscription_required",
+            "promotion": "subscription_required",
+            "event_nft_tickets": "planned",
+            "payment_gate": "active_subscription_required",
+            "rig_dispatch": "payment_required",
+            "clip_orders_count": len(orders),
+            "published_clips_count": published_clips,
+        },
+    }
+
+
+def _music_artist_plans_payload() -> dict:
+    return {
+        "status": "success",
+        "contract_version": 1,
+        "billing_enabled": False,
+        "pricing_status": "configured_payment_pending",
+        "currency": "THR",
+        "supported_payment_assets": ["THR", "USDT", "USDC"],
+        "plans": MUSIC_ARTIST_PLAN_CATALOG,
+        "message": "Prices are configured as 3 THR monthly / 50 THR annual. USDT/USDC use equivalent-value quotes. Billing remains disabled until payment, cancellation, refund and webhook rules are configured.",
+    }
+
+
+def _music_clip_order_fingerprint(address: str, payload: dict) -> str:
+    canonical = {
+        "artist_address": address,
+        "track_id": payload.get("track_id"),
+        "title": payload.get("title"),
+        "brief": payload.get("brief"),
+        "deliverables": payload.get("deliverables"),
+        "language": payload.get("language"),
+        "notes": payload.get("notes"),
+    }
+    encoded = json.dumps(canonical, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
+@app.route("/api/v1/music/artist/plans")
+@app.route("/api/music/artist/plans")
+def api_music_artist_plans():
+    """Expose the artist profile/Studio service contract without enabling billing."""
+    return jsonify(_music_artist_plans_payload()), 200
+
+
+@app.route("/api/v1/music/artist/clip-orders", methods=["POST"])
+@app.route("/api/music/artist/clip-orders", methods=["POST"])
+def api_music_artist_clip_order():
+    """Create a quote-only Studio videoclip request."""
+    if READ_ONLY or NODE_ROLE != "master":
+        return jsonify({
+            "status": "error",
+            "error": "read_only_node",
+            "message": "Studio requests must be submitted to the master node",
+            "node_role": NODE_ROLE,
+        }), 403
+
+    data = request.get_json(silent=True) or {}
+    address, auth_error = _music_artist_auth(data, "music_clip_order")
+    if auth_error:
+        return auth_error
+
+    supplied_address = str(data.get("artist_address") or data.get("address") or "").strip()
+    if supplied_address and supplied_address.upper() != address.upper():
+        return jsonify({
+            "status": "error",
+            "error": "artist_ownership_mismatch",
+            "message": "artist_address must match the signed Wallet V1 address",
+        }), 403
+
+    title = str(data.get("title") or "").strip()
+    brief = str(data.get("brief") or "").strip()
+    track_id = str(data.get("track_id") or "").strip()
+    language = str(data.get("language") or "EN").strip().upper()
+    notes = str(data.get("notes") or "").strip()
+    idempotency_key = str(data.get("idempotency_key") or "").strip()
+    deliverables = data.get("deliverables")
+    if deliverables is None:
+        deliverables = ["16:9", "9:16", "thumbnail"]
+
+    if not title or len(title) > 160:
+        return jsonify({"status": "error", "error": "invalid_title", "message": "title is required and must be at most 160 characters"}), 400
+    if len(brief) > 4000 or len(notes) > 2000:
+        return jsonify({"status": "error", "error": "brief_too_long", "message": "brief or notes exceed the allowed length"}), 400
+    if not track_id:
+        return jsonify({"status": "error", "error": "track_id_required", "message": "track_id is required for a videoclip request"}), 400
+    if not idempotency_key or len(idempotency_key) > 160 or any(ord(char) < 32 for char in idempotency_key):
+        return jsonify({"status": "error", "error": "idempotency_key_required", "message": "idempotency_key is required"}), 400
+    if not isinstance(deliverables, list) or not deliverables or len(deliverables) > 8:
+        return jsonify({"status": "error", "error": "invalid_deliverables", "message": "deliverables must contain between 1 and 8 items"}), 400
+    if any(not isinstance(item, str) or not item.strip() or len(item.strip()) > 60 for item in deliverables):
+        return jsonify({"status": "error", "error": "invalid_deliverables", "message": "deliverables contain an invalid item"}), 400
+
+    registry = load_music_registry()
+    artist = registry.get("artists", {}).get(address)
+    if not artist:
+        return jsonify({"status": "error", "error": "artist_profile_required", "message": "Register an artist profile first"}), 404
+    track = next((item for item in registry.get("tracks", []) if item.get("id") == track_id), None)
+    if not track:
+        return jsonify({"status": "error", "error": "track_not_found", "message": "Track not found"}), 404
+    if str(track.get("artist_address") or "").upper() != address.upper():
+        return jsonify({"status": "error", "error": "track_ownership_mismatch", "message": "Track does not belong to this artist"}), 403
+
+    payload = {
+        "track_id": track_id,
+        "title": title,
+        "brief": brief,
+        "deliverables": [item.strip() for item in deliverables],
+        "language": language[:12],
+        "notes": notes,
+    }
+    fingerprint = _music_clip_order_fingerprint(address, payload)
+    scope_id = _music_tip_scope_id(address, f"music-clip-order:{idempotency_key}")
+
+    with _MUSIC_ARTIST_SERVICES_LOCK:
+        state = _load_music_artist_services()
+        existing = state["idempotency"].get(scope_id)
+        if existing:
+            if existing.get("fingerprint") != fingerprint:
+                return jsonify({
+                    "status": "error",
+                    "error": "idempotency_conflict",
+                    "message": "idempotency_key was already used with a different videoclip request",
+                }), 409
+            order = state["clip_orders"].get(existing.get("order_id"))
+            if order:
+                return jsonify({"status": "success", "order": order, "idempotent_replay": True}), 200
+            return jsonify({"status": "error", "error": "clip_order_reconciliation_required"}), 409
+
+        order_id = f"CLIP-{int(time.time())}-{secrets.token_hex(4)}"
+        order = {
+            "order_id": order_id,
+            "artist_address": address,
+            "artist_name": artist.get("name", ""),
+            "track_id": track_id,
+            "track_title": track.get("title", ""),
+            "title": title,
+            "brief": brief,
+            "deliverables": payload["deliverables"],
+            "language": payload["language"],
+            "notes": notes,
+            "service_plan_id": "studio_clip_production",
+            "billing_status": "quote_required",
+            "payment_status": "subscription_required",
+            "quote_status": "not_issued",
+            "production_status": "awaiting_quote",
+            "rig_dispatch": "not_dispatched",
+            "published": False,
+            "idempotency_key": idempotency_key,
+            "created_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+        }
+        state["clip_orders"][order_id] = order
+        state["idempotency"][scope_id] = {
+            "fingerprint": fingerprint,
+            "order_id": order_id,
+            "artist_address": address,
+            "idempotency_key": idempotency_key,
+            "created_at": order["created_at"],
+        }
+        _save_music_artist_services(state)
+
+    return jsonify({
+        "status": "success",
+        "order": order,
+        "billing_mutated": False,
+        "rig_dispatched": False,
+        "message": "Videoclip request recorded; an active artist-services subscription and payment are required before execution.",
+    }), 201
+
+
+@app.route("/api/v1/music/artist/clip-orders/status", methods=["POST"])
+@app.route("/api/music/artist/clip-orders/status", methods=["POST"])
+def api_music_artist_clip_order_status():
+    """Return quote/production status for the authenticated artist only."""
+    data = request.get_json(silent=True) or {}
+    address, auth_error = _music_artist_auth(data, "music_clip_order_status")
+    if auth_error:
+        return auth_error
+
+    supplied_address = str(data.get("artist_address") or data.get("address") or "").strip()
+    if supplied_address and supplied_address.upper() != address.upper():
+        return jsonify({
+            "status": "error",
+            "error": "artist_ownership_mismatch",
+            "message": "artist_address must match the signed Wallet V1 address",
+        }), 403
+
+    with _MUSIC_ARTIST_SERVICES_LOCK:
+        services = _load_music_artist_services()
+        orders = [
+            order for order in services["clip_orders"].values()
+            if order.get("artist_address", "").upper() == address.upper()
+        ]
+    orders.sort(key=lambda order: order.get("created_at", ""), reverse=True)
+    return jsonify({
+        "status": "success",
+        "artist_address": address,
+        "billing_enabled": False,
+        "orders": [_music_clip_order_status_view(order) for order in orders[:20]],
+    }), 200
+
+
+@app.route("/api/v1/music/artist/<artist_address>/services")
+@app.route("/api/music/artist/<artist_address>/services")
+def api_music_artist_services(artist_address):
+    """Return the public service/entitlement status for one artist profile."""
+    if not validate_thr_address(artist_address):
+        return jsonify({"status": "error", "message": "Invalid address"}), 400
+    registry = load_music_registry()
+    if artist_address not in registry.get("artists", {}):
+        return jsonify({"status": "error", "error": "artist_not_found", "message": "Artist profile not found"}), 404
+    return jsonify({
+        "status": "success",
+        "artist_address": artist_address,
+        "services": _music_artist_service_summary(artist_address),
+        "plans_url": "/api/v1/music/artist/plans",
+    }), 200
+
+
 @app.route("/api/v1/music/artist/<artist_address>")
 @app.route("/api/music/artist/<artist_address>")
 def api_v1_music_artist(artist_address):
@@ -45237,7 +45590,8 @@ def api_v1_music_artist(artist_address):
             "total_tracks": len(tracks),
             "total_plays": total_plays,
             "total_earnings_thr": total_earnings
-        }
+        },
+        "services": _music_artist_service_summary(artist_address),
     }), 200
 
 

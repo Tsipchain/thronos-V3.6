@@ -1,0 +1,90 @@
+{
+  "contract_version": "btc-payout-engine/v0.4",
+  "poll_response": {
+    "contract_version": "btc-payout-engine/v0.4",
+    "jobs": [{
+      "contract_version": "btc-payout-engine/v0.4",
+      "cashout_id": "ecb_regtest_01HXYZ",
+      "authorization_ref": "auth_regtest_01HXYZ",
+      "destination_address": "bcrt1qexampleaddress",
+      "amount_sat": 125000,
+      "network": "regtest",
+      "expires_at": "2026-12-01T16:00:00Z",
+      "required_confirmations": 6,
+      "terms_hash": "sha256:4f3d000000000000000000000000000000000000000000000000000000000000",
+      "reserve_attestation": {
+        "attestation_id": "reserve-regtest-0007",
+        "snapshot_hash": "sha256:9c1a000000000000000000000000000000000000000000000000000000000000",
+        "network": "regtest",
+        "confirmed_height": 120,
+        "canonical_block_hash": "11aa000000000000000000000000000000000000000000000000000000000000",
+        "available_confirmed_sat": 5000000,
+        "required_sat": 125000,
+        "valid_until": "2026-12-01T15:55:00Z",
+        "verifier_version": "pythia-reserve-v1"
+      }
+    }],
+    "next_cursor": null
+  },
+  "claim_request": {
+    "engine_id": "payout-engine-regtest-01",
+    "lease_seconds": 120,
+    "idempotency_key": "claim-ecb_regtest_01HXYZ-v1"
+  },
+  "broadcast_event": {
+    "contract_version": "btc-payout-engine/v0.4",
+    "event_id": "evt_broadcast_01J",
+    "event_type": "broadcast",
+    "cashout_id": "ecb_regtest_01HXYZ",
+    "authorization_ref": "auth_regtest_01HXYZ",
+    "lease_id": "lease_01J",
+    "fence_token": 17,
+    "terms_hash": "sha256:4f3d000000000000000000000000000000000000000000000000000000000000",
+    "observed_at": "2026-12-01T15:41:20Z",
+    "payload": {
+      "txid": "22aa000000000000000000000000000000000000000000000000000000000000",
+      "raw_tx_sha256": "sha256:7b21000000000000000000000000000000000000000000000000000000000000",
+      "broadcast_at": "2026-12-01T15:41:20Z",
+      "node_ack_ref": "regtest-node-ack-0001"
+    }
+  },
+  "confirmation_event": {
+    "contract_version": "btc-payout-engine/v0.4",
+    "event_id": "evt_confirm_01J",
+    "event_type": "confirming",
+    "cashout_id": "ecb_regtest_01HXYZ",
+    "authorization_ref": "auth_regtest_01HXYZ",
+    "lease_id": "lease_01J",
+    "fence_token": 17,
+    "terms_hash": "sha256:4f3d000000000000000000000000000000000000000000000000000000000000",
+    "observed_at": "2026-12-01T15:47:20Z",
+    "payload": {
+      "txid": "22aa000000000000000000000000000000000000000000000000000000000000",
+      "confirmations": 6,
+      "block_height": 126,
+      "block_hash": "33bb000000000000000000000000000000000000000000000000000000000000",
+      "canonical": true,
+      "evidence_hash": "sha256:dd02000000000000000000000000000000000000000000000000000000000000"
+    }
+  },
+  "reconciliation_event": {
+    "contract_version": "btc-payout-engine/v0.4",
+    "event_id": "evt_reorg_01J",
+    "event_type": "reconciliation_required",
+    "cashout_id": "ecb_regtest_01HXYZ",
+    "authorization_ref": "auth_regtest_01HXYZ",
+    "lease_id": "lease_01J",
+    "fence_token": 17,
+    "terms_hash": "sha256:4f3d000000000000000000000000000000000000000000000000000000000000",
+    "observed_at": "2026-12-01T15:48:00Z",
+    "payload": {
+      "case_id": "rec_01J",
+      "reason": "reorg",
+      "evidence_hashes": [
+        "sha256:old000000000000000000000000000000000000000000000000000000000000",
+        "sha256:new000000000000000000000000000000000000000000000000000000000000"
+      ],
+      "required_action": "freeze_and_review"
+    }
+  }
+}

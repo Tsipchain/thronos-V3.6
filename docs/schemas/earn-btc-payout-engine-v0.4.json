@@ -1,0 +1,208 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://thronoschain.org/schemas/btc-payout-engine-v0.4.json",
+  "title": "Thronos Earn BTC payout engine v0.4",
+  "type": "object",
+  "required": ["contract_version", "$defs"],
+  "properties": {
+    "contract_version": { "const": "btc-payout-engine/v0.4" }
+  },
+  "$defs": {
+    "Network": {
+      "type": "string",
+      "enum": ["regtest", "mainnet"]
+    },
+    "Hash": {
+      "type": "string",
+      "pattern": "^sha256:[A-Fa-f0-9]{64}$"
+    },
+    "Txid": {
+      "type": "string",
+      "pattern": "^[A-Fa-f0-9]{64}$"
+    },
+    "BlockHash": {
+      "type": "string",
+      "pattern": "^[A-Fa-f0-9]{64}$"
+    },
+    "PayoutJob": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "contract_version", "cashout_id", "authorization_ref",
+        "destination_address", "amount_sat", "network", "expires_at",
+        "required_confirmations", "terms_hash", "reserve_attestation"
+      ],
+      "properties": {
+        "contract_version": { "const": "btc-payout-engine/v0.4" },
+        "cashout_id": { "type": "string", "minLength": 8, "maxLength": 128 },
+        "authorization_ref": { "type": "string", "minLength": 8, "maxLength": 128 },
+        "destination_address": { "type": "string", "minLength": 14, "maxLength": 90 },
+        "amount_sat": { "type": "integer", "minimum": 1 },
+        "network": { "$ref": "#/$defs/Network" },
+        "expires_at": { "type": "string", "format": "date-time" },
+        "required_confirmations": { "type": "integer", "minimum": 1, "maximum": 100 },
+        "terms_hash": { "$ref": "#/$defs/Hash" },
+        "reserve_attestation": { "$ref": "#/$defs/ReserveAttestation" }
+      }
+    },
+    "ReserveAttestation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "attestation_id", "snapshot_hash", "network", "confirmed_height",
+        "canonical_block_hash", "available_confirmed_sat", "required_sat",
+        "valid_until", "verifier_version"
+      ],
+      "properties": {
+        "attestation_id": { "type": "string", "minLength": 8, "maxLength": 128 },
+        "snapshot_hash": { "$ref": "#/$defs/Hash" },
+        "network": { "$ref": "#/$defs/Network" },
+        "confirmed_height": { "type": "integer", "minimum": 0 },
+        "canonical_block_hash": { "$ref": "#/$defs/BlockHash" },
+        "available_confirmed_sat": { "type": "integer", "minimum": 0 },
+        "required_sat": { "type": "integer", "minimum": 1 },
+        "valid_until": { "type": "string", "format": "date-time" },
+        "verifier_version": { "type": "string", "minLength": 1, "maxLength": 64 }
+      }
+    },
+    "ClaimRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["engine_id", "lease_seconds", "idempotency_key"],
+      "properties": {
+        "engine_id": { "type": "string", "minLength": 3, "maxLength": 128 },
+        "lease_seconds": { "type": "integer", "minimum": 30, "maximum": 300 },
+        "idempotency_key": { "type": "string", "minLength": 8, "maxLength": 160 }
+      }
+    },
+    "EventRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "contract_version", "event_id", "event_type", "cashout_id",
+        "authorization_ref", "lease_id", "fence_token", "terms_hash",
+        "observed_at", "payload"
+      ],
+      "properties": {
+        "contract_version": { "const": "btc-payout-engine/v0.4" },
+        "event_id": { "type": "string", "minLength": 8, "maxLength": 160 },
+        "event_type": {
+          "type": "string",
+          "enum": [
+            "prepared", "signed", "broadcast", "confirming", "failed",
+            "reconciliation_required", "cancelled"
+          ]
+        },
+        "cashout_id": { "type": "string", "minLength": 8, "maxLength": 128 },
+        "authorization_ref": { "type": "string", "minLength": 8, "maxLength": 128 },
+        "lease_id": { "type": "string", "minLength": 8, "maxLength": 128 },
+        "fence_token": { "type": "integer", "minimum": 1 },
+        "terms_hash": { "$ref": "#/$defs/Hash" },
+        "observed_at": { "type": "string", "format": "date-time" },
+        "payload": { "type": "object" }
+      }
+    },
+    "BroadcastPayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["txid", "raw_tx_sha256", "broadcast_at", "node_ack_ref"],
+      "properties": {
+        "txid": { "$ref": "#/$defs/Txid" },
+        "raw_tx_sha256": { "$ref": "#/$defs/Hash" },
+        "broadcast_at": { "type": "string", "format": "date-time" },
+        "node_ack_ref": { "type": "string", "minLength": 1, "maxLength": 160 }
+      }
+    },
+    "ConfirmationPayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "txid", "confirmations", "block_height", "block_hash",
+        "canonical", "evidence_hash"
+      ],
+      "properties": {
+        "txid": { "$ref": "#/$defs/Txid" },
+        "confirmations": { "type": "integer", "minimum": 0 },
+        "block_height": { "type": "integer", "minimum": 0 },
+        "block_hash": { "$ref": "#/$defs/BlockHash" },
+        "canonical": { "const": true },
+        "chainwork": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "evidence_hash": { "$ref": "#/$defs/Hash" }
+      }
+    },
+    "ReconciliationPayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "case_id", "reason", "evidence_hashes", "required_action"
+      ],
+      "properties": {
+        "case_id": { "type": "string", "minLength": 8, "maxLength": 128 },
+        "reason": {
+          "type": "string",
+          "enum": [
+            "reorg", "rpc_timeout", "broadcast_unknown", "backend_conflict",
+            "lease_conflict", "reserve_mismatch", "observer_gap",
+            "process_recovery"
+          ]
+        },
+        "txid": { "$ref": "#/$defs/Txid" },
+        "old_block_hash": { "$ref": "#/$defs/BlockHash" },
+        "canonical_block_hash": { "$ref": "#/$defs/BlockHash" },
+        "old_block_height": { "type": "integer", "minimum": 0 },
+        "canonical_block_height": { "type": "integer", "minimum": 0 },
+        "reorg_depth": { "type": "integer", "minimum": 0 },
+        "evidence_hashes": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/Hash" }
+        },
+        "required_action": {
+          "type": "string",
+          "enum": ["freeze_and_review", "query_node", "operator_decision"]
+        }
+      }
+    },
+    "ReconciliationApprovalRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "case_id", "decision", "approval_ref", "approved_by",
+        "approved_at", "evidence_hash", "reason", "required_signers"
+      ],
+      "properties": {
+        "case_id": { "type": "string", "minLength": 8, "maxLength": 128 },
+        "decision": {
+          "type": "string",
+          "enum": ["resume", "cancel", "freeze", "release_reservation"]
+        },
+        "approval_ref": { "type": "string", "minLength": 8, "maxLength": 160 },
+        "approved_by": { "type": "string", "minLength": 3, "maxLength": 128 },
+        "approved_at": { "type": "string", "format": "date-time" },
+        "evidence_hash": { "$ref": "#/$defs/Hash" },
+        "reason": { "type": "string", "minLength": 8, "maxLength": 1000 },
+        "required_signers": { "type": "integer", "minimum": 1, "maximum": 10 }
+      }
+    },
+    "ErrorResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["contract_version", "error"],
+      "properties": {
+        "contract_version": { "const": "btc-payout-engine/v0.4" },
+        "error": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["code", "message", "retryable", "request_id"],
+          "properties": {
+            "code": { "type": "string", "minLength": 1, "maxLength": 80 },
+            "message": { "type": "string", "minLength": 1, "maxLength": 500 },
+            "retryable": { "type": "boolean" },
+            "request_id": { "type": "string", "minLength": 8, "maxLength": 160 },
+            "audit_ref": { "type": "string", "maxLength": 160 }
+          }
+        }
+      }
+    }
+  }
+}

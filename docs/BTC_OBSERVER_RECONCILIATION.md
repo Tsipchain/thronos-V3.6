@@ -52,25 +52,37 @@ advances the observer checkpoint across this state.
 6. Validate every watched address against mainnet Bitcoin Core using the
    read-only `validateaddress` RPC. Compare the registry against the approved
    deposit-intent list. Do not derive addresses in the observer.
-7. Snapshot the current mempool with `getrawmempool false`, then re-read each
-   retained transaction with `getrawtransaction txid true`. A transaction
-   that disappears between the two calls is a coverage gap, not proof that it
-   never existed.
-8. Inspect existing observer events and outbox rows. Keep `txid:vout` and
+7. If `BTC_WATCH_WALLET` is configured, inspect it as a targeted recovery
+   source only. Verify `getwalletinfo.lastprocessedblock` against the current
+   canonical tip, `scanning=false`, every registry address has `ismine=true`,
+   and paginate `listtransactions("*", count, skip, true)` to exhaustion.
+   Record conflicts, unconfirmed entries, spent outputs and reorgs. A
+   descriptor imported with `timestamp="now"` proves no historical coverage;
+   it must never be treated as an authoritative historical scan.
+8. Snapshot the current mempool with `getrawmempool false`, then re-read each
+   retained transaction with `getrawtransaction txid true` in bounded batches.
+   The default limit is 100,000 ids, the default batch is 250 and the default
+   worker cap is 8. A transaction that disappears between the two snapshots
+   is a coverage gap, not proof that it never existed. Progress is persisted
+   in `btc_observer_recovery_progress` after each batch, so restart resumes
+   the same fingerprint/cursor instead of starting blindly from zero.
+9. Inspect existing observer events and outbox rows. Keep `txid:vout` and
    `main:txid:vout` identities intact. A pending, failed, claimed, or
    acknowledged outbox row is evidence and must not be deleted or replayed by
    hand.
-9. Re-run the bounded observer recovery and compare the resulting canonical
+10. Re-run the bounded observer recovery and compare the resulting canonical
    block hashes, event states, confirmations, and outbox rows with the saved
    evidence.
-10. Only after an operator has reviewed the evidence may the flags be cleared
+11. Only after an operator has reviewed the evidence may the flags be cleared
     in one SQLite transaction. If an event has `requires_reconciliation=1`,
     that event requires its own reviewed disposition; clearing global flags is
     not a substitute for that review.
 
 ## Manual flag clear gate
 
-There is no automatic flag-clear command. After the procedure above, use a
+There is no automatic flag-clear command. A complete wallet or mempool scan
+does not clear a pre-existing flag, and an empty deposit table does not prove
+that no deposit was missed. After the procedure above, use a
 SQLite transaction only after recording the evidence and confirming that no
 unresolved reorg, retained-block gap, watched-address mismatch, or mempool
 coverage gap remains:
@@ -115,4 +127,11 @@ production idempotency store. No volume or deploy is changed by this PR.
 Automatic Bridge/Earn credit remains disabled. The adapter acknowledgement is
 only durable receipt (`credit_applied=false`).
 
+The node-agent heartbeat is independent of this gate. The adapter accepts the
+authenticated `POST /api/node-agent/tip` endpoint and the equivalent
+`POST /api/node-agent/heartbeat` alias. The agent sends both
+`X-Node-Agent-Token` and `Authorization: Bearer ...`; either header is
+validated, and missing/invalid credentials remain a hard 401. The heartbeat
+reports recovery phase, cursor, total, coverage booleans and checkpoint lag,
+but never reports RPC credentials, descriptors or private material.
 

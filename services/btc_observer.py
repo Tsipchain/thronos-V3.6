@@ -152,6 +152,30 @@ class BtcObserverStore:
                     key TEXT PRIMARY KEY,
                     value INTEGER NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS btc_observer_recovery_progress (
+                    singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
+                    kind TEXT NOT NULL,
+                    snapshot_fingerprint TEXT,
+                    snapshot_total INTEGER NOT NULL DEFAULT 0,
+                    cursor INTEGER NOT NULL DEFAULT 0,
+                    processed INTEGER NOT NULL DEFAULT 0,
+                    matched INTEGER NOT NULL DEFAULT 0,
+                    coverage_complete INTEGER NOT NULL DEFAULT 0,
+                    phase TEXT NOT NULL,
+                    wallet_name TEXT,
+                    wallet_tip_height INTEGER,
+                    wallet_tip_hash TEXT,
+                    descriptor_count INTEGER,
+                    historical_coverage_complete INTEGER NOT NULL DEFAULT 0,
+                    mempool_coverage_complete INTEGER NOT NULL DEFAULT 0,
+                    transaction_pages INTEGER NOT NULL DEFAULT 0,
+                    conflicts INTEGER NOT NULL DEFAULT 0,
+                    spent_outputs INTEGER NOT NULL DEFAULT 0,
+                    reorgs INTEGER NOT NULL DEFAULT 0,
+                    last_error TEXT,
+                    started_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL
+                );
                 """
             )
 
@@ -257,6 +281,49 @@ class BtcObserverStore:
                 "SELECT value FROM btc_observer_meta WHERE key=?", (key,)
             ).fetchone()
         return int(row["value"]) if row else int(default)
+
+    def recovery_progress(self) -> dict[str, Any] | None:
+        """Return durable recovery progress without changing any flags.
+
+        Progress is deliberately separate from reconciliation flags.  A
+        complete scan is evidence for an operator review; it is not permission
+        to clear a previously raised reconciliation requirement.
+        """
+        with self._connect() as con:
+            row = con.execute(
+                "SELECT * FROM btc_observer_recovery_progress WHERE singleton=1"
+            ).fetchone()
+        return dict(row) if row else None
+
+    def save_recovery_progress(self, **values: Any) -> None:
+        allowed = {
+            "kind", "snapshot_fingerprint", "snapshot_total", "cursor",
+            "processed", "matched", "coverage_complete", "phase",
+            "wallet_name", "wallet_tip_height", "wallet_tip_hash",
+            "descriptor_count", "historical_coverage_complete",
+            "mempool_coverage_complete", "transaction_pages", "conflicts",
+            "spent_outputs", "reorgs", "last_error", "started_at", "updated_at",
+        }
+        unknown = set(values) - allowed
+        if unknown:
+            raise BtcObserverError("invalid_btc_recovery_progress_field")
+        required = {"kind", "phase", "started_at", "updated_at"}
+        if not required.issubset(values):
+            raise BtcObserverError("incomplete_btc_recovery_progress")
+
+        columns = ["singleton"] + sorted(values)
+        params = [1] + [values[column] for column in sorted(values)]
+        placeholders = ",".join("?" for _ in columns)
+        updates = ",".join(
+            f"{column}=excluded.{column}" for column in sorted(values)
+        )
+        with self._connect() as con:
+            con.execute(
+                f"""INSERT INTO btc_observer_recovery_progress
+                    ({','.join(columns)}) VALUES ({placeholders})
+                    ON CONFLICT(singleton) DO UPDATE SET {updates}""",
+                params,
+            )
 
     def upsert(
         self, *, txid: str, vout: int, address: str, owner_ref: str,

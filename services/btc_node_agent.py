@@ -11,16 +11,19 @@ from __future__ import annotations
 import argparse
 import base64
 from decimal import Decimal
+from concurrent.futures import ThreadPoolExecutor
+import hashlib
 import json
 import logging
 import os
 from pathlib import Path
 import socket
 import struct
+import threading
 import time
 from typing import Any
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
 from urllib.request import Request, urlopen
 
 from services.btc_observer import BtcObserver, BtcObserverError, BtcObserverStore
@@ -42,6 +45,16 @@ RPC_METHODS = frozenset(
         "getrawmempool",
         "getzmqnotifications",
         "validateaddress",
+    }
+)
+
+WALLET_RPC_METHODS = frozenset(
+    {
+        "getaddressinfo",
+        "gettransaction",
+        "getwalletinfo",
+        "listdescriptors",
+        "listtransactions",
     }
 )
 
@@ -101,6 +114,7 @@ class BitcoinCoreRpc:
         self.password = os.getenv("BITCOIN_RPC_PASSWORD", "")
         self.cookie_file = _default_cookie_file()
         self._counter = 0
+        self._counter_lock = threading.Lock()
 
     def _credentials(self) -> str:
         if self.user or self.password:
@@ -114,16 +128,16 @@ class BitcoinCoreRpc:
             raise NodeAgentError("invalid_bitcoin_rpc_cookie")
         return value
 
-    def call(self, method: str, params: list[Any]) -> Any:
-        if method not in RPC_METHODS:
-            raise NodeAgentError("bitcoin_rpc_method_not_allowed")
-        self._counter += 1
+    def _call_url(self, url: str, method: str, params: list[Any]) -> Any:
+        with self._counter_lock:
+            self._counter += 1
+            request_id = self._counter
         payload = json.dumps(
-            {"jsonrpc": "2.0", "id": self._counter, "method": method, "params": params}
+            {"jsonrpc": "2.0", "id": request_id, "method": method, "params": params}
         ).encode("utf-8")
         auth = base64.b64encode(self._credentials().encode("utf-8")).decode("ascii")
         req = Request(
-            self.url,
+            url,
             data=payload,
             method="POST",
             headers={
@@ -146,6 +160,20 @@ class BitcoinCoreRpc:
         if body.get("error"):
             raise NodeAgentError(f"bitcoin_rpc_error:{body['error']}")
         return body.get("result")
+
+    def call(self, method: str, params: list[Any]) -> Any:
+        if method not in RPC_METHODS:
+            raise NodeAgentError("bitcoin_rpc_method_not_allowed")
+        return self._call_url(self.url, method, params)
+
+    def wallet_call(self, wallet: str, method: str, params: list[Any]) -> Any:
+        if method not in WALLET_RPC_METHODS:
+            raise NodeAgentError("bitcoin_wallet_rpc_method_not_allowed")
+        wallet = str(wallet or "").strip()
+        if not wallet or len(wallet) > 128 or wallet in {".", ".."}:
+            raise NodeAgentError("invalid_bitcoin_watch_wallet")
+        wallet_url = f"{self.url}/wallet/{quote(wallet, safe='')}"
+        return self._call_url(wallet_url, method, params)
 
 
 class AdapterClient:
@@ -190,6 +218,11 @@ class AdapterClient:
                 headers={
                     "Content-Type": "application/json",
                     "X-Node-Agent-Token": self.token,
+                    # Railway/proxy layers have historically preserved the
+                    # standard Authorization header more reliably than a
+                    # custom header.  Send both forms; the adapter accepts
+                    # either and never treats a missing token as anonymous.
+                    "Authorization": f"Bearer {self.token}",
                 },
             )
             try:
@@ -320,6 +353,33 @@ class LocalBitcoinNodeAgent:
         self.genesis_hash = ""
         self.pruned = False
         self.prune_height = 0
+        self.watch_wallet = os.getenv("BTC_WATCH_WALLET", "").strip()
+        self.mempool_max_transactions = min(
+            1_000_000,
+            max(1, int(os.getenv("BTC_STARTUP_MEMPOOL_MAX_TXS", "100000"))),
+        )
+        self.mempool_batch_size = min(
+            1_000,
+            max(1, int(os.getenv("BTC_MEMPOOL_RPC_BATCH_SIZE", "250"))),
+        )
+        self.mempool_rpc_concurrency = min(
+            16,
+            max(1, int(os.getenv("BTC_MEMPOOL_RPC_CONCURRENCY", "8"))),
+        )
+        self.watch_wallet_page_size = min(
+            1_000,
+            max(1, int(os.getenv("BTC_WATCH_WALLET_PAGE_SIZE", "500"))),
+        )
+        self.watch_wallet_max_pages = min(
+            20_000,
+            max(1, int(os.getenv("BTC_WATCH_WALLET_MAX_PAGES", "10000"))),
+        )
+        self.recovery_heartbeat_seconds = min(
+            60,
+            max(5, int(os.getenv("BTC_RECONCILIATION_HEARTBEAT_SECONDS", "15"))),
+        )
+        self.recovery_active = False
+        self._last_recovery_heartbeat = 0.0
         self.last_recovery: dict[str, int] = {
             "blocks_scanned": 0,
             "matched_outputs": 0,
@@ -329,6 +389,48 @@ class LocalBitcoinNodeAgent:
             "BTC_DEPOSIT_DELIVERY_ENABLED", "0"
         ).strip().lower() in {"1", "true", "yes", "on"}
         self._zmq_sequences: dict[bytes, int] = {}
+
+    @staticmethod
+    def _mempool_fingerprint(txids: list[str]) -> str:
+        digest = hashlib.sha256()
+        for txid in sorted(txids):
+            digest.update(txid.encode("ascii"))
+            digest.update(b"\n")
+        return digest.hexdigest()
+
+    def _wallet_call(self, method: str, params: list[Any]) -> Any:
+        if not self.watch_wallet:
+            raise NodeAgentError("btc_watch_wallet_not_configured")
+        wallet_call = getattr(self.rpc, "wallet_call", None)
+        if not callable(wallet_call):
+            raise NodeAgentError("btc_watch_wallet_rpc_unavailable")
+        try:
+            return wallet_call(self.watch_wallet, method, params)
+        except NodeAgentError:
+            raise
+        except Exception as exc:
+            raise NodeAgentError("btc_watch_wallet_rpc_failed") from exc
+
+    def _recovery_progress(self) -> dict[str, Any] | None:
+        return self.store.recovery_progress()
+
+    def _heartbeat_during_recovery(self, *, force: bool = False) -> None:
+        now = time.time()
+        if not force and now - self._last_recovery_heartbeat < self.recovery_heartbeat_seconds:
+            return
+        try:
+            self.publish_heartbeat()
+            self._last_recovery_heartbeat = now
+        except NodeAgentError as exc:
+            # Recovery remains read-only and resumable even if the public
+            # adapter is briefly unavailable.  The next interval retries the
+            # same liveness path with a fresh monotonic sequence.
+            logger.error("BTC recovery heartbeat failed: %s", exc)
+
+    def _set_reconciliation_required(self, *, error: str | None = None) -> None:
+        self.store.set_meta_int("observer_reconciliation_required", 1)
+        if error:
+            logger.error("BTC reconciliation required: %s", error)
 
     def preflight(self) -> dict[str, Any]:
         info = self.rpc.call("getblockchaininfo", [])
@@ -405,7 +507,8 @@ class LocalBitcoinNodeAgent:
             "zmq_gap_detected": self.store.get_meta_int("zmq_gap_detected"),
         }
         outbox_blocked = self.store.get_meta_int("outbox_blocked") != 0
-        reconciliation = any(value != 0 for value in flags.values())
+        progress = self._recovery_progress() or {}
+        reconciliation = self.recovery_active or any(value != 0 for value in flags.values())
         if reconciliation:
             mode = "degraded_reconciliation_required"
         elif outbox_blocked:
@@ -434,6 +537,24 @@ class LocalBitcoinNodeAgent:
                 and not outbox_blocked
             ),
             "financial_settlement_ready": False,
+            # Keep diagnostics flat because the Railway adapter stores each
+            # trusted value independently.  Values are bounded/validated at
+            # the adapter boundary; no wallet credentials or descriptors are
+            # ever included in the heartbeat.
+            "recovery_kind": progress.get("kind"),
+            "recovery_phase": progress.get("phase"),
+            "recovery_cursor": int(progress.get("cursor", 0) or 0),
+            "recovery_processed": int(progress.get("processed", 0) or 0),
+            "recovery_total": int(progress.get("snapshot_total", 0) or 0),
+            "recovery_coverage_complete": bool(progress.get("coverage_complete", 0)),
+            "mempool_coverage_complete": bool(
+                progress.get("mempool_coverage_complete", 0)
+            ),
+            "historical_coverage_complete": bool(
+                progress.get("historical_coverage_complete", 0)
+            ),
+            "recovery_last_error": progress.get("last_error"),
+            "watch_wallet_configured": bool(self.watch_wallet),
         }
 
     def current_tip(self) -> tuple[int, str]:
@@ -455,7 +576,7 @@ class LocalBitcoinNodeAgent:
             sequence=sequence,
             status=self.status_snapshot(tip=(height, block_hash)),
         )
-        if not self.reconciliation_required():
+        if not self.reconciliation_required() and not self.recovery_active:
             self.store.save_checkpoint(height, block_hash, observed_at=int(time.time()))
         else:
             logger.warning(
@@ -478,6 +599,8 @@ class LocalBitcoinNodeAgent:
     def enqueue_confirmed_deposits(self) -> int:
         if self.observer is None or self.outbox is None:
             return 0
+        if self.recovery_active:
+            raise BtcDepositOutboxError("btc_observer_recovery_in_progress")
         return self.outbox.enqueue_confirmed(
             minimum_confirmations=self.minimum_confirmations
         )
@@ -525,117 +648,579 @@ class LocalBitcoinNodeAgent:
     def recover_from_checkpoint(self) -> tuple[int, int]:
         """Backfill blocks missed while the local agent was offline.
 
-        Only a bounded recent gap is replayed. A checkpoint reorg or excessive
-        gap fails closed instead of guessing across a pruned boundary. This
-        method never enqueues or delivers deposits; recovery and settlement are
+        Only a bounded recent gap is replayed.  Progress is durable and the
+        heartbeat is refreshed between blocks/batches, so a long recovery does
+        not make the node appear offline.  A checkpoint reorg or excessive gap
+        fails closed instead of guessing across a pruned boundary.  This method
+        never enqueues or delivers deposits; recovery and settlement are
         deliberately separate phases.
         """
         if self.observer is None:
             return (0, 0)
 
-        checkpoint = self.store.checkpoint()
-        if not checkpoint:
-            matched_outputs = self.recover_startup_mempool()
-            self.last_recovery = {
-                "blocks_scanned": 0,
-                "matched_outputs": matched_outputs,
-                "mempool_transactions": matched_outputs,
-            }
-            return (0, matched_outputs)
+        self.recovery_active = True
+        try:
+            checkpoint = self.store.checkpoint()
+            if not checkpoint:
+                matched_outputs = self.recover_startup_mempool()
+                self.last_recovery = {
+                    "blocks_scanned": 0,
+                    "matched_outputs": matched_outputs,
+                    "mempool_transactions": matched_outputs,
+                }
+                return (0, matched_outputs)
 
-        current_height, _current_hash = self.current_tip()
-        previous_height = int(checkpoint["block_height"])
-        previous_hash = str(checkpoint["block_hash"]).lower()
-        max_blocks = max(1, int(os.getenv("BTC_BACKFILL_MAX_BLOCKS", "144")))
+            self._heartbeat_during_recovery(force=True)
+            current_height, current_hash = self.current_tip()
+            previous_height = int(checkpoint["block_height"])
+            previous_hash = str(checkpoint["block_hash"]).lower()
+            max_blocks = max(1, int(os.getenv("BTC_BACKFILL_MAX_BLOCKS", "144")))
 
-        if self.pruned and self.prune_height and previous_height < self.prune_height:
-            self.store.set_meta_int("observer_reconciliation_required", 1)
-            raise NodeAgentError("btc_checkpoint_below_prune_boundary")
+            if self.pruned and self.prune_height and previous_height < self.prune_height:
+                self._set_reconciliation_required(error="btc_checkpoint_below_prune_boundary")
+                raise NodeAgentError("btc_checkpoint_below_prune_boundary")
 
-        if previous_height > current_height:
-            self.store.set_meta_int("observer_reconciliation_required", 1)
-            raise NodeAgentError("btc_checkpoint_ahead_of_chain")
+            if previous_height > current_height:
+                self._set_reconciliation_required(error="btc_checkpoint_ahead_of_chain")
+                raise NodeAgentError("btc_checkpoint_ahead_of_chain")
 
-        canonical_previous = str(
-            self.rpc.call("getblockhash", [previous_height])
-        ).lower()
-        if canonical_previous != previous_hash:
-            self.store.set_meta_int("observer_reconciliation_required", 1)
+            canonical_previous = str(
+                self.rpc.call("getblockhash", [previous_height])
+            ).lower()
+            if canonical_previous != previous_hash:
+                self._set_reconciliation_required(
+                    error="btc_checkpoint_reorg_requires_manual_reconciliation"
+                )
+                self.observer.reconcile_tip()
+                raise NodeAgentError("btc_checkpoint_reorg_requires_manual_reconciliation")
+
+            gap = current_height - previous_height
+            if gap > max_blocks:
+                self._set_reconciliation_required(error="btc_checkpoint_gap_exceeds_backfill_limit")
+                raise NodeAgentError("btc_checkpoint_gap_exceeds_backfill_limit")
+
+            target_fingerprint = f"{previous_height}:{previous_hash}:{current_height}:{current_hash}"
+            progress = self._recovery_progress() or {}
+            resume = (
+                progress.get("kind") == "blocks"
+                and progress.get("snapshot_fingerprint") == target_fingerprint
+                and int(progress.get("cursor", 0) or 0) >= previous_height + 1
+                and int(progress.get("cursor", 0) or 0) <= current_height + 1
+            )
+            next_height = int(progress.get("cursor", previous_height + 1)) if resume else previous_height + 1
+            blocks_scanned = int(progress.get("processed", 0) or 0) if resume else 0
+            matched_outputs = int(progress.get("matched", 0) or 0) if resume else 0
+            started_at = int(progress.get("started_at", time.time())) if resume else int(time.time())
+            self.store.save_recovery_progress(
+                kind="blocks",
+                snapshot_fingerprint=target_fingerprint,
+                snapshot_total=gap,
+                cursor=next_height,
+                processed=blocks_scanned,
+                matched=matched_outputs,
+                coverage_complete=0,
+                phase="blocks_scanning",
+                last_error=None,
+                started_at=started_at,
+                updated_at=int(time.time()),
+            )
+
+            for height in range(next_height, current_height + 1):
+                block_hash = str(self.rpc.call("getblockhash", [height])).lower()
+                block = self.rpc.call("getblock", [block_hash, 2])
+                if not isinstance(block, dict):
+                    self._set_reconciliation_required(error="getblock_failed")
+                    raise NodeAgentError("getblock_failed")
+                matched_outputs += len(self.observer.observe_block(block))
+                blocks_scanned += 1
+                self.store.save_recovery_progress(
+                    kind="blocks",
+                    snapshot_fingerprint=target_fingerprint,
+                    snapshot_total=gap,
+                    cursor=height + 1,
+                    processed=blocks_scanned,
+                    matched=matched_outputs,
+                    coverage_complete=0,
+                    phase="blocks_scanning",
+                    last_error=None,
+                    started_at=started_at,
+                    updated_at=int(time.time()),
+                )
+                self._heartbeat_during_recovery()
+
+            final_height, final_hash = self.current_tip()
+            if final_height != current_height or final_hash != current_hash:
+                self._set_reconciliation_required(error="btc_tip_changed_during_recovery")
+                self.store.save_recovery_progress(
+                    kind="blocks",
+                    snapshot_fingerprint=target_fingerprint,
+                    snapshot_total=gap,
+                    cursor=current_height + 1,
+                    processed=blocks_scanned,
+                    matched=matched_outputs,
+                    coverage_complete=0,
+                    phase="blocks_tip_changed",
+                    last_error="btc_tip_changed_during_recovery",
+                    started_at=started_at,
+                    updated_at=int(time.time()),
+                )
+                raise NodeAgentError("btc_tip_changed_during_recovery")
+
             self.observer.reconcile_tip()
-            raise NodeAgentError("btc_checkpoint_reorg_requires_manual_reconciliation")
-
-        gap = current_height - previous_height
-        if gap > max_blocks:
-            self.store.set_meta_int("observer_reconciliation_required", 1)
-            raise NodeAgentError("btc_checkpoint_gap_exceeds_backfill_limit")
-
-        blocks_scanned = 0
-        matched_outputs = 0
-        for height in range(previous_height + 1, current_height + 1):
-            block_hash = str(self.rpc.call("getblockhash", [height])).lower()
-            block = self.rpc.call("getblock", [block_hash, 2])
-            if not isinstance(block, dict):
-                raise NodeAgentError("getblock_failed")
-            matched_outputs += len(self.observer.observe_block(block))
-            blocks_scanned += 1
-
-        self.observer.reconcile_tip()
-        mempool_matches = self.recover_startup_mempool()
-        matched_outputs += mempool_matches
-        self.last_recovery = {
-            "blocks_scanned": blocks_scanned,
-            "matched_outputs": matched_outputs,
-            "mempool_transactions": mempool_matches,
-        }
-        return blocks_scanned, matched_outputs
+            self.store.save_recovery_progress(
+                kind="blocks",
+                snapshot_fingerprint=target_fingerprint,
+                snapshot_total=gap,
+                cursor=current_height + 1,
+                processed=blocks_scanned,
+                matched=matched_outputs,
+                coverage_complete=1,
+                phase="blocks_complete",
+                last_error=None,
+                started_at=started_at,
+                updated_at=int(time.time()),
+            )
+            mempool_matches = self.recover_startup_mempool()
+            matched_outputs += mempool_matches
+            self.last_recovery = {
+                "blocks_scanned": blocks_scanned,
+                "matched_outputs": matched_outputs,
+                "mempool_transactions": mempool_matches,
+            }
+            return blocks_scanned, matched_outputs
+        finally:
+            self.recovery_active = False
 
     def recover_startup_mempool(self) -> int:
         """Re-observe currently retained mempool transactions after restart.
 
         A pruned node can safely answer this for transactions still in its
-        mempool. If the bounded snapshot cannot be read completely, the agent
-        records reconciliation-required and refuses checkpoint/settlement
-        advancement rather than claiming coverage it does not have.
+        mempool.  The snapshot is processed in bounded batches with bounded
+        RPC concurrency and a durable cursor.  A second snapshot verifies that
+        the set did not change while it was being read.  A watch-only wallet is
+        used first when configured, but global recovery remains mandatory when
+        reconciliation is already required or wallet coverage is incomplete.
         """
         if self.observer is None:
             return 0
+
+        had_reconciliation = self.reconciliation_required()
+        wallet_result = None
+        if self.watch_wallet:
+            try:
+                wallet_result = self.reconcile_watch_wallet()
+            except NodeAgentError as exc:
+                # The wallet is an optimization, never the sole recovery
+                # authority. Fall back to the global retained-mempool scan,
+                # while preserving a durable degraded flag for operator
+                # review of the wallet coverage failure.
+                self._set_reconciliation_required(
+                    error=f"btc_watch_wallet_recovery_failed:{str(exc)[:120]}"
+                )
+                logger.error("Watch-only wallet recovery unavailable; using global mempool scan: %s", exc)
+        if (
+            wallet_result
+            and wallet_result.get("mempool_coverage_complete")
+            and not had_reconciliation
+            and not self.reconciliation_required()
+        ):
+            return int(wallet_result.get("matched", 0))
+
         raw_ids = self.rpc.call("getrawmempool", [False])
         if not isinstance(raw_ids, list):
-            self.store.set_meta_int("observer_reconciliation_required", 1)
+            self._set_reconciliation_required(error="invalid_bitcoin_mempool_snapshot")
             raise NodeAgentError("invalid_bitcoin_mempool_snapshot")
-        max_transactions = max(
-            1, int(os.getenv("BTC_STARTUP_MEMPOOL_MAX_TXS", "5000"))
-        )
-        if len(raw_ids) > max_transactions:
-            self.store.set_meta_int("observer_reconciliation_required", 1)
-            raise NodeAgentError("btc_startup_mempool_snapshot_exceeds_limit")
 
-        matched = 0
+        normalized: list[str] = []
         incomplete = False
         for raw_txid in raw_ids:
             txid = str(raw_txid).strip().lower()
             if len(txid) != 64 or any(ch not in "0123456789abcdef" for ch in txid):
                 incomplete = True
                 continue
+            normalized.append(txid)
+        if len(normalized) > self.mempool_max_transactions:
+            self._set_reconciliation_required(error="btc_startup_mempool_snapshot_exceeds_limit")
+            raise NodeAgentError("btc_startup_mempool_snapshot_exceeds_limit")
+        if len(set(normalized)) != len(normalized):
+            incomplete = True
+        normalized = sorted(set(normalized))
+        if normalized:
+            self._heartbeat_during_recovery(force=True)
+        fingerprint = self._mempool_fingerprint(normalized)
+        now = int(time.time())
+        progress = self._recovery_progress() or {}
+        resume = (
+            progress.get("kind") == "mempool"
+            and progress.get("snapshot_fingerprint") == fingerprint
+            and 0 <= int(progress.get("cursor", 0) or 0) <= len(normalized)
+        )
+        cursor = int(progress.get("cursor", 0) or 0) if resume else 0
+        matched = int(progress.get("matched", 0) or 0) if resume else 0
+        processed = int(progress.get("processed", 0) or 0) if resume else 0
+        started_at = int(progress.get("started_at", now)) if resume else now
+        self.store.save_recovery_progress(
+            kind="mempool",
+            snapshot_fingerprint=fingerprint,
+            snapshot_total=len(normalized),
+            cursor=cursor,
+            processed=processed,
+            matched=matched,
+            coverage_complete=0,
+            phase="mempool_scanning",
+            last_error=None,
+            started_at=started_at,
+            updated_at=now,
+        )
+
+        def read_one(txid: str) -> tuple[str, dict[str, Any] | None, str | None]:
             try:
                 raw = self.rpc.call("getrawtransaction", [txid, True])
-            except NodeAgentError:
-                # The transaction may have left the mempool between snapshot
-                # and lookup. Keep the read-only agent alive, but do not claim
-                # complete recovery.
+                if not isinstance(raw, dict):
+                    return txid, None, "invalid_transaction_response"
+                return txid, raw, None
+            except Exception as exc:
+                return txid, None, str(exc)[:160]
+
+        with ThreadPoolExecutor(max_workers=self.mempool_rpc_concurrency) as pool:
+            while cursor < len(normalized):
+                batch = normalized[cursor:cursor + self.mempool_batch_size]
+                for txid, raw, error in pool.map(read_one, batch):
+                    if error or raw is None:
+                        incomplete = True
+                        continue
+                    try:
+                        matched += len(self.observer.observe_decoded_transaction(raw))
+                    except BtcObserverError:
+                        incomplete = True
+                cursor += len(batch)
+                processed += len(batch)
+                self.store.save_recovery_progress(
+                    kind="mempool",
+                    snapshot_fingerprint=fingerprint,
+                    snapshot_total=len(normalized),
+                    cursor=cursor,
+                    processed=processed,
+                    matched=matched,
+                    coverage_complete=0,
+                    phase="mempool_scanning",
+                    last_error="transaction_lookup_incomplete" if incomplete else None,
+                    started_at=started_at,
+                    updated_at=int(time.time()),
+                )
+                self._heartbeat_during_recovery()
+
+        final_ids = self.rpc.call("getrawmempool", [False])
+        if not isinstance(final_ids, list):
+            incomplete = True
+        else:
+            final_normalized: list[str] = []
+            for raw_txid in final_ids:
+                txid = str(raw_txid).strip().lower()
+                if len(txid) != 64 or any(ch not in "0123456789abcdef" for ch in txid):
+                    incomplete = True
+                    continue
+                final_normalized.append(txid)
+            final_normalized = sorted(set(final_normalized))
+            if self._mempool_fingerprint(final_normalized) != fingerprint:
                 incomplete = True
-                continue
-            if not isinstance(raw, dict):
-                incomplete = True
-                continue
-            matched += len(self.observer.observe_decoded_transaction(raw))
 
         if incomplete:
-            self.store.set_meta_int("observer_reconciliation_required", 1)
-            logger.error(
-                "Startup mempool recovery was incomplete; reconciliation is required"
+            self._set_reconciliation_required(
+                error="startup_mempool_coverage_incomplete"
             )
+        self.store.save_recovery_progress(
+            kind="mempool",
+            snapshot_fingerprint=fingerprint,
+            snapshot_total=len(normalized),
+            cursor=cursor,
+            processed=processed,
+            matched=matched,
+            coverage_complete=0 if incomplete else 1,
+            phase="mempool_incomplete" if incomplete else "mempool_complete",
+            last_error="startup_mempool_coverage_incomplete" if incomplete else None,
+            started_at=started_at,
+            updated_at=int(time.time()),
+        )
         return matched
+
+    def reconcile_watch_wallet(self) -> dict[str, Any]:
+        """Use the configured descriptor wallet as a targeted read-only path.
+
+        The wallet can prove current wallet/mempool coverage only when it is
+        synced, every configured address is owned by the wallet, and
+        ``listtransactions`` pagination completes.  A descriptor imported with
+        ``timestamp=now`` is explicitly *not* treated as complete historical
+        coverage.  The method never clears reconciliation flags.
+        """
+        if not self.watch_wallet:
+            return {}
+        if self.observer is None:
+            return {"mempool_coverage_complete": False, "matched": 0}
+
+        self._heartbeat_during_recovery(force=True)
+
+        tip_height, tip_hash = self.current_tip()
+        info = self._wallet_call("getwalletinfo", [])
+        if not isinstance(info, dict):
+            raise NodeAgentError("invalid_btc_watch_wallet_info")
+        descriptors_result = self._wallet_call("listdescriptors", [False])
+        descriptors = (
+            descriptors_result.get("descriptors")
+            if isinstance(descriptors_result, dict)
+            else None
+        )
+        if not isinstance(descriptors, list) or not descriptors:
+            raise NodeAgentError("btc_watch_wallet_descriptors_unavailable")
+
+        historical_complete = True
+        for descriptor in descriptors:
+            if not isinstance(descriptor, dict):
+                historical_complete = False
+                continue
+            timestamp = descriptor.get("timestamp")
+            try:
+                historical_complete = historical_complete and int(timestamp) == 0
+            except (TypeError, ValueError):
+                historical_complete = False
+
+        watched_addresses_verified = True
+        for address in self.watch_registry:
+            address_info = self._wallet_call("getaddressinfo", [address])
+            if not isinstance(address_info, dict) or address_info.get("ismine") is not True:
+                watched_addresses_verified = False
+
+        last_processed = info.get("lastprocessedblock")
+        try:
+            last_processed_height = int(last_processed.get("height", -1)) if isinstance(last_processed, dict) else -1
+        except (TypeError, ValueError):
+            last_processed_height = -1
+        wallet_synced = (
+            info.get("scanning") is False
+            and last_processed_height == tip_height
+            and isinstance(last_processed, dict)
+            and str(last_processed.get("hash", "")).lower() == tip_hash
+        )
+        txcount = int(info.get("txcount", 0) or 0)
+        fingerprint = f"wallet:{self.watch_wallet}:{tip_height}:{tip_hash}:{txcount}:{len(descriptors)}"
+        old = self._recovery_progress() or {}
+        resume = (
+            old.get("kind") == "wallet"
+            and old.get("snapshot_fingerprint") == fingerprint
+            and int(old.get("cursor", 0) or 0) >= 0
+        )
+        skip = int(old.get("cursor", 0) or 0) if resume else 0
+        pages = int(old.get("transaction_pages", 0) or 0) if resume else 0
+        processed = int(old.get("processed", 0) or 0) if resume else 0
+        matched = int(old.get("matched", 0) or 0) if resume else 0
+        conflicts = int(old.get("conflicts", 0) or 0) if resume else 0
+        spent_outputs = int(old.get("spent_outputs", 0) or 0) if resume else 0
+        reorgs = int(old.get("reorgs", 0) or 0) if resume else 0
+        started_at = int(old.get("started_at", time.time())) if resume else int(time.time())
+        pagination_complete = False
+        incomplete = not wallet_synced or not watched_addresses_verified
+
+        while pages < self.watch_wallet_max_pages:
+            entries = self._wallet_call(
+                "listtransactions",
+                ["*", self.watch_wallet_page_size, skip, True],
+            )
+            if not isinstance(entries, list):
+                incomplete = True
+                break
+            if not entries:
+                pagination_complete = True
+                break
+
+            for entry in entries:
+                if not isinstance(entry, dict):
+                    incomplete = True
+                    continue
+                category = str(entry.get("category", "")).lower()
+                confirmations_raw = entry.get("confirmations", 0)
+                try:
+                    confirmations = int(confirmations_raw)
+                except (TypeError, ValueError):
+                    incomplete = True
+                    continue
+                wallet_conflicts = entry.get("walletconflicts") or []
+                if category == "conflicted" or confirmations < 0 or wallet_conflicts:
+                    conflicts += 1
+                    continue
+                if category in {"send", "move"} and entry.get("vout") is not None:
+                    spent_outputs += 1
+
+                address = str(entry.get("address") or "").strip()
+                if address not in self.watch_registry or category not in {"receive", ""}:
+                    continue
+                txid = str(entry.get("txid") or "").strip().lower()
+                if len(txid) != 64 or any(ch not in "0123456789abcdef" for ch in txid):
+                    incomplete = True
+                    continue
+                try:
+                    vout = int(entry.get("vout"))
+                    amount_btc = Decimal(str(entry.get("amount")))
+                    amount_sats = int((amount_btc * Decimal("100000000")).to_integral_exact())
+                    if vout < 0 or amount_sats <= 0:
+                        raise ValueError
+                except (TypeError, ValueError, InvalidOperation):
+                    incomplete = True
+                    continue
+
+                block_hash = str(entry.get("blockhash") or "").strip().lower() or None
+                block_height = entry.get("blockheight")
+                if block_hash and block_height is None:
+                    try:
+                        header = self.rpc.call("getblockheader", [block_hash, True])
+                        block_height = header.get("height") if isinstance(header, dict) else None
+                    except Exception:
+                        incomplete = True
+                        continue
+                try:
+                    block_height = int(block_height) if block_height is not None else None
+                except (TypeError, ValueError):
+                    incomplete = True
+                    continue
+
+                raw = {
+                    "txid": txid,
+                    "vout": [{
+                        "n": vout,
+                        "value": format(amount_btc, "f"),
+                        "scriptPubKey": {"address": address},
+                    }],
+                }
+                try:
+                    matched += len(self.observer.observe_decoded_transaction(
+                        raw,
+                        confirmations=max(0, confirmations),
+                        block_hash=block_hash,
+                        block_height=block_height,
+                    ))
+                except BtcObserverError:
+                    incomplete = True
+
+                try:
+                    details = self._wallet_call("gettransaction", [txid, True, True])
+                except NodeAgentError:
+                    incomplete = True
+                    continue
+                if isinstance(details, dict):
+                    detail_conflicts = details.get("walletconflicts") or []
+                    if detail_conflicts:
+                        conflicts += 1
+                    decoded = details.get("decoded")
+                    if isinstance(decoded, dict):
+                        try:
+                            matched += len(self.observer.observe_decoded_transaction(
+                                decoded,
+                                confirmations=max(0, int(details.get("confirmations", confirmations) or 0)),
+                                block_hash=block_hash,
+                                block_height=block_height,
+                            ))
+                        except (BtcObserverError, TypeError, ValueError):
+                            incomplete = True
+
+            skip += len(entries)
+            processed += len(entries)
+            pages += 1
+            self.store.save_recovery_progress(
+                kind="wallet",
+                snapshot_fingerprint=fingerprint,
+                snapshot_total=txcount,
+                cursor=skip,
+                processed=processed,
+                matched=matched,
+                coverage_complete=0,
+                phase="wallet_scanning",
+                wallet_name=self.watch_wallet,
+                wallet_tip_height=tip_height,
+                wallet_tip_hash=tip_hash,
+                descriptor_count=len(descriptors),
+                historical_coverage_complete=int(historical_complete),
+                mempool_coverage_complete=0,
+                transaction_pages=pages,
+                conflicts=conflicts,
+                spent_outputs=spent_outputs,
+                reorgs=reorgs,
+                last_error="wallet_coverage_incomplete" if incomplete else None,
+                started_at=started_at,
+                updated_at=int(time.time()),
+            )
+            self._heartbeat_during_recovery()
+            if len(entries) < self.watch_wallet_page_size:
+                pagination_complete = True
+                break
+
+        if pages >= self.watch_wallet_max_pages and not pagination_complete:
+            incomplete = True
+
+        try:
+            reconciled = self.observer.reconcile_tip()
+            reorgs += sum(1 for event in reconciled if event.state == "reorged")
+        except BtcObserverError:
+            incomplete = True
+
+        final_info = self._wallet_call("getwalletinfo", [])
+        if isinstance(final_info, dict):
+            final_last = final_info.get("lastprocessedblock")
+            if final_info.get("txcount", 0) != txcount or (
+                isinstance(final_last, dict)
+                and str(final_last.get("hash", "")).lower() != tip_hash
+            ):
+                incomplete = True
+        else:
+            incomplete = True
+
+        mempool_coverage_complete = (
+            wallet_synced
+            and watched_addresses_verified
+            and pagination_complete
+            and not incomplete
+        )
+        coverage_complete = (
+            mempool_coverage_complete
+            and historical_complete
+            and conflicts == 0
+            and reorgs == 0
+        )
+        phase = "wallet_complete" if coverage_complete else (
+            "wallet_current_coverage" if mempool_coverage_complete else "wallet_incomplete"
+        )
+        self.store.save_recovery_progress(
+            kind="wallet",
+            snapshot_fingerprint=fingerprint,
+            snapshot_total=txcount,
+            cursor=skip,
+            processed=processed,
+            matched=matched,
+            coverage_complete=int(coverage_complete),
+            phase=phase,
+            wallet_name=self.watch_wallet,
+            wallet_tip_height=tip_height,
+            wallet_tip_hash=tip_hash,
+            descriptor_count=len(descriptors),
+            historical_coverage_complete=int(historical_complete),
+            mempool_coverage_complete=int(mempool_coverage_complete),
+            transaction_pages=pages,
+            conflicts=conflicts,
+            spent_outputs=spent_outputs,
+            reorgs=reorgs,
+            last_error=None if coverage_complete else "wallet_coverage_incomplete",
+            started_at=started_at,
+            updated_at=int(time.time()),
+        )
+        return {
+            "matched": matched,
+            "wallet_synced": wallet_synced,
+            "watched_addresses_verified": watched_addresses_verified,
+            "historical_coverage_complete": historical_complete,
+            "mempool_coverage_complete": mempool_coverage_complete,
+            "coverage_complete": coverage_complete,
+            "conflicts": conflicts,
+            "spent_outputs": spent_outputs,
+            "reorgs": reorgs,
+        }
 
     def _check_zmq_message_sequence(self, topic: bytes, raw_seq: bytes) -> bool:
         """Return True when Bitcoin Core's per-topic ZMQ sequence has a gap."""
@@ -956,4 +1541,3 @@ def main() -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
-

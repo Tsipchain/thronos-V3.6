@@ -108,7 +108,13 @@ BTC_ADAPTER_TIMEOUT_SECONDS=10
 BTC_ADAPTER_MAX_RETRIES=3
 BTC_ADAPTER_RETRY_BACKOFF_SECONDS=0.5
 BTC_BACKFILL_MAX_BLOCKS=144
-BTC_STARTUP_MEMPOOL_MAX_TXS=5000
+BTC_STARTUP_MEMPOOL_MAX_TXS=100000
+BTC_MEMPOOL_RPC_BATCH_SIZE=250
+BTC_MEMPOOL_RPC_CONCURRENCY=8
+BTC_WATCH_WALLET=ThronosBridgeWatch
+BTC_WATCH_WALLET_PAGE_SIZE=500
+BTC_WATCH_WALLET_MAX_PAGES=10000
+BTC_RECONCILIATION_HEARTBEAT_SECONDS=15
 
 # Keep this disabled until the reconciliation and accounting gates are approved.
 BTC_DEPOSIT_DELIVERY_ENABLED=0
@@ -149,7 +155,11 @@ Sequence handling:
 - C: block-connect processing remains driven by hashblock.
 - D: mark reconciliation required and re-check canonical block hashes.
 
-On live startup, recent blocks between the durable checkpoint and current tip are replayed with getblock verbosity 2. The retained mempool is also scanned with `getrawmempool` and read-only `getrawtransaction`. Replay is bounded by `BTC_BACKFILL_MAX_BLOCKS` (default 144) and the mempool by `BTC_STARTUP_MEMPOOL_MAX_TXS` (default 5000). Recovery fails closed on checkpoint reorg, an excessive gap, a pruned retained-block boundary, or incomplete mempool coverage.
+On live startup, recent blocks between the durable checkpoint and current tip are replayed with getblock verbosity 2. The retained mempool is also scanned with `getrawmempool` and read-only `getrawtransaction`. Replay is bounded by `BTC_BACKFILL_MAX_BLOCKS` (default 144). Mempool recovery accepts up to `BTC_STARTUP_MEMPOOL_MAX_TXS` (default 100000), reads transactions in `BTC_MEMPOOL_RPC_BATCH_SIZE` batches (default 250), and never uses more than `BTC_MEMPOOL_RPC_CONCURRENCY` workers (default 8). The transaction-set fingerprint, cursor and counts are durable in SQLite and are verified against a second mempool snapshot.
+
+When `BTC_WATCH_WALLET` is configured, the descriptor wallet is used first as a targeted optimization. It verifies wallet synchronization, watched-address ownership, paginated wallet transactions, conflicts, spent outputs and reorg evidence. It may prove current wallet/mempool coverage, but a descriptor imported with `timestamp="now"` does not prove historical coverage. The global retained-mempool path remains available and is used whenever reconciliation is already required or wallet coverage is incomplete. Wallet RPC is restricted to read-only methods and cannot sign or spend.
+
+Recovery progress is reported through the authenticated heartbeat while the scan is running. A long scan therefore does not make the node appear offline. A prior reconciliation flag remains set even when a scan completes; only the documented operator review may clear it.
 
 ### Remaining limitation before automatic production credit
 
@@ -193,5 +203,4 @@ The node agent sends an independent adapter heartbeat every `BTC_ADAPTER_HEARTBE
 ### Current production boundary
 
 Even after outbox acknowledgement is proven, automatic Bridge/Earn credit remains OFF until the downstream accounting ledger implements the same idempotency key and a reviewed compensation policy for a previously acknowledged deposit that later loses Bitcoin finality.
-
 

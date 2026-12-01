@@ -1,5 +1,7 @@
 from pathlib import Path
 import tempfile
+import threading
+import time
 from urllib.error import URLError
 
 import pytest
@@ -81,6 +83,81 @@ class FakeRpc:
             return list(self.zmq_notifications)
         if method == "validateaddress":
             return {"isvalid": params[0] == WATCH}
+        raise AssertionError((method, params))
+
+
+class LargeMempoolRpc(FakeRpc):
+    def __init__(self, total=100_000):
+        super().__init__()
+        self.mempool = [f"{index:064x}" for index in range(1, total + 1)]
+        self.active_lookups = 0
+        self.max_active_lookups = 0
+        self._lookup_lock = threading.Lock()
+
+    def call(self, method, params):
+        if method == "getrawtransaction":
+            with self._lookup_lock:
+                self.active_lookups += 1
+                self.max_active_lookups = max(self.max_active_lookups, self.active_lookups)
+            try:
+                # Make overlap observable while keeping the test bounded.
+                time.sleep(0.0001)
+                return {"txid": params[0], "vout": []}
+            finally:
+                with self._lookup_lock:
+                    self.active_lookups -= 1
+        return super().call(method, params)
+
+
+class WatchWalletRpc(FakeRpc):
+    def __init__(self, *, descriptor_timestamp=1794904638, entries=None):
+        super().__init__()
+        self.descriptor_timestamp = descriptor_timestamp
+        self.wallet_entries = list(entries or [])
+        self.wallet_calls = []
+
+    def wallet_call(self, wallet, method, params):
+        self.wallet_calls.append((wallet, method, list(params)))
+        if method == "getwalletinfo":
+            return {
+                "walletname": wallet,
+                "scanning": False,
+                "txcount": len(self.wallet_entries),
+                "lastprocessedblock": {
+                    "height": self.height,
+                    "hash": self.block_hash,
+                },
+            }
+        if method == "listdescriptors":
+            return {
+                "descriptors": [
+                    {
+                        "desc": "wpkh([test/84h/0h/0h]xpub/0/*)#checksum",
+                        "timestamp": self.descriptor_timestamp,
+                        "active": True,
+                        "internal": False,
+                    },
+                    {
+                        "desc": "wpkh([test/84h/0h/0h]xpub/1/*)#checksum",
+                        "timestamp": self.descriptor_timestamp,
+                        "active": True,
+                        "internal": True,
+                    },
+                ]
+            }
+        if method == "getaddressinfo":
+            return {"ismine": params[0] == WATCH}
+        if method == "listtransactions":
+            _account, count, skip, _include_watchonly = params
+            return self.wallet_entries[skip:skip + count]
+        if method == "gettransaction":
+            txid = params[0]
+            return {
+                "txid": txid,
+                "confirmations": 1,
+                "walletconflicts": [],
+                "decoded": dict(self.decoded),
+            }
         raise AssertionError((method, params))
 
 
@@ -432,3 +509,126 @@ def test_adapter_retries_transient_https_without_allocating_new_sequence(monkeyp
     assert len(calls) == 3
     assert calls[0][1] == calls[1][1] == calls[2][1]
 
+
+def test_large_mempool_recovery_is_bounded_and_durable(tmp_path):
+    rpc = LargeMempoolRpc()
+    instance = LocalBitcoinNodeAgent(
+        db_path=str(tmp_path / "observer.db"),
+        watch_registry={WATCH: "bridge-intent-1"},
+        rpc=rpc,
+        adapter=FakeAdapter(),
+        minimum_confirmations=3,
+    )
+    instance.mempool_batch_size = 250
+    instance.mempool_rpc_concurrency = 4
+    assert instance.recover_startup_mempool() == 0
+    progress = instance.store.recovery_progress()
+    assert progress["kind"] == "mempool"
+    assert progress["snapshot_total"] == 100_000
+    assert progress["processed"] == 100_000
+    assert progress["coverage_complete"] == 1
+    assert rpc.max_active_lookups <= 4
+    assert instance.reconciliation_required() is False
+
+
+def test_mempool_progress_resumes_from_durable_cursor(tmp_path, monkeypatch):
+    rpc = LargeMempoolRpc(total=10)
+    instance = LocalBitcoinNodeAgent(
+        db_path=str(tmp_path / "observer.db"),
+        watch_registry={WATCH: "bridge-intent-1"},
+        rpc=rpc,
+        adapter=FakeAdapter(),
+        minimum_confirmations=3,
+    )
+    instance.mempool_batch_size = 5
+    instance.mempool_rpc_concurrency = 2
+    original = instance.store.save_recovery_progress
+    stopped = {"value": False}
+
+    def stop_after_first_batch(**values):
+        original(**values)
+        if values.get("kind") == "mempool" and values.get("processed") == 5 and not stopped["value"]:
+            stopped["value"] = True
+            raise RuntimeError("simulated restart")
+
+    monkeypatch.setattr(instance.store, "save_recovery_progress", stop_after_first_batch)
+    with pytest.raises(RuntimeError, match="simulated restart"):
+        instance.recover_startup_mempool()
+    assert instance.store.recovery_progress()["cursor"] == 5
+
+    reopened = LocalBitcoinNodeAgent(
+        db_path=str(tmp_path / "observer.db"),
+        watch_registry={WATCH: "bridge-intent-1"},
+        rpc=rpc,
+        adapter=FakeAdapter(),
+        minimum_confirmations=3,
+    )
+    reopened.mempool_batch_size = 5
+    reopened.mempool_rpc_concurrency = 2
+    assert reopened.recover_startup_mempool() == 0
+    assert reopened.store.recovery_progress()["processed"] == 10
+    assert reopened.store.recovery_progress()["coverage_complete"] == 1
+
+
+def test_watch_wallet_timestamp_now_is_not_historical_authority(tmp_path, monkeypatch):
+    monkeypatch.setenv("BTC_WATCH_WALLET", "ThronosBridgeWatch")
+    rpc = WatchWalletRpc()
+    instance = LocalBitcoinNodeAgent(
+        db_path=str(tmp_path / "observer.db"),
+        watch_registry={WATCH: "bridge-intent-1"},
+        rpc=rpc,
+        adapter=FakeAdapter(),
+        minimum_confirmations=3,
+    )
+    result = instance.reconcile_watch_wallet()
+    assert result["wallet_synced"] is True
+    assert result["watched_addresses_verified"] is True
+    assert result["mempool_coverage_complete"] is True
+    assert result["historical_coverage_complete"] is False
+    assert result["coverage_complete"] is False
+    progress = instance.store.recovery_progress()
+    assert progress["phase"] == "wallet_current_coverage"
+    assert instance.reconciliation_required() is False
+
+
+def test_watch_wallet_pagination_conflicts_spent_outputs_and_reorgs_are_recorded(tmp_path, monkeypatch):
+    monkeypatch.setenv("BTC_WATCH_WALLET", "ThronosBridgeWatch")
+    receive = {
+        "txid": TXID,
+        "category": "receive",
+        "address": WATCH,
+        "vout": 0,
+        "amount": "0.00100000",
+        "confirmations": 1,
+        "blockhash": BLOCK,
+        "blockheight": 976278,
+        "walletconflicts": [],
+    }
+    conflicted = {
+        "txid": "22" * 32,
+        "category": "conflicted",
+        "confirmations": -1,
+        "walletconflicts": ["33" * 32],
+    }
+    spent = {
+        "txid": "44" * 32,
+        "category": "send",
+        "vout": 1,
+        "confirmations": 2,
+        "walletconflicts": [],
+    }
+    rpc = WatchWalletRpc(entries=[receive, conflicted, spent])
+    instance = LocalBitcoinNodeAgent(
+        db_path=str(tmp_path / "observer.db"),
+        watch_registry={WATCH: "bridge-intent-1"},
+        rpc=rpc,
+        adapter=FakeAdapter(),
+        minimum_confirmations=3,
+    )
+    result = instance.reconcile_watch_wallet()
+    assert result["conflicts"] == 1
+    assert result["spent_outputs"] == 1
+    assert result["reorgs"] == 0
+    assert any(call[1] == "listtransactions" and call[2][2] == 0 for call in rpc.wallet_calls)
+    assert instance.store.by_txid(TXID)[0].confirmations == 1
+    assert instance.reconciliation_required() is False

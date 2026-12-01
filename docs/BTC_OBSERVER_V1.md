@@ -99,10 +99,25 @@ BTC_ZMQ_HASHBLOCK=tcp://127.0.0.1:28332
 BTC_ZMQ_RAWTX=tcp://127.0.0.1:28333
 BTC_ZMQ_SEQUENCE=tcp://127.0.0.1:28334
 
-BTC_ADAPTER_URL=https://thronos-btc-api-adapter-production.up.railway.app
+BTC_ADAPTER_URL=https://btc-api.thronoschain.org
 BTC_ADAPTER_NODE_AGENT_TOKEN=<secret; never commit>
 BTC_OBSERVER_DB=./data/btc_observer.db
 BTC_WATCH_REGISTRY=./data/btc_watch_registry.json
+
+BTC_ADAPTER_TIMEOUT_SECONDS=10
+BTC_ADAPTER_MAX_RETRIES=3
+BTC_ADAPTER_RETRY_BACKOFF_SECONDS=0.5
+BTC_BACKFILL_MAX_BLOCKS=144
+BTC_STARTUP_MEMPOOL_MAX_TXS=100000
+BTC_MEMPOOL_RPC_BATCH_SIZE=250
+BTC_MEMPOOL_RPC_CONCURRENCY=8
+BTC_WATCH_WALLET=ThronosBridgeWatch
+BTC_WATCH_WALLET_PAGE_SIZE=500
+BTC_WATCH_WALLET_MAX_PAGES=10000
+BTC_RECONCILIATION_HEARTBEAT_SECONDS=15
+
+# Keep this disabled until the reconciliation and accounting gates are approved.
+BTC_DEPOSIT_DELIVERY_ENABLED=0
 ```
 
 If no watch registry is configured, the agent can still perform node preflight and publish authoritative tip state; deposit discovery remains disabled until explicit watched-address intents exist.
@@ -127,19 +142,30 @@ The probe verifies Bitcoin Core reports pubhashblock, pubrawtx, and pubsequence,
 
 The live agent now tracks Bitcoin Core's per-topic ZMQ message sequence. A detected gap persists `zmq_gap_detected=1` and `observer_reconciliation_required=1`.
 
+The agent has an explicit `degraded_reconciliation_required` mode. It keeps
+read-only observation and authenticated heartbeat alive, but it does not queue
+or deliver confirmed-deposit evidence and it does not advance the checkpoint
+while either global flag is active. The heartbeat also reports checkpoint
+height/lag and separates observer readiness from financial settlement
+readiness. Financial settlement is always false in this process.
+
 Sequence handling:
 - A: recover/observe a mempool transaction using read-only getrawtransaction.
 - R: mark unconfirmed watched outputs as dropped.
 - C: block-connect processing remains driven by hashblock.
 - D: mark reconciliation required and re-check canonical block hashes.
 
-On live startup, recent blocks between the durable checkpoint and current tip are replayed with getblock verbosity 2. Replay is bounded by `BTC_BACKFILL_MAX_BLOCKS` (default 144) and fails closed on checkpoint reorg or an excessive gap.
+On live startup, recent blocks between the durable checkpoint and current tip are replayed with getblock verbosity 2. The retained mempool is also scanned with `getrawmempool` and read-only `getrawtransaction`. Replay is bounded by `BTC_BACKFILL_MAX_BLOCKS` (default 144). Mempool recovery accepts up to `BTC_STARTUP_MEMPOOL_MAX_TXS` (default 100000), reads transactions in `BTC_MEMPOOL_RPC_BATCH_SIZE` batches (default 250), and never uses more than `BTC_MEMPOOL_RPC_CONCURRENCY` workers (default 8). The transaction-set fingerprint, cursor and counts are durable in SQLite and are verified against a second mempool snapshot.
+
+When `BTC_WATCH_WALLET` is configured, the descriptor wallet is used first as a targeted optimization. It verifies wallet synchronization, watched-address ownership, paginated wallet transactions, conflicts, spent outputs and reorg evidence. It may prove current wallet/mempool coverage, but a descriptor imported with `timestamp="now"` does not prove historical coverage. The global retained-mempool path remains available and is used whenever reconciliation is already required or wallet coverage is incomplete. Wallet RPC is restricted to read-only methods and cannot sign or spend.
+
+Recovery progress is reported through the authenticated heartbeat while the scan is running. A long scan therefore does not make the node appear offline. A prior reconciliation flag remains set even when a scan completes; only the documented operator review may clear it.
 
 ### Remaining limitation before automatic production credit
 
-A watched transaction that entered the mempool entirely while the agent was offline and remains unconfirmed when the agent restarts is not yet guaranteed to be discovered by startup recovery. For the first controlled mainnet observation test, start the live agent before broadcasting the BTC transaction and keep automatic Bridge/Earn credit disabled.
+A watched transaction that entered and left the mempool entirely while the agent was offline cannot be reconstructed from a pruned node's current mempool. Startup recovery covers transactions retained in the current mempool and records a reconciliation requirement when the bounded snapshot cannot be read completely. For the first controlled mainnet observation test, start the live agent before broadcasting the BTC transaction and keep automatic Bridge/Earn credit disabled.
 
-A later production-hardening phase should add either a bounded startup mempool snapshot scan or a dedicated Bitcoin Core descriptor/watch-only wallet reconciliation path.
+A dedicated reconciliation runbook is in `docs/BTC_OBSERVER_RECONCILIATION.md`. It covers canonical hashes, pruned retention, watched-address coverage, mempool races, existing deposits/outbox rows, and the manual operator gate for clearing durable flags.
 
 ## Confirmed-deposit outbox contract
 

@@ -1,3 +1,4 @@
 # Test-only dependencies for executable contract and integration tests.
 pytest
 jsonschema>=4.21,<5
+cryptography>=41,<51

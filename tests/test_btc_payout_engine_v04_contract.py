@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import copy
 import hashlib
 import hmac
 import json
@@ -10,6 +11,27 @@ from pathlib import Path
 
 import pytest
 from jsonschema import Draft202012Validator, FormatChecker
+
+from tests.fixtures.btc_payout_engine_v04_crypto import (
+    GRANT_EXCLUDED_FIELDS,
+    GRANT_SIGNED_FIELDS,
+    RECEIPT_EXCLUDED_FIELDS,
+    RECEIPT_SIGNED_FIELDS,
+    DuplicateKeyError,
+    GrantExecutionGuard,
+    GrantVerificationError,
+    canonical_json_v1,
+    fixture_keyring,
+    fixture_public_key_b64,
+    grant_hash,
+    grant_signed_bytes,
+    receipt_hash,
+    receipt_signed_bytes,
+    ReceiptVerificationError,
+    strict_json_loads,
+    verify_execution_grant,
+    verify_reconciliation_receipt,
+)
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -40,7 +62,7 @@ def _validate(schema: dict, name: str, instance: dict) -> None:
 
 
 def _canonical(value: dict) -> bytes:
-    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
+    return canonical_json_v1(value)
 
 
 def _domain_hash(domain: str, value: dict) -> str:
@@ -65,6 +87,7 @@ def test_schema_is_valid_and_covers_all_operational_objects():
         "PreparedPayload", "SignedPayload", "BroadcastPayload", "ConfirmationPayload", "FailedPayload",
         "ReconciliationPayload", "CancelledPayload", "ObservationRequest", "ReconciliationApprovalRequest",
         "ReconciliationReceipt", "HmacTestVector", "ErrorResponse",
+        "ExecutionGrantSignedFields", "ReconciliationReceiptSignedFields", "ExecutionGrantCryptoVector", "ReconciliationReceiptCryptoVector", "TrustedPublicKey",
     }
     assert required.issubset(schema["$defs"])
 
@@ -79,6 +102,7 @@ def test_every_published_example_validates_with_draft202012_and_formats():
         "reconciliation_event": "EventRequest", "cancelled_event": "EventRequest", "reorg_observation": "ObservationRequest",
         "event_receipt": "EventReceiptResponse", "reconciliation_approval_request": "ReconciliationApprovalRequest",
         "reconciliation_receipt": "ReconciliationReceipt", "hmac_test_vector": "HmacTestVector", "error_response": "ErrorResponse",
+        "execution_grant_crypto_vector": "ExecutionGrantCryptoVector", "reconciliation_receipt_crypto_vector": "ReconciliationReceiptCryptoVector",
     }
     for example_name, schema_name in mapping.items():
         assert example_name in examples
@@ -126,3 +150,122 @@ def test_examples_do_not_contain_signing_secrets_or_placeholder_material():
     serialized = EXAMPLES_PATH.read_text(encoding="utf-8").lower()
     for forbidden in ("private_key", "seed_phrase", "wallet_passphrase", "rpc_password", "hmac_secret", "raw_transaction", "exampleaddress", "..."):
         assert forbidden not in serialized
+
+
+def test_canonical_json_v1_normalizes_nfc_and_rejects_duplicate_keys():
+    assert canonical_json_v1({"e\u0301": "Cafe\u0301"}) == '{"é":"Café"}'.encode("utf-8")
+    with pytest.raises(DuplicateKeyError):
+        strict_json_loads('{"\u00e9":1,"e\\u0301":2}')
+    with pytest.raises(ValueError):
+        canonical_json_v1({"value": 1.5})
+
+
+def test_execution_grant_vector_is_exact_and_verifies():
+    _, examples, _ = _load()
+    vector = examples["execution_grant_crypto_vector"]
+    grant = examples["claim_response"]["execution_grant"]
+    signed_fields = {key: grant[key] for key in GRANT_SIGNED_FIELDS}
+    assert vector["public_key"] == fixture_public_key_b64()
+    assert vector["signed_fields"] == signed_fields
+    assert vector["excluded_fields"] == list(GRANT_EXCLUDED_FIELDS)
+    assert vector["canonical_json"].encode() == canonical_json_v1(signed_fields)
+    assert vector["grant_hash"] == grant_hash(grant) == grant["grant_hash"]
+    assert vector["signed_bytes_hex"] == grant_signed_bytes(grant).hex()
+    assert vector["grant_signature"] == grant["grant_signature"]
+    verify_execution_grant(grant, keyring=fixture_keyring(), expected_network="regtest", expected_engine_id="payout-engine-regtest-01", current_fence_token=1, expected_executor_id="executor-regtest-0001", now="2026-12-01T15:01:00Z")
+
+
+def test_reconciliation_receipt_vector_is_exact_and_verifies():
+    _, examples, _ = _load()
+    vector = examples["reconciliation_receipt_crypto_vector"]
+    receipt = examples["reconciliation_receipt"]
+    signed_fields = {key: receipt[key] for key in RECEIPT_SIGNED_FIELDS}
+    assert vector["public_key"] == fixture_public_key_b64()
+    assert vector["signed_fields"] == signed_fields
+    assert vector["excluded_fields"] == list(RECEIPT_EXCLUDED_FIELDS)
+    assert vector["canonical_json"].encode() == canonical_json_v1(signed_fields)
+    assert vector["receipt_hash"] == receipt_hash(receipt) == receipt["receipt_hash"]
+    assert vector["signed_bytes_hex"] == receipt_signed_bytes(receipt).hex()
+    assert vector["receipt_signature"] == receipt["receipt_signature"]
+    verify_reconciliation_receipt(receipt, keyring=fixture_keyring(), expected_network="regtest", now="2026-12-01T16:30:00Z")
+
+
+@pytest.mark.parametrize("field,value", [
+    ("decision", "cancel"),
+    ("evidence_hash", "sha256:" + "f" * 64),
+    ("canonical_state_hash", "sha256:" + "e" * 64),
+    ("received_signers", 1),
+    ("expires_at", "2026-12-01T17:10:01Z"),
+    ("receipt_profile", "ed25519-exec-grant-v1"),
+])
+def test_tampered_reconciliation_receipt_is_rejected(field, value):
+    _, examples, _ = _load()
+    receipt = copy.deepcopy(examples["reconciliation_receipt"])
+    receipt[field] = value
+    with pytest.raises(ReceiptVerificationError):
+        verify_reconciliation_receipt(receipt, keyring=fixture_keyring(), expected_network="regtest", now="2026-12-01T16:30:00Z")
+
+
+def test_reconciliation_receipt_cannot_be_verified_as_an_execution_grant():
+    _, examples, _ = _load()
+    receipt = examples["reconciliation_receipt"]
+    with pytest.raises(GrantVerificationError):
+        verify_execution_grant(receipt, keyring=fixture_keyring(), expected_network="regtest", expected_engine_id="payout-engine-regtest-01", current_fence_token=1, expected_executor_id="executor-regtest-0001", now="2026-12-01T16:30:00Z")
+
+
+@pytest.mark.parametrize("field,value", [
+    ("cashout_id", "cashout_regtest_tampered"),
+    ("authorization_ref", "auth_regtest_tampered"),
+    ("terms_hash", "sha256:" + "f" * 64),
+    ("network", "mainnet"),
+    ("engine_id", "other-engine"),
+    ("fence_token", 2),
+    ("single_executor_id", "executor-regtest-other"),
+    ("grant_id", "grant-regtest-tampered"),
+    ("expires_at", "2026-12-01T15:01:31Z"),
+])
+def test_tampered_grant_fields_are_rejected(field, value):
+    _, examples, _ = _load()
+    grant = copy.deepcopy(examples["claim_response"]["execution_grant"])
+    grant[field] = value
+    with pytest.raises(GrantVerificationError):
+        verify_execution_grant(grant, keyring=fixture_keyring(), expected_network="regtest", expected_engine_id="payout-engine-regtest-01", current_fence_token=1, expected_executor_id="executor-regtest-0001", now="2026-12-01T15:01:00Z")
+
+
+def test_wrong_key_bad_signature_unknown_key_expiry_and_revocation_fail_closed():
+    _, examples, _ = _load()
+    grant = copy.deepcopy(examples["claim_response"]["execution_grant"])
+    bad_signature = copy.deepcopy(grant)
+    bad_signature["grant_signature"] = "A" * len(grant["grant_signature"])
+    with pytest.raises(GrantVerificationError):
+        verify_execution_grant(bad_signature, keyring=fixture_keyring(), expected_network="regtest", expected_engine_id="payout-engine-regtest-01", current_fence_token=1, expected_executor_id="executor-regtest-0001", now="2026-12-01T15:01:00Z")
+    unknown_key = copy.deepcopy(grant)
+    unknown_key["server_key_id"] = "unknown-regtest-key-01"
+    with pytest.raises(GrantVerificationError):
+        verify_execution_grant(unknown_key, keyring=fixture_keyring(), expected_network="regtest", expected_engine_id="payout-engine-regtest-01", current_fence_token=1, expected_executor_id="executor-regtest-0001", now="2026-12-01T15:01:00Z")
+    wrong_keyring = fixture_keyring()
+    wrong_keyring[next(iter(wrong_keyring))]["public_key"] = "A" * 43
+    with pytest.raises(GrantVerificationError):
+        verify_execution_grant(grant, keyring=wrong_keyring, expected_network="regtest", expected_engine_id="payout-engine-regtest-01", current_fence_token=1, expected_executor_id="executor-regtest-0001", now="2026-12-01T15:01:00Z")
+    expired = copy.deepcopy(grant)
+    with pytest.raises(GrantVerificationError):
+        verify_execution_grant(expired, keyring=fixture_keyring(), expected_network="regtest", expected_engine_id="payout-engine-regtest-01", current_fence_token=1, expected_executor_id="executor-regtest-0001", now="2026-12-01T15:02:01Z")
+    with pytest.raises(GrantVerificationError):
+        verify_execution_grant(grant, keyring=fixture_keyring(status="revoked"), expected_network="regtest", expected_engine_id="payout-engine-regtest-01", current_fence_token=1, expected_executor_id="executor-regtest-0001", now="2026-12-01T15:01:00Z")
+
+
+def test_grant_hash_excludes_only_derived_fields_and_guard_blocks_replay():
+    _, examples, _ = _load()
+    grant = copy.deepcopy(examples["claim_response"]["execution_grant"])
+    with_derived_fields = copy.deepcopy(grant)
+    with_derived_fields["grant_hash"] = "sha256:" + "0" * 64
+    with_derived_fields["grant_signature"] = "different"
+    assert grant_hash(with_derived_fields) == grant_hash(grant)
+    guard = GrantExecutionGuard.empty()
+    kwargs = dict(keyring=fixture_keyring(), expected_network="regtest", expected_engine_id="payout-engine-regtest-01", current_fence_token=1, expected_executor_id="executor-regtest-0001", now="2026-12-01T15:01:00Z")
+    assert guard.consume(grant, "sha256:" + "1" * 64, **kwargs) == "consumed"
+    assert guard.consume(grant, "sha256:" + "1" * 64, **kwargs) == "duplicate"
+    with pytest.raises(GrantVerificationError):
+        guard.consume(grant, "sha256:" + "2" * 64, **kwargs)
+    with pytest.raises(GrantVerificationError):
+        verify_execution_grant(grant, keyring=fixture_keyring(), expected_network="regtest", expected_engine_id="payout-engine-regtest-01", current_fence_token=2, expected_executor_id="executor-regtest-0001", now="2026-12-01T15:01:00Z")

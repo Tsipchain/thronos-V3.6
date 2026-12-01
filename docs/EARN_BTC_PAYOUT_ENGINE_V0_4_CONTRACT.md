@@ -118,15 +118,20 @@ not a production credential.
 
 ## 3. Canonical serialization and hashes
 
-All JSON hashes use `canonical-json/v1`:
+All JSON hashes and authorization signatures use `canonical-json/v1`:
 
-1. Objects are recursively key-sorted by UTF-8 key bytes.
+1. Objects are recursively normalized and key-sorted by the UTF-8 bytes of
+   their NFC-normalized keys.
 2. Arrays preserve order.
-3. Strings are Unicode NFC.
+3. Every string value is Unicode NFC.
 4. JSON is UTF-8, compact, with separators `,` and `:` and no trailing data.
-5. Numbers are finite integers only, emitted without a sign on positive values,
+5. Numbers are finite integers only, emitted without a leading plus sign,
    leading zeroes, decimal point or exponent.
 6. Booleans and null use the JSON literals `true`, `false` and `null`.
+7. JSON parsers must reject duplicate object keys. A key collision after NFC
+   normalization is also a duplicate and is rejected; last-write-wins parsing
+   is not permitted. NaN, Infinity, fractional numbers and trailing bytes are
+   rejected.
 
 For a domain object `O`, the digest is:
 
@@ -161,6 +166,93 @@ The examples contain reproducible hashes, including:
 raw bytes 02000000000100 -> sha256:d47f31f28a5aff252f8e3558e09f70bdfd5077852f38fe0d37ce16008ebf85df
 raw bytes 01000000000100 -> sha256:66024bccec669852529f41d625710fe945bb23b4c082e4fa73e04643e9a454aa
 ```
+
+### 3.1 Ed25519 execution-grant profile
+
+The contract profile is `ed25519-exec-grant-v1` with algorithm `Ed25519`.
+The backend signs a hash, not an arbitrary JSON serialization:
+
+```text
+grant_hash = sha256(
+  UTF-8("thronos/exec-grant/v1\n") || canonical-json-v1(S)
+)
+signed_bytes = UTF-8("thronos/exec-grant-signature/v1\n") || ASCII(grant_hash)
+grant_signature = base64url_no_padding(Ed25519.Sign(private_key, signed_bytes))
+```
+
+`S` contains exactly these fields and no others:
+
+```text
+authorization_ref, cashout_id, engine_id, expires_at, fence_token,
+grant_id, grant_profile, issued_at, lease_expires_at, lease_id, network,
+server_key_id, signature_algorithm, single_executor_id, terms_hash
+```
+
+`grant_hash` and `grant_signature` are derived fields and are explicitly
+excluded from `S`. HTTP headers, request IDs, HMAC material and transport
+metadata are also excluded. The fields bind the grant to the immutable
+cashout authorization, configured network, engine, lease, fence and exactly
+one executor. `expires_at` must be no later than `lease_expires_at`, and
+`issued_at <= now <= expires_at` is required at execution time.
+
+The trusted key record is an out-of-band backend configuration object:
+
+```json
+{
+  "key_id": "earn-backend-regtest-ed25519-2026-01",
+  "algorithm": "Ed25519",
+  "public_key": "<raw 32-byte public key, base64url without padding>",
+  "environment": "regtest",
+  "not_before": "2026-01-01T00:00:00Z",
+  "not_after": "2027-01-01T00:00:00Z",
+  "status": "active"
+}
+```
+
+`server_key_id` resolves only to a configured record for the same environment.
+Unknown, malformed, revoked, retired or out-of-period keys are rejected.
+Rotation publishes the new key before its `not_before` time, then retires the
+old key only after all grants it issued have expired or have been explicitly
+revoked. Revocation is durable and checked before signature acceptance; it is
+not inferred from a missing database row.
+
+Lease expiry and grant expiry are separate gates. A lease renewal returns a
+new grant and a new `grant_id`; it never extends an old grant. A stale worker,
+old fence or old executor fails closed even when the Ed25519 signature is
+mathematically valid. The local execution journal must durably record
+`cashout_id`, `grant_id`, fence, executor, transaction digest and outcome
+before interacting with Bitcoin. Replaying the same grant and digest can
+return the recorded result, but a different digest, fence or executor is a
+conflict. Signature verification alone never authorizes a Bitcoin transaction.
+
+### 3.2 Signed reconciliation receipts
+
+Reconciliation uses a separate domain and profile so a grant signature cannot
+be replayed as an approval:
+
+```text
+receipt_hash = sha256(
+  UTF-8("thronos/reconciliation-receipt/v1\n") || canonical-json-v1(R)
+)
+signed_bytes = UTF-8("thronos/reconciliation-receipt-signature/v1\n") || ASCII(receipt_hash)
+receipt_signature = base64url_no_padding(Ed25519.Sign(private_key, signed_bytes))
+```
+
+`R` contains exactly the receipt fields represented by the schema's
+`ReconciliationReceiptSignedFields`: receipt/case/cashout/authorization IDs,
+decision, policy ID, evidence and canonical-state hashes, signer counts,
+approval/expiry timestamps, network, receipt profile, algorithm and server key ID.
+`receipt_hash` and `receipt_signature` are excluded. The verifier requires an
+active key for the same environment, `approved_at <= now <= expires_at`, and
+`received_signers >= required_signers`. The required signer count comes from
+the backend policy identified by `policy_id`; it cannot be lowered by an
+operator request or by the local engine.
+
+The exact fixture-only public key, canonical bytes, hashes and signatures for
+both profiles are published in the example JSON under
+`execution_grant_crypto_vector` and
+`reconciliation_receipt_crypto_vector`. The vectors use a deterministic test
+seed only; no production signing material is present.
 
 ## 4. API surface
 
@@ -202,7 +294,10 @@ Polling is bounded to 50 jobs. A claim request contains the engine ID, a
   `single_executor_id`.
 
 The backend atomically increments the fence when ownership changes. Renewal
-requires the current lease ID and fence. An expired lease cannot be renewed.
+requires the current lease ID and fence. An expired lease cannot be renewed;
+renewal produces a new short-lived execution grant. A grant cannot outlive
+its lease, and neither a valid old grant nor an old lease can authorize work
+after a fence transition.
 The backend does not treat an empty queue, empty deposit table or zero balance
 as reconciliation evidence.
 

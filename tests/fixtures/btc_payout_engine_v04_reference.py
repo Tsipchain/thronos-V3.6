@@ -20,6 +20,16 @@ from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
+from .btc_payout_engine_v04_crypto import (
+    GrantExecutionGuard,
+    SERVER_KEY_ID,
+    canonical_json_v1,
+    fixture_keyring,
+    make_execution_grant,
+    make_reconciliation_receipt,
+    verify_execution_grant,
+)
+
 
 VERSION = "btc-payout-engine/v0.4"
 BASE_PATH = "/api/internal/v1/btc-payout-engine/v0.4"
@@ -33,7 +43,7 @@ TXID = "2222222222222222222222222222222222222222222222222222222222222222"
 
 
 def canonical_json(value: Any) -> bytes:
-    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
+    return canonical_json_v1(value)
 
 
 def domain_hash(domain: str, value: Any) -> str:
@@ -104,6 +114,7 @@ class ReferenceState:
         self.state = "approved"
         self.fence_token = 0
         self.lease_id: str | None = None
+        self.current_executor_id: str | None = None
         self.lease_expires = 0.0
         self.claims: dict[str, dict[str, Any]] = {}
         self.renewals: dict[str, dict[str, Any]] = {}
@@ -112,6 +123,7 @@ class ReferenceState:
         self.receipts: dict[str, dict[str, Any]] = {}
         self.used_nonces: set[str] = set()
         self.audit_number = 0
+        self.grant_guard = GrantExecutionGuard.empty()
 
     def expire_lease(self) -> None:
         with self.lock:
@@ -131,27 +143,32 @@ class ReferenceState:
             self.fence_token += 1
             now = time.time()
             self.lease_id = f"lease-regtest-{self.fence_token:04d}"
+            self.current_executor_id = f"executor-regtest-{self.fence_token:04d}"
             self.lease_expires = now + body["lease_seconds"]
+            lease_expires_at = _iso(self.lease_expires)
+            grant_expires_at = _iso(max(now + 1, self.lease_expires - 30))
+            execution_grant = make_execution_grant({
+                "grant_id": f"grant-regtest-{self.fence_token:04d}",
+                "cashout_id": self.job["cashout_id"],
+                "authorization_ref": self.job["authorization_ref"],
+                "terms_hash": self.job["terms_hash"],
+                "network": "regtest",
+                "fence_token": self.fence_token,
+                "engine_id": body["engine_id"],
+                "single_executor_id": self.current_executor_id,
+                "lease_id": self.lease_id,
+                "issued_at": _iso(now),
+                "lease_expires_at": lease_expires_at,
+                "expires_at": grant_expires_at,
+                "server_key_id": SERVER_KEY_ID,
+            })
             response = {
                 "contract_version": VERSION,
                 "job": self.job,
                 "lease_id": self.lease_id,
                 "fence_token": self.fence_token,
-                "lease_expires_at": _iso(self.lease_expires),
-                "execution_grant": {
-                    "grant_id": f"grant-regtest-{self.fence_token:04d}",
-                    "grant_hash": domain_hash("grant", {"cashout_id": self.job["cashout_id"], "fence_token": self.fence_token}),
-                    "cashout_id": self.job["cashout_id"],
-                    "authorization_ref": self.job["authorization_ref"],
-                    "terms_hash": self.job["terms_hash"],
-                    "network": "regtest",
-                    "fence_token": self.fence_token,
-                    "engine_id": body["engine_id"],
-                    "single_executor_id": f"executor-regtest-{self.fence_token:04d}",
-                    "expires_at": _iso(self.lease_expires),
-                    "server_key_id": "earn-backend-regtest-signing-01",
-                    "grant_signature": "cmVndGVzdC1ncmFudC1zaWduYXR1cmU",
-                },
+                "lease_expires_at": lease_expires_at,
+                "execution_grant": execution_grant,
                 "server_event_id": f"server-event-claim-{self.fence_token:04d}",
             }
             self.claims[key] = response
@@ -165,8 +182,24 @@ class ReferenceState:
                 return self.renewals[key]
             if body["lease_id"] != self.lease_id or body["fence_token"] != self.fence_token or self.lease_expires <= time.time():
                 raise ReferenceHttpError(409, {"error": {"code": "stale_fence_token", "message": "Lease is not current.", "retryable": False}})
-            self.lease_expires = time.time() + body["lease_seconds"]
-            response = {"contract_version": VERSION, "cashout_id": self.job["cashout_id"], "lease_id": self.lease_id, "fence_token": self.fence_token, "lease_expires_at": _iso(self.lease_expires), "server_event_id": f"server-event-renew-{self.fence_token:04d}"}
+            now = time.time()
+            self.lease_expires = now + body["lease_seconds"]
+            execution_grant = make_execution_grant({
+                "grant_id": f"grant-regtest-{self.fence_token:04d}-renew-{len(self.renewals) + 1}",
+                "cashout_id": self.job["cashout_id"],
+                "authorization_ref": self.job["authorization_ref"],
+                "terms_hash": self.job["terms_hash"],
+                "network": "regtest",
+                "fence_token": self.fence_token,
+                "engine_id": ENGINE_ID,
+                "single_executor_id": self.current_executor_id,
+                "lease_id": self.lease_id,
+                "issued_at": _iso(now),
+                "lease_expires_at": _iso(self.lease_expires),
+                "expires_at": _iso(max(now + 1, self.lease_expires - 30)),
+                "server_key_id": SERVER_KEY_ID,
+            })
+            response = {"contract_version": VERSION, "cashout_id": self.job["cashout_id"], "lease_id": self.lease_id, "fence_token": self.fence_token, "lease_expires_at": _iso(self.lease_expires), "execution_grant": execution_grant, "server_event_id": f"server-event-renew-{self.fence_token:04d}"}
             self.renewals[key] = response
             return response
 
@@ -223,7 +256,7 @@ class ReferenceState:
     def approve_case(self, case_id: str) -> dict[str, Any]:
         """Test-only backend policy action; no HTTP route exposes this."""
         with self.lock:
-            receipt = {"receipt_id": f"receipt-{case_id}", "case_id": case_id, "cashout_id": self.job["cashout_id"], "authorization_ref": self.job["authorization_ref"], "decision": "resume", "policy_id": "btc-regtest-2of3-v1", "required_signers": 2, "received_signers": 2, "evidence_hash": EVIDENCE_HASH, "canonical_state_hash": TERMS_HASH, "approved_at": "2026-12-01T16:10:00Z", "expires_at": "2099-12-01T16:10:00Z", "receipt_hash": SNAPSHOT_HASH, "server_key_id": "earn-backend-regtest-signing-01", "receipt_signature": "cmVndGVzdC1yZWNvbmNpbGlhdGlvbi1zaWduYXR1cmU"}
+            receipt = make_reconciliation_receipt({"receipt_id": f"receipt-{case_id}", "case_id": case_id, "cashout_id": self.job["cashout_id"], "authorization_ref": self.job["authorization_ref"], "decision": "resume", "policy_id": "btc-regtest-2of3-v1", "required_signers": 2, "received_signers": 2, "evidence_hash": EVIDENCE_HASH, "canonical_state_hash": TERMS_HASH, "approved_at": "2026-12-01T16:10:00Z", "expires_at": "2026-12-01T17:10:00Z", "network": "regtest", "server_key_id": SERVER_KEY_ID})
             self.receipts[case_id] = receipt
             return receipt
 
@@ -382,15 +415,14 @@ class ReferenceSigner:
 
     def __init__(self, state: ReferenceState) -> None:
         self.state = state
-        self.used_grants: set[str] = set()
 
     def broadcast(self, grant: dict[str, Any], raw_tx_sha256: str) -> str:
         with self.state.lock:
-            if grant["network"] != "regtest" or grant["fence_token"] != self.state.fence_token or grant["expires_at"] != _iso(self.state.lease_expires) or self.state.lease_expires <= time.time():
-                raise PermissionError("stale or invalid execution grant")
-            if grant["grant_id"] in self.used_grants:
-                raise PermissionError("execution grant already consumed")
-            if not raw_tx_sha256.startswith("sha256:"):
-                raise PermissionError("transaction digest required")
-            self.used_grants.add(grant["grant_id"])
+            try:
+                verify_execution_grant(grant, keyring=fixture_keyring(), expected_network="regtest", expected_engine_id=ENGINE_ID, current_fence_token=self.state.fence_token, expected_executor_id=self.state.current_executor_id, now=_iso(time.time()))
+                result = self.state.grant_guard.consume(grant, raw_tx_sha256, keyring=fixture_keyring(), expected_network="regtest", expected_engine_id=ENGINE_ID, current_fence_token=self.state.fence_token, expected_executor_id=self.state.current_executor_id, now=_iso(time.time()))
+                if result == "duplicate":
+                    raise PermissionError("execution grant already consumed")
+            except Exception as exc:
+                raise PermissionError("stale, invalid or already-consumed execution grant") from exc
             return TXID

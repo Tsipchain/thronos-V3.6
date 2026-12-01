@@ -99,10 +99,19 @@ BTC_ZMQ_HASHBLOCK=tcp://127.0.0.1:28332
 BTC_ZMQ_RAWTX=tcp://127.0.0.1:28333
 BTC_ZMQ_SEQUENCE=tcp://127.0.0.1:28334
 
-BTC_ADAPTER_URL=https://thronos-btc-api-adapter-production.up.railway.app
+BTC_ADAPTER_URL=https://btc-api.thronoschain.org
 BTC_ADAPTER_NODE_AGENT_TOKEN=<secret; never commit>
 BTC_OBSERVER_DB=./data/btc_observer.db
 BTC_WATCH_REGISTRY=./data/btc_watch_registry.json
+
+BTC_ADAPTER_TIMEOUT_SECONDS=10
+BTC_ADAPTER_MAX_RETRIES=3
+BTC_ADAPTER_RETRY_BACKOFF_SECONDS=0.5
+BTC_BACKFILL_MAX_BLOCKS=144
+BTC_STARTUP_MEMPOOL_MAX_TXS=5000
+
+# Keep this disabled until the reconciliation and accounting gates are approved.
+BTC_DEPOSIT_DELIVERY_ENABLED=0
 ```
 
 If no watch registry is configured, the agent can still perform node preflight and publish authoritative tip state; deposit discovery remains disabled until explicit watched-address intents exist.
@@ -127,19 +136,26 @@ The probe verifies Bitcoin Core reports pubhashblock, pubrawtx, and pubsequence,
 
 The live agent now tracks Bitcoin Core's per-topic ZMQ message sequence. A detected gap persists `zmq_gap_detected=1` and `observer_reconciliation_required=1`.
 
+The agent has an explicit `degraded_reconciliation_required` mode. It keeps
+read-only observation and authenticated heartbeat alive, but it does not queue
+or deliver confirmed-deposit evidence and it does not advance the checkpoint
+while either global flag is active. The heartbeat also reports checkpoint
+height/lag and separates observer readiness from financial settlement
+readiness. Financial settlement is always false in this process.
+
 Sequence handling:
 - A: recover/observe a mempool transaction using read-only getrawtransaction.
 - R: mark unconfirmed watched outputs as dropped.
 - C: block-connect processing remains driven by hashblock.
 - D: mark reconciliation required and re-check canonical block hashes.
 
-On live startup, recent blocks between the durable checkpoint and current tip are replayed with getblock verbosity 2. Replay is bounded by `BTC_BACKFILL_MAX_BLOCKS` (default 144) and fails closed on checkpoint reorg or an excessive gap.
+On live startup, recent blocks between the durable checkpoint and current tip are replayed with getblock verbosity 2. The retained mempool is also scanned with `getrawmempool` and read-only `getrawtransaction`. Replay is bounded by `BTC_BACKFILL_MAX_BLOCKS` (default 144) and the mempool by `BTC_STARTUP_MEMPOOL_MAX_TXS` (default 5000). Recovery fails closed on checkpoint reorg, an excessive gap, a pruned retained-block boundary, or incomplete mempool coverage.
 
 ### Remaining limitation before automatic production credit
 
-A watched transaction that entered the mempool entirely while the agent was offline and remains unconfirmed when the agent restarts is not yet guaranteed to be discovered by startup recovery. For the first controlled mainnet observation test, start the live agent before broadcasting the BTC transaction and keep automatic Bridge/Earn credit disabled.
+A watched transaction that entered and left the mempool entirely while the agent was offline cannot be reconstructed from a pruned node's current mempool. Startup recovery covers transactions retained in the current mempool and records a reconciliation requirement when the bounded snapshot cannot be read completely. For the first controlled mainnet observation test, start the live agent before broadcasting the BTC transaction and keep automatic Bridge/Earn credit disabled.
 
-A later production-hardening phase should add either a bounded startup mempool snapshot scan or a dedicated Bitcoin Core descriptor/watch-only wallet reconciliation path.
+A dedicated reconciliation runbook is in `docs/BTC_OBSERVER_RECONCILIATION.md`. It covers canonical hashes, pruned retention, watched-address coverage, mempool races, existing deposits/outbox rows, and the manual operator gate for clearing durable flags.
 
 ## Confirmed-deposit outbox contract
 
@@ -177,4 +193,5 @@ The node agent sends an independent adapter heartbeat every `BTC_ADAPTER_HEARTBE
 ### Current production boundary
 
 Even after outbox acknowledgement is proven, automatic Bridge/Earn credit remains OFF until the downstream accounting ledger implements the same idempotency key and a reviewed compensation policy for a previously acknowledged deposit that later loses Bitcoin finality.
+
 

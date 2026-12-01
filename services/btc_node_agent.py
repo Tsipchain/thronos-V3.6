@@ -19,6 +19,7 @@ import socket
 import struct
 import time
 from typing import Any
+from urllib.error import HTTPError, URLError
 from urllib.parse import urlparse
 from urllib.request import Request, urlopen
 
@@ -38,6 +39,7 @@ RPC_METHODS = frozenset(
         "decoderawtransaction",
         "getmempoolentry",
         "getrawtransaction",
+        "getrawmempool",
         "getzmqnotifications",
         "validateaddress",
     }
@@ -155,56 +157,100 @@ class AdapterClient:
             )
         )
         self.token = os.getenv("BTC_ADAPTER_NODE_AGENT_TOKEN", "").strip()
+        self.timeout_seconds = max(
+            1.0, float(os.getenv("BTC_ADAPTER_TIMEOUT_SECONDS", "10"))
+        )
+        self.max_retries = max(0, min(5, int(os.getenv("BTC_ADAPTER_MAX_RETRIES", "3"))))
+        self.retry_backoff_seconds = max(
+            0.0, float(os.getenv("BTC_ADAPTER_RETRY_BACKOFF_SECONDS", "0.5"))
+        )
 
-    def push_tip(self, *, height: int, block_hash: str, sequence: int) -> None:
+    def _post_json(
+        self,
+        path: str,
+        payload: dict[str, Any],
+        *,
+        failure_code: str,
+        rejection_code: str,
+    ) -> tuple[int, bytes]:
+        """POST with bounded retries, reusing the same payload/sequence.
+
+        A retry never allocates a new observer sequence. This makes transient
+        HTTPS failures safe for the adapter's monotonic stale/replay guard.
+        Authentication and validation failures are never retried.
+        """
+        encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode(
+            "utf-8"
+        )
+        for attempt in range(self.max_retries + 1):
+            req = Request(
+                f"{self.base_url}{path}",
+                data=encoded,
+                method="POST",
+                headers={
+                    "Content-Type": "application/json",
+                    "X-Node-Agent-Token": self.token,
+                },
+            )
+            try:
+                with urlopen(req, timeout=self.timeout_seconds) as response:
+                    raw = response.read(1024 * 1024 + 1)
+                    status = int(getattr(response, "status", 200))
+                if 200 <= status < 300 and len(raw) <= 1024 * 1024:
+                    return status, raw
+                retryable = status in {408, 429} or 500 <= status < 600
+                if retryable and attempt < self.max_retries:
+                    time.sleep(self.retry_backoff_seconds * (2**attempt))
+                    continue
+                raise NodeAgentError(rejection_code)
+            except HTTPError as exc:
+                retryable = exc.code in {408, 429} or 500 <= exc.code < 600
+                if retryable and attempt < self.max_retries:
+                    time.sleep(self.retry_backoff_seconds * (2**attempt))
+                    continue
+                raise NodeAgentError(rejection_code) from exc
+            except (TimeoutError, socket.timeout, URLError, OSError) as exc:
+                if attempt < self.max_retries:
+                    time.sleep(self.retry_backoff_seconds * (2**attempt))
+                    continue
+                raise NodeAgentError(failure_code) from exc
+
+        raise NodeAgentError(failure_code)
+
+    def push_tip(
+        self,
+        *,
+        height: int,
+        block_hash: str,
+        sequence: int,
+        status: dict[str, Any] | None = None,
+    ) -> None:
         if not self.token:
             raise NodeAgentError("btc_adapter_node_agent_token_missing")
-        payload = json.dumps(
-            {"height": height, "hash": block_hash, "sequence": sequence},
-            separators=(",", ":"),
-        ).encode("utf-8")
-        req = Request(
-            f"{self.base_url}/api/node-agent/tip",
-            data=payload,
-            method="POST",
-            headers={
-                "Content-Type": "application/json",
-                "X-Node-Agent-Token": self.token,
-            },
+        payload: dict[str, Any] = {
+            "height": height,
+            "hash": block_hash,
+            "sequence": sequence,
+        }
+        if status is not None:
+            payload["status"] = dict(status)
+        self._post_json(
+            "/api/node-agent/tip",
+            payload,
+            failure_code="btc_adapter_push_failed",
+            rejection_code="btc_adapter_rejected_tip",
         )
-        try:
-            with urlopen(req, timeout=10) as response:
-                raw = response.read(1024 * 1024 + 1)
-                status = getattr(response, "status", 200)
-        except Exception as exc:
-            raise NodeAgentError("btc_adapter_push_failed") from exc
-        if status < 200 or status >= 300 or len(raw) > 1024 * 1024:
-            raise NodeAgentError("btc_adapter_rejected_tip")
 
 
     def push_deposit(self, payload: dict[str, Any]) -> str:
         if not self.token:
             raise NodeAgentError("btc_adapter_node_agent_token_missing")
-        encoded = json.dumps(
-            payload, sort_keys=True, separators=(",", ":")
-        ).encode("utf-8")
-        req = Request(
-            f"{self.base_url}/api/node-agent/deposits",
-            data=encoded,
-            method="POST",
-            headers={
-                "Content-Type": "application/json",
-                "X-Node-Agent-Token": self.token,
-            },
+        _status, raw = self._post_json(
+            "/api/node-agent/deposits",
+            payload,
+            failure_code="btc_adapter_deposit_push_failed",
+            rejection_code="btc_adapter_rejected_deposit",
         )
-        try:
-            with urlopen(req, timeout=10) as response:
-                raw = response.read(1024 * 1024 + 1)
-                status = getattr(response, "status", 200)
-        except Exception as exc:
-            raise NodeAgentError("btc_adapter_deposit_push_failed") from exc
-        if status < 200 or status >= 300 or len(raw) > 1024 * 1024:
-            raise NodeAgentError("btc_adapter_rejected_deposit")
         try:
             body = json.loads(raw)
         except json.JSONDecodeError as exc:
@@ -272,6 +318,13 @@ class LocalBitcoinNodeAgent:
         self.outbox: BtcDepositOutbox | None = None
         self.network = ""
         self.genesis_hash = ""
+        self.pruned = False
+        self.prune_height = 0
+        self.last_recovery: dict[str, int] = {
+            "blocks_scanned": 0,
+            "matched_outputs": 0,
+            "mempool_transactions": 0,
+        }
         self.delivery_enabled = os.getenv(
             "BTC_DEPOSIT_DELIVERY_ENABLED", "0"
         ).strip().lower() in {"1", "true", "yes", "on"}
@@ -308,6 +361,8 @@ class LocalBitcoinNodeAgent:
 
         self.network = "main"
         self.genesis_hash = genesis_hash
+        self.pruned = bool(info.get("pruned"))
+        self.prune_height = int(info.get("pruneheight") or 0)
         self.outbox = BtcDepositOutbox(
             self.db_path,
             network=self.network,
@@ -319,7 +374,66 @@ class LocalBitcoinNodeAgent:
             "genesis_hash": genesis_hash,
             "blocks": blocks,
             "pruned": bool(info.get("pruned")),
+            "prune_height": self.prune_height,
             "synced": True,
+        }
+
+    def reconciliation_required(self) -> bool:
+        return any(
+            self.store.get_meta_int(key) != 0
+            for key in ("observer_reconciliation_required", "zmq_gap_detected")
+        )
+
+    def status_snapshot(
+        self, *, tip: tuple[int, str] | None = None
+    ) -> dict[str, Any]:
+        """Return non-sensitive liveness/readiness diagnostics.
+
+        ``financial_settlement_ready`` is intentionally always false here:
+        this agent observes and delivers evidence only; it never credits a
+        wallet or settles funds.
+        """
+        checkpoint = self.store.checkpoint()
+        current_height = tip[0] if tip else None
+        checkpoint_height = (
+            int(checkpoint["block_height"]) if checkpoint is not None else None
+        )
+        flags = {
+            "observer_reconciliation_required": self.store.get_meta_int(
+                "observer_reconciliation_required"
+            ),
+            "zmq_gap_detected": self.store.get_meta_int("zmq_gap_detected"),
+        }
+        outbox_blocked = self.store.get_meta_int("outbox_blocked") != 0
+        reconciliation = any(value != 0 for value in flags.values())
+        if reconciliation:
+            mode = "degraded_reconciliation_required"
+        elif outbox_blocked:
+            mode = "degraded_outbox_blocked"
+        else:
+            mode = "healthy"
+        return {
+            "mode": mode,
+            "node_connected": True,
+            "observer_configured": self.observer is not None,
+            "observer_ready": self.observer is not None and not reconciliation,
+            "reconciliation_required": reconciliation,
+            "reconciliation_flags": flags,
+            "checkpoint_height": checkpoint_height,
+            "checkpoint_lag": (
+                max(0, current_height - checkpoint_height)
+                if current_height is not None and checkpoint_height is not None
+                else None
+            ),
+            "outbox_blocked": outbox_blocked,
+            "delivery_enabled": self.delivery_enabled,
+            "deposit_delivery_ready": (
+                self.delivery_enabled
+                and self.observer is not None
+                and not reconciliation
+                and not outbox_blocked
+            ),
+            "financial_settlement_ready": False,
         }
 
     def current_tip(self) -> tuple[int, str]:
@@ -335,15 +449,30 @@ class LocalBitcoinNodeAgent:
     def publish_tip(self) -> tuple[int, str, int]:
         height, block_hash = self.current_tip()
         sequence = self.store.next_sequence()
-        self.adapter.push_tip(height=height, block_hash=block_hash, sequence=sequence)
-        self.store.save_checkpoint(height, block_hash, observed_at=int(time.time()))
+        self.adapter.push_tip(
+            height=height,
+            block_hash=block_hash,
+            sequence=sequence,
+            status=self.status_snapshot(tip=(height, block_hash)),
+        )
+        if not self.reconciliation_required():
+            self.store.save_checkpoint(height, block_hash, observed_at=int(time.time()))
+        else:
+            logger.warning(
+                "Reconciliation required; tip published as heartbeat but checkpoint was not advanced"
+            )
         return height, block_hash, sequence
 
     def publish_heartbeat(self) -> tuple[int, str, int]:
         """Refresh adapter liveness without advancing the observer checkpoint."""
         height, block_hash = self.current_tip()
         sequence = self.store.next_sequence()
-        self.adapter.push_tip(height=height, block_hash=block_hash, sequence=sequence)
+        self.adapter.push_tip(
+            height=height,
+            block_hash=block_hash,
+            sequence=sequence,
+            status=self.status_snapshot(tip=(height, block_hash)),
+        )
         return height, block_hash, sequence
 
     def enqueue_confirmed_deposits(self) -> int:
@@ -353,12 +482,28 @@ class LocalBitcoinNodeAgent:
             minimum_confirmations=self.minimum_confirmations
         )
 
+    def try_enqueue_confirmed_deposits(self) -> int:
+        """Queue evidence without allowing outbox failure to kill observation."""
+        try:
+            queued = self.enqueue_confirmed_deposits()
+        except BtcDepositOutboxError as exc:
+            self.store.set_meta_int("outbox_blocked", 1)
+            logger.error("BTC deposit outbox blocked; observation remains active: %s", exc)
+            return 0
+        self.store.set_meta_int("outbox_blocked", 0)
+        return queued
+
     def deliver_outbox(self, *, limit: int = 10) -> int:
         if not self.delivery_enabled or self.outbox is None:
             return 0
         delivered = 0
         for _ in range(max(1, int(limit))):
-            item = self.outbox.claim_next()
+            try:
+                item = self.outbox.claim_next()
+            except BtcDepositOutboxError as exc:
+                self.store.set_meta_int("outbox_blocked", 1)
+                logger.error("BTC deposit outbox blocked; heartbeat remains active: %s", exc)
+                return delivered
             if item is None:
                 break
             try:
@@ -372,6 +517,8 @@ class LocalBitcoinNodeAgent:
                     item.idempotency_key,
                 )
                 break
+        if delivered or self.outbox.counts().get("pending", 0) == 0:
+            self.store.set_meta_int("outbox_blocked", 0)
         return delivered
 
 
@@ -379,19 +526,31 @@ class LocalBitcoinNodeAgent:
         """Backfill blocks missed while the local agent was offline.
 
         Only a bounded recent gap is replayed. A checkpoint reorg or excessive
-        gap fails closed instead of guessing across a pruned boundary.
+        gap fails closed instead of guessing across a pruned boundary. This
+        method never enqueues or delivers deposits; recovery and settlement are
+        deliberately separate phases.
         """
         if self.observer is None:
             return (0, 0)
 
         checkpoint = self.store.checkpoint()
         if not checkpoint:
-            return (0, 0)
+            matched_outputs = self.recover_startup_mempool()
+            self.last_recovery = {
+                "blocks_scanned": 0,
+                "matched_outputs": matched_outputs,
+                "mempool_transactions": matched_outputs,
+            }
+            return (0, matched_outputs)
 
         current_height, _current_hash = self.current_tip()
         previous_height = int(checkpoint["block_height"])
         previous_hash = str(checkpoint["block_hash"]).lower()
         max_blocks = max(1, int(os.getenv("BTC_BACKFILL_MAX_BLOCKS", "144")))
+
+        if self.pruned and self.prune_height and previous_height < self.prune_height:
+            self.store.set_meta_int("observer_reconciliation_required", 1)
+            raise NodeAgentError("btc_checkpoint_below_prune_boundary")
 
         if previous_height > current_height:
             self.store.set_meta_int("observer_reconciliation_required", 1)
@@ -421,8 +580,62 @@ class LocalBitcoinNodeAgent:
             blocks_scanned += 1
 
         self.observer.reconcile_tip()
-        self.enqueue_confirmed_deposits()
+        mempool_matches = self.recover_startup_mempool()
+        matched_outputs += mempool_matches
+        self.last_recovery = {
+            "blocks_scanned": blocks_scanned,
+            "matched_outputs": matched_outputs,
+            "mempool_transactions": mempool_matches,
+        }
         return blocks_scanned, matched_outputs
+
+    def recover_startup_mempool(self) -> int:
+        """Re-observe currently retained mempool transactions after restart.
+
+        A pruned node can safely answer this for transactions still in its
+        mempool. If the bounded snapshot cannot be read completely, the agent
+        records reconciliation-required and refuses checkpoint/settlement
+        advancement rather than claiming coverage it does not have.
+        """
+        if self.observer is None:
+            return 0
+        raw_ids = self.rpc.call("getrawmempool", [False])
+        if not isinstance(raw_ids, list):
+            self.store.set_meta_int("observer_reconciliation_required", 1)
+            raise NodeAgentError("invalid_bitcoin_mempool_snapshot")
+        max_transactions = max(
+            1, int(os.getenv("BTC_STARTUP_MEMPOOL_MAX_TXS", "5000"))
+        )
+        if len(raw_ids) > max_transactions:
+            self.store.set_meta_int("observer_reconciliation_required", 1)
+            raise NodeAgentError("btc_startup_mempool_snapshot_exceeds_limit")
+
+        matched = 0
+        incomplete = False
+        for raw_txid in raw_ids:
+            txid = str(raw_txid).strip().lower()
+            if len(txid) != 64 or any(ch not in "0123456789abcdef" for ch in txid):
+                incomplete = True
+                continue
+            try:
+                raw = self.rpc.call("getrawtransaction", [txid, True])
+            except NodeAgentError:
+                # The transaction may have left the mempool between snapshot
+                # and lookup. Keep the read-only agent alive, but do not claim
+                # complete recovery.
+                incomplete = True
+                continue
+            if not isinstance(raw, dict):
+                incomplete = True
+                continue
+            matched += len(self.observer.observe_decoded_transaction(raw))
+
+        if incomplete:
+            self.store.set_meta_int("observer_reconciliation_required", 1)
+            logger.error(
+                "Startup mempool recovery was incomplete; reconciliation is required"
+            )
+        return matched
 
     def _check_zmq_message_sequence(self, topic: bytes, raw_seq: bytes) -> bool:
         """Return True when Bitcoin Core's per-topic ZMQ sequence has a gap."""
@@ -555,10 +768,21 @@ class LocalBitcoinNodeAgent:
                 raise NodeAgentError("getblock_failed")
             matched = len(self.observer.observe_block(block))
             self.observer.reconcile_tip()
-            self.enqueue_confirmed_deposits()
+            self.try_enqueue_confirmed_deposits()
         sequence = self.store.next_sequence()
-        self.adapter.push_tip(height=height, block_hash=block_hash, sequence=sequence)
-        self.store.save_checkpoint(height, block_hash, observed_at=int(time.time()))
+        self.adapter.push_tip(
+            height=height,
+            block_hash=block_hash,
+            sequence=sequence,
+            status=self.status_snapshot(tip=(height, block_hash)),
+        )
+        if not self.reconciliation_required():
+            self.store.save_checkpoint(height, block_hash, observed_at=int(time.time()))
+        else:
+            logger.warning(
+                "Reconciliation required; block %d observed but checkpoint was not advanced",
+                height,
+            )
         return matched, height, block_hash, sequence
 
     def run_zmq(self) -> None:
@@ -644,7 +868,11 @@ class LocalBitcoinNodeAgent:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Thronos local Bitcoin node observer")
-    parser.add_argument("--once", action="store_true", help="preflight + publish one tip")
+    parser.add_argument(
+        "--once",
+        action="store_true",
+        help="preflight, recover, and publish one tip/heartbeat; exits 2 when degraded",
+    )
     parser.add_argument(
         "--db",
         default=os.getenv("BTC_OBSERVER_DB", "./data/btc_observer.db"),
@@ -692,25 +920,40 @@ def main() -> int:
         )
         return 0
 
-    if args.once:
-        height, _block_hash, sequence = agent.publish_tip()
-        logger.info(
-            "Bitcoin node ready: chain=%s height=%d pruned=%s sequence=%d watched=%d",
-            info["chain"], height, info["pruned"], sequence, len(watch),
+    recovery_error = ""
+    try:
+        blocks_scanned, recovered_matches = agent.recover_from_checkpoint()
+    except (NodeAgentError, BtcObserverError) as exc:
+        recovery_error = str(exc)
+        if not agent.reconciliation_required():
+            raise
+        blocks_scanned = agent.last_recovery["blocks_scanned"]
+        recovered_matches = agent.last_recovery["matched_outputs"]
+        logger.error(
+            "BTC observer entered degraded reconciliation-required mode: %s",
+            exc,
         )
-        return 0
 
-    blocks_scanned, recovered_matches = agent.recover_from_checkpoint()
-    queued = agent.enqueue_confirmed_deposits()
-    height, _block_hash, sequence = agent.publish_tip()
+    queued = agent.try_enqueue_confirmed_deposits()
+    if agent.reconciliation_required():
+        height, _block_hash, sequence = agent.publish_heartbeat()
+    else:
+        height, _block_hash, sequence = agent.publish_tip()
     logger.info(
-        "Bitcoin node ready: chain=%s height=%d pruned=%s sequence=%d watched=%d backfill_blocks=%d backfill_matches=%d outbox_queued=%d delivery_enabled=%s",
+        "Bitcoin node status: chain=%s height=%d pruned=%s sequence=%d watched=%d backfill_blocks=%d backfill_matches=%d outbox_queued=%d delivery_enabled=%s mode=%s checkpoint_lag=%s recovery_error=%s",
         info["chain"], height, info["pruned"], sequence, len(watch),
         blocks_scanned, recovered_matches, queued, agent.delivery_enabled,
+        agent.status_snapshot(tip=(height, _block_hash))["mode"],
+        agent.status_snapshot(tip=(height, _block_hash))["checkpoint_lag"],
+        recovery_error or "none",
     )
+    if args.once:
+        mode = agent.status_snapshot(tip=(height, _block_hash))["mode"]
+        return 2 if mode != "healthy" or recovery_error else 0
     agent.run_zmq()
     return 0
 
 
 if __name__ == "__main__":
     raise SystemExit(main())
+

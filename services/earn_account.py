@@ -10,7 +10,9 @@ Email/password Earn Account with:
   - CPX receipt storage with idempotent postback handling
   - Balance excludes pending entries
 
-No wallet required. No auto-mint. No BTC payout. No L2E/THR mixing.
+No wallet required. No auto-mint. External BTC cashout is feature-flagged;
+this process only reserves/account-audits and never signs or broadcasts.
+No L2E/THR mixing.
 """
 from __future__ import annotations
 
@@ -36,9 +38,135 @@ _THC_SCALE = Decimal("0.000001")
 _BTC_EXTERNAL_CASHOUT_MIN_THC = Decimal("100000.000000")
 _BTC_EXTERNAL_FEE_BPS_MIN = 800
 _BTC_EXTERNAL_FEE_BPS_MAX = 1800
-_BTC_ADDRESS_RE = re.compile(
-    r"^(?:1[a-km-zA-HJ-NP-Z1-9]{25,34}|3[a-km-zA-HJ-NP-Z1-9]{25,34}|bc1[a-zA-HJ-NP-Z0-9]{25,90})$"
-)
+_BTC_ADDRESS_RE = re.compile(r"^(?:[13][a-km-zA-HJ-NP-Z1-9]{25,34}|bc1[02-9ac-hj-np-z]{11,87})$")
+_BTC_BECH32_CHARSET = "qpzry9x8gf2tvdw0s3jn54khce6mua7l"
+_BTC_BECH32M_CONST = 0x2BC830A3
+_BTC_BASE58_ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+
+
+def _btc_base58check_valid(address: str) -> bool:
+    try:
+        value = 0
+        for char in address:
+            value = value * 58 + _BTC_BASE58_ALPHABET.index(char)
+        raw = value.to_bytes((value.bit_length() + 7) // 8, "big")
+        leading = len(address) - len(address.lstrip("1"))
+        raw = b"\x00" * leading + raw
+        if len(raw) != 25:
+            return False
+        payload, checksum = raw[:-4], raw[-4:]
+        return payload[0] in (0, 5) and hashlib.sha256(hashlib.sha256(payload).digest()).digest()[:4] == checksum
+    except (ValueError, IndexError):
+        return False
+
+
+def _btc_bech32_polymod(values: list[int]) -> int:
+    generators = (0x3B6A57B2, 0x26508E6D, 0x1EA119FA, 0x3D4233DD, 0x2A1462B3)
+    chk = 1
+    for value in values:
+        top = chk >> 25
+        chk = ((chk & 0x1FFFFFF) << 5) ^ value
+        for bit, generator in enumerate(generators):
+            if (top >> bit) & 1:
+                chk ^= generator
+    return chk
+
+
+def _btc_bech32_hrp_expand(hrp: str) -> list[int]:
+    return [ord(char) >> 5 for char in hrp] + [0] + [ord(char) & 31 for char in hrp]
+
+
+def _btc_bech32_valid(address: str) -> bool:
+    if not (address == address.lower() or address == address.upper()):
+        return False
+    address = address.lower()
+    if not address.startswith("bc1") or len(address) > 90:
+        return False
+    separator = address.rfind("1")
+    if separator < 1 or separator + 7 > len(address):
+        return False
+    hrp, data_part = address[:separator], address[separator + 1:]
+    if hrp != "bc":
+        return False
+    try:
+        data = [_BTC_BECH32_CHARSET.index(char) for char in data_part]
+    except ValueError:
+        return False
+    checksum = _btc_bech32_polymod(_btc_bech32_hrp_expand(hrp) + data)
+    if checksum not in (1, _BTC_BECH32M_CONST):
+        return False
+    witness_version = data[0]
+    if witness_version > 16:
+        return False
+    payload = data[1:-6]
+    acc = 0
+    bits = 0
+    decoded = bytearray()
+    for value in payload:
+        acc = (acc << 5) | value
+        bits += 5
+        while bits >= 8:
+            bits -= 8
+            decoded.append((acc >> bits) & 0xff)
+    if bits >= 5 or (bits and ((acc << (8 - bits)) & 0xff)):
+        return False
+    if not 2 <= len(decoded) <= 40:
+        return False
+    if witness_version == 0:
+        return checksum == 1 and len(decoded) in (20, 32)
+    return checksum == _BTC_BECH32M_CONST
+
+
+def _btc_cashout_address_is_mainnet(address: str) -> bool:
+    return bool(_BTC_ADDRESS_RE.fullmatch(address)) and (
+        (address[0] in "13" and _btc_base58check_valid(address))
+        or (address.startswith("bc1") and _btc_bech32_valid(address))
+    )
+
+
+def _env_flag(name: str, default: bool = False) -> bool:
+    return os.getenv(name, "1" if default else "0").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _env_decimal(name: str, default: str) -> Decimal:
+    try:
+        value = Decimal(os.getenv(name, default)).quantize(_THC_SCALE)
+        if not value.is_finite():
+            raise ValueError
+        return value
+    except (InvalidOperation, ValueError):
+        raise EarnError(f"invalid_{name.lower()}")
+
+
+def _btc_cashout_config() -> dict[str, Any]:
+    try:
+        fee_bps = int(os.getenv("EARN_BTC_CASHOUT_FEE_BPS", str(_BTC_EXTERNAL_FEE_BPS_MIN)))
+        network_fee_sat = int(os.getenv("EARN_BTC_CASHOUT_NETWORK_FEE_SAT", "0"))
+        max_open_requests = int(os.getenv("EARN_BTC_CASHOUT_MAX_OPEN_REQUESTS", "0"))
+        quote_ttl_seconds = int(os.getenv("EARN_BTC_CASHOUT_QUOTE_TTL_SECONDS", "300"))
+    except (TypeError, ValueError) as exc:
+        raise EarnError("invalid_btc_cashout_configuration") from exc
+    if not _BTC_EXTERNAL_FEE_BPS_MIN <= fee_bps <= _BTC_EXTERNAL_FEE_BPS_MAX:
+        raise EarnError("btc_cashout_fee_out_of_bounds")
+    min_thc = _env_decimal("EARN_BTC_CASHOUT_MIN_THC", str(_BTC_EXTERNAL_CASHOUT_MIN_THC))
+    max_thc = _env_decimal("EARN_BTC_CASHOUT_MAX_THC", "500000.000000")
+    sat_per_thc = _env_decimal("EARN_BTC_CASHOUT_SAT_PER_THC", "0.000000")
+    if min_thc <= 0 or max_thc < min_thc or sat_per_thc < 0 or network_fee_sat < 0 or max_open_requests < 0:
+        raise EarnError("invalid_btc_cashout_configuration")
+    return {
+        "enabled": _env_flag("EARN_BTC_EXTERNAL_CASHOUT_ENABLED"),
+        "automatic_payout_enabled": _env_flag("EARN_BTC_AUTOMATIC_PAYOUT_ENABLED"),
+        "min_thc": min_thc,
+        "max_thc": max_thc,
+        "daily_max_thc": _env_decimal("EARN_BTC_CASHOUT_DAILY_MAX_THC", "0.000000"),
+        "max_open_requests": max_open_requests,
+        "fee_bps": fee_bps,
+        "sat_per_thc": sat_per_thc,
+        "network_fee_sat": network_fee_sat,
+        "quote_ttl_seconds": max(60, min(quote_ttl_seconds, 3600)),
+        "require_email_verified": _env_flag("EARN_BTC_CASHOUT_REQUIRE_EMAIL_VERIFIED", True),
+        "require_reserve_attestation": _env_flag("EARN_BTC_CASHOUT_REQUIRE_RESERVE_ATTESTATION", True),
+    }
 _STAKING_FEE_BPS = 9  # Owner-approved 0.09% per stake/unstake, 2026-11-10.
 _STAKING_FEE_POLICY = "earn-stake-fee-v1"
 _STAKING_FEE_RESERVE = "pythia_thc_staking_fee_reserve"
@@ -227,12 +355,15 @@ def _validate_password(password: str) -> str:
 class EarnAccountStore:
     """SQLite-backed account-first Earn store."""
 
-    def __init__(self, db_path: str, identity_key: str, settlement_adapter=None):
+    def __init__(self, db_path: str, identity_key: str, settlement_adapter=None, btc_reserve_verifier=None):
         if not identity_key or identity_key == "CHANGE_ME":
             raise EarnError("earn_identity_key_not_configured")
         self.db_path = db_path
         self._identity_key = identity_key.encode("utf-8")
         self._settlement_adapter = settlement_adapter
+        # This is deliberately an injected, read-only verifier.  The Earn web
+        # process must never receive Bitcoin private material or a signer.
+        self._btc_reserve_verifier = btc_reserve_verifier
         Path(db_path).parent.mkdir(parents=True, exist_ok=True)
         self._init_db()
 
@@ -942,6 +1073,68 @@ class EarnAccountStore:
             ):
                 if column not in existing:
                     con.execute(f"ALTER TABLE thc_ledger ADD COLUMN {column} {definition}")
+            # Public wallet-optional BTC cashout lifecycle metadata.  The
+            # original `state` column remains the settlement/reservation
+            # compatibility state used by existing internal callers; the
+            # lifecycle column is the user/operator-facing state machine.
+            cashout_cols = {
+                row[1] for row in con.execute("PRAGMA table_info(earn_external_btc_cashouts)")
+            }
+            for column, definition in (
+                ("network_fee_sat", "INTEGER NOT NULL DEFAULT 0"),
+                ("lifecycle_state", "TEXT NOT NULL DEFAULT 'funds_reserved'"),
+                ("requested_at", "INTEGER"),
+                ("validated_at", "INTEGER"),
+                ("reserved_at", "INTEGER"),
+                ("approved_at", "INTEGER"),
+                ("signing_started_at", "INTEGER"),
+                ("broadcast_at", "INTEGER"),
+                ("confirming_at", "INTEGER"),
+                ("completed_at", "INTEGER"),
+                ("reserve_verified_sats", "INTEGER"),
+                ("reserve_verification_ref", "TEXT"),
+                ("reserve_verified_at", "INTEGER"),
+            ):
+                if column not in cashout_cols:
+                    con.execute(
+                        f"ALTER TABLE earn_external_btc_cashouts ADD COLUMN {column} {definition}"
+                    )
+            con.executescript("""
+                CREATE TABLE IF NOT EXISTS earn_external_btc_quotes (
+                    quote_ref          TEXT PRIMARY KEY,
+                    earn_user_id       TEXT NOT NULL REFERENCES earn_accounts(earn_user_id),
+                    gross_thc          TEXT NOT NULL,
+                    fee_bps             INTEGER NOT NULL,
+                    fee_thc             TEXT NOT NULL,
+                    net_thc             TEXT NOT NULL,
+                    sat_per_thc         TEXT NOT NULL,
+                    network_fee_sat    INTEGER NOT NULL,
+                    btc_amount_sat     INTEGER NOT NULL,
+                    status              TEXT NOT NULL DEFAULT 'issued' CHECK (
+                        status IN ('issued', 'consumed', 'expired', 'cancelled')
+                    ),
+                    expires_at          INTEGER NOT NULL,
+                    created_at          INTEGER NOT NULL,
+                    consumed_at         INTEGER
+                );
+                CREATE INDEX IF NOT EXISTS idx_earn_external_btc_quotes_user
+                    ON earn_external_btc_quotes(earn_user_id, created_at DESC);
+
+                CREATE TABLE IF NOT EXISTS earn_external_btc_cashout_audit (
+                    audit_id            TEXT PRIMARY KEY,
+                    cashout_id          TEXT NOT NULL REFERENCES earn_external_btc_cashouts(cashout_id),
+                    event_ref           TEXT NOT NULL UNIQUE,
+                    event_type          TEXT NOT NULL,
+                    from_state          TEXT,
+                    to_state            TEXT NOT NULL,
+                    actor_type          TEXT NOT NULL,
+                    actor_ref           TEXT NOT NULL,
+                    details             TEXT NOT NULL DEFAULT '{}',
+                    created_at          INTEGER NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_earn_external_btc_cashout_audit
+                    ON earn_external_btc_cashout_audit(cashout_id, created_at, audit_id);
+            """)
             con.commit()
             con.execute("BEGIN IMMEDIATE")
             # Apply the newly authorized internal policy only to verified,
@@ -1640,10 +1833,18 @@ class EarnAccountStore:
                 "SELECT amount FROM earn_thc_debits WHERE earn_user_id = ?",
                 (earn_user_id,),
             ).fetchall()
+            external_withdrawal_rows = con.execute(
+                """SELECT gross_thc FROM earn_external_btc_cashouts
+                   WHERE earn_user_id=? AND state='settled'""",
+                (earn_user_id,),
+            ).fetchall()
             reserved_thc = self._active_thc_reservations_in_tx(con, earn_user_id)
         staked_thc = sum((Decimal(r["amount"]) for r in staked_rows), Decimal(0))
         staking_fees = sum((Decimal(r["amount"]) for r in fee_rows), Decimal(0))
         spent_thc = sum((Decimal(r["amount"]) for r in debit_rows), Decimal(0))
+        external_withdrawn = sum(
+            (Decimal(r["gross_thc"]) for r in external_withdrawal_rows), Decimal(0)
+        )
         by_state: dict[str, Decimal] = {}
         earliest_clears: int | None = None
         earliest_hold: int | None = None
@@ -1670,6 +1871,7 @@ class EarnAccountStore:
             "pending": str(pending.quantize(_THC_SCALE)),
             "total_earned": str((confirmed + payable + paid).quantize(_THC_SCALE)),
             "paid_out": str(paid.quantize(_THC_SCALE)),
+            "withdrawn": str((paid + external_withdrawn).quantize(_THC_SCALE)),
             "staked": str(staked_thc.quantize(_THC_SCALE)),
             "reserved": str(reserved_thc.quantize(_THC_SCALE)),
             "spent": str(spent_thc.quantize(_THC_SCALE)),
@@ -2115,7 +2317,7 @@ class EarnAccountStore:
     @staticmethod
     def _btc_cashout_address(address: str) -> str:
         address = (address or "").strip()
-        if not _BTC_ADDRESS_RE.fullmatch(address):
+        if not _btc_cashout_address_is_mainnet(address):
             raise EarnError("invalid_btc_cashout_address")
         return address
 
@@ -2129,6 +2331,294 @@ class EarnAccountStore:
         except ValueError as exc:
             raise EarnError("invalid_btc_cashout_txid") from exc
         return txid
+
+    @staticmethod
+    def _cashout_audit_in_tx(
+        con: sqlite3.Connection,
+        cashout_id: str,
+        *,
+        event_type: str,
+        from_state: str | None,
+        to_state: str,
+        actor_type: str,
+        actor_ref: str,
+        details: dict[str, Any] | None = None,
+    ) -> None:
+        event_ref = f"{cashout_id}:{event_type}:{to_state}"
+        con.execute(
+            """INSERT OR IGNORE INTO earn_external_btc_cashout_audit
+               (audit_id, cashout_id, event_ref, event_type, from_state,
+                to_state, actor_type, actor_ref, details, created_at)
+               VALUES (?,?,?,?,?,?,?,?,?,?)""",
+            (
+                "ecba_" + secrets.token_urlsafe(16), cashout_id, event_ref,
+                event_type, from_state, to_state, actor_type, actor_ref,
+                json.dumps(details or {}, sort_keys=True, separators=(",", ":")),
+                int(time.time()),
+            ),
+        )
+
+    @staticmethod
+    def _cashout_decimal(value: object, *, field: str) -> Decimal:
+        try:
+            parsed = Decimal(str(value)).quantize(_THC_SCALE)
+            if not parsed.is_finite() or parsed < 0:
+                raise ValueError
+            return parsed
+        except (InvalidOperation, TypeError, ValueError) as exc:
+            raise EarnError(f"invalid_{field}") from exc
+
+    def external_btc_cashout_config(self) -> dict[str, Any]:
+        config = _btc_cashout_config()
+        return {
+            "enabled": config["enabled"],
+            "automatic_payout_enabled": False,
+            "currency": "THC",
+            "minimum_thc": str(config["min_thc"]),
+            "maximum_thc": str(config["max_thc"]),
+            "fee_bps": config["fee_bps"],
+            "fee_percent": str((Decimal(config["fee_bps"]) / 100).quantize(Decimal("0.01"))),
+            "sat_per_thc_configured": config["sat_per_thc"] > 0,
+            "network_fee_sat": config["network_fee_sat"],
+            "quote_ttl_seconds": config["quote_ttl_seconds"],
+            "require_email_verified": config["require_email_verified"],
+            "reserve_attestation_required": config["require_reserve_attestation"],
+            "mainnet_only": True,
+            "wallet_required": False,
+        }
+
+    def issue_external_btc_quote(
+        self, earn_user_id: str, *, gross_thc: str,
+    ) -> dict[str, Any]:
+        config = _btc_cashout_config()
+        if not config["enabled"]:
+            raise EarnError("btc_cashout_not_enabled")
+        gross = self._cashout_decimal(gross_thc, field="btc_cashout_amount")
+        if gross < config["min_thc"]:
+            raise EarnError("btc_cashout_minimum_not_met")
+        if gross > config["max_thc"]:
+            raise EarnError("btc_cashout_maximum_exceeded")
+        if config["sat_per_thc"] <= 0:
+            raise EarnError("btc_cashout_rate_not_configured")
+        fee = (gross * Decimal(config["fee_bps"]) / Decimal(10_000)).quantize(
+            _THC_SCALE, rounding=ROUND_UP,
+        )
+        net = (gross - fee).quantize(_THC_SCALE)
+        btc_amount_sat = int((net * config["sat_per_thc"]).to_integral_value(rounding=ROUND_DOWN))
+        btc_amount_sat -= config["network_fee_sat"]
+        if btc_amount_sat <= 0:
+            raise EarnError("btc_cashout_net_amount_invalid")
+        now = int(time.time())
+        quote_ref = "ebq_" + secrets.token_urlsafe(18)
+        expires_at = now + config["quote_ttl_seconds"]
+        with self._tx() as con:
+            if not con.execute(
+                "SELECT 1 FROM earn_accounts WHERE earn_user_id=?", (earn_user_id,),
+            ).fetchone():
+                raise EarnError("unknown_earn_user")
+            con.execute(
+                """INSERT INTO earn_external_btc_quotes
+                   (quote_ref, earn_user_id, gross_thc, fee_bps, fee_thc,
+                    net_thc, sat_per_thc, network_fee_sat, btc_amount_sat,
+                    status, expires_at, created_at)
+                   VALUES (?,?,?,?,?,?,?,?,?,'issued',?,?)""",
+                (
+                    quote_ref, earn_user_id, str(gross), config["fee_bps"],
+                    str(fee), str(net), str(config["sat_per_thc"]),
+                    config["network_fee_sat"], btc_amount_sat, expires_at, now,
+                ),
+            )
+        return {
+            "quote_ref": quote_ref,
+            "gross_thc": str(gross),
+            "fee_bps": config["fee_bps"],
+            "fee_thc": str(fee),
+            "net_thc": str(net),
+            "sat_per_thc": str(config["sat_per_thc"]),
+            "network_fee_sat": config["network_fee_sat"],
+            "btc_amount_sat": btc_amount_sat,
+            "expires_at": expires_at,
+            "wallet_required": False,
+        }
+
+    def _reserve_snapshot(self) -> dict[str, Any] | None:
+        if self._btc_reserve_verifier is None:
+            raise EarnError("btc_reserve_verifier_required")
+        try:
+            snapshot = self._btc_reserve_verifier.snapshot()
+            if isinstance(snapshot, dict):
+                confirmed_sats = int(snapshot.get("confirmed_sats", -1))
+                observed_at = int(snapshot.get("observed_at", int(time.time())))
+                source = str(snapshot.get("source", "reserve-verifier"))
+            else:
+                confirmed_sats = int(getattr(snapshot, "confirmed_sats"))
+                observed_at = int(getattr(snapshot, "observed_at", int(time.time())))
+                source = str(getattr(snapshot, "source", "reserve-verifier"))
+        except Exception as exc:
+            raise EarnError("btc_reserve_unavailable") from exc
+        if confirmed_sats < 0:
+            raise EarnError("btc_reserve_invalid")
+        return {"confirmed_sats": confirmed_sats, "observed_at": observed_at, "source": source}
+
+    def request_external_btc_cashout(
+        self,
+        earn_user_id: str,
+        *,
+        quote_ref: str,
+        btc_address: str,
+        idempotency_key: str,
+        confirm: bool,
+    ) -> dict[str, Any]:
+        config = _btc_cashout_config()
+        if not config["enabled"]:
+            raise EarnError("btc_cashout_not_enabled")
+        if not confirm:
+            raise EarnError("btc_cashout_confirmation_required")
+        if not idempotency_key or len(idempotency_key) > 160:
+            raise EarnError("cashout_idempotency_key_required")
+        if not quote_ref or len(quote_ref) > 200:
+            raise EarnError("cashout_quote_ref_required")
+        address = self._btc_cashout_address(btc_address)
+        # Idempotent retries must not re-query the reserve or create a new
+        # external dependency call.  Recheck the same key inside the write
+        # transaction below to close the race with a concurrent first request.
+        existing_con = sqlite3.connect(self.db_path, timeout=15)
+        existing_con.row_factory = sqlite3.Row
+        try:
+            existing = existing_con.execute(
+                "SELECT * FROM earn_external_btc_cashouts WHERE earn_user_id=? AND idempotency_key=?",
+                (earn_user_id, idempotency_key),
+            ).fetchone()
+        finally:
+            existing_con.close()
+        if existing:
+            if existing["btc_address"] != address or existing["quote_ref"] != quote_ref:
+                raise EarnError("cashout_idempotency_conflict")
+            return dict(existing)
+        reserve = self._reserve_snapshot() if config["require_reserve_attestation"] else None
+        now = int(time.time())
+        with self._tx() as con:
+            existing = con.execute(
+                "SELECT * FROM earn_external_btc_cashouts WHERE earn_user_id=? AND idempotency_key=?",
+                (earn_user_id, idempotency_key),
+            ).fetchone()
+            if existing:
+                if existing["btc_address"] != address or existing["quote_ref"] != quote_ref:
+                    raise EarnError("cashout_idempotency_conflict")
+                return dict(existing)
+            user = con.execute(
+                "SELECT email_verified FROM earn_accounts WHERE earn_user_id=?", (earn_user_id,),
+            ).fetchone()
+            if not user:
+                raise EarnError("unknown_earn_user")
+            if config["require_email_verified"] and not bool(user["email_verified"]):
+                raise EarnError("identity_verification_required")
+            quote = con.execute(
+                "SELECT * FROM earn_external_btc_quotes WHERE quote_ref=? AND earn_user_id=?",
+                (quote_ref, earn_user_id),
+            ).fetchone()
+            if not quote:
+                raise EarnError("btc_cashout_quote_not_found")
+            if quote["status"] != "issued" or int(quote["expires_at"]) < now:
+                raise EarnError("btc_cashout_quote_expired")
+            gross = Decimal(quote["gross_thc"])
+            if gross < config["min_thc"] or gross > config["max_thc"]:
+                raise EarnError("btc_cashout_quote_invalid")
+            if config["max_open_requests"] > 0:
+                open_count = con.execute(
+                    """SELECT COUNT(*) AS count FROM earn_external_btc_cashouts
+                       WHERE earn_user_id=? AND state IN ('reserved','settling','needs_reconciliation')""",
+                    (earn_user_id,),
+                ).fetchone()["count"]
+                if int(open_count) >= config["max_open_requests"]:
+                    raise EarnError("btc_cashout_open_limit_exceeded")
+            if config["daily_max_thc"] > 0:
+                daily_rows = con.execute(
+                    """SELECT gross_thc FROM earn_external_btc_cashouts
+                       WHERE earn_user_id=? AND created_at>=? AND state != 'released'""",
+                    (earn_user_id, now - 86400),
+                ).fetchall()
+                daily = sum((Decimal(row["gross_thc"]) for row in daily_rows), Decimal(0))
+                if daily + gross > config["daily_max_thc"]:
+                    raise EarnError("btc_cashout_daily_limit_exceeded")
+            available = self._available_thc_for_staking(con, earn_user_id)
+            if available < gross:
+                raise EarnError("insufficient_thc_balance")
+            if reserve is not None:
+                outstanding = con.execute(
+                    """SELECT COALESCE(SUM(btc_amount_sat + COALESCE(network_fee_sat,0)),0) AS sats
+                       FROM earn_external_btc_cashouts
+                       WHERE state IN ('reserved','settling','needs_reconciliation')""",
+                ).fetchone()["sats"]
+                required = int(quote["btc_amount_sat"]) + int(quote["network_fee_sat"])
+                if int(reserve["confirmed_sats"]) - int(outstanding) < required:
+                    raise EarnError("btc_reserve_insufficient")
+            cashout_id = "ecb_" + secrets.token_urlsafe(18)
+            reservation_id = "thcr_" + secrets.token_urlsafe(18)
+            con.execute(
+                """INSERT INTO earn_thc_reservations
+                   (reservation_id, earn_user_id, reservation_type, amount,
+                    state, source_ref, idempotency_key, created_at, updated_at)
+                   VALUES (?,?,?,?, 'reserved', ?,?,?,?)""",
+                (reservation_id, earn_user_id, "cashout", str(gross), cashout_id, idempotency_key, now, now),
+            )
+            con.execute(
+                """INSERT INTO earn_external_btc_cashouts
+                   (cashout_id, earn_user_id, reservation_id, btc_address,
+                    gross_thc, fee_bps, fee_thc, net_thc, btc_amount_sat,
+                    network_fee_sat, quote_ref, state, idempotency_key,
+                    created_at, updated_at, lifecycle_state, requested_at,
+                    validated_at, reserved_at, reserve_verified_sats,
+                    reserve_verification_ref, reserve_verified_at)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,'reserved',?,?,?,?,?,?,?,?,?,?)""",
+                (
+                    cashout_id, earn_user_id, reservation_id, address,
+                    quote["gross_thc"], quote["fee_bps"], quote["fee_thc"],
+                    quote["net_thc"], quote["btc_amount_sat"], quote["network_fee_sat"],
+                    quote_ref, idempotency_key, now, now, "funds_reserved", now,
+                    now, now, reserve["confirmed_sats"] if reserve else None,
+                    reserve["source"] if reserve else None, reserve["observed_at"] if reserve else None,
+                ),
+            )
+            con.execute(
+                "UPDATE earn_external_btc_quotes SET status='consumed', consumed_at=? WHERE quote_ref=?",
+                (now, quote_ref),
+            )
+            self._cashout_audit_in_tx(
+                con, cashout_id, event_type="requested", from_state=None,
+                to_state="requested", actor_type="earn_user", actor_ref=earn_user_id,
+                details={"quote_ref": quote_ref},
+            )
+            self._cashout_audit_in_tx(
+                con, cashout_id, event_type="validated", from_state="requested",
+                to_state="validated", actor_type="earn_policy", actor_ref="earn-cashout-v1",
+                details={"mainnet_address": True, "email_verified_required": config["require_email_verified"]},
+            )
+            self._cashout_audit_in_tx(
+                con, cashout_id, event_type="funds_reserved", from_state="validated",
+                to_state="funds_reserved", actor_type="earn_ledger", actor_ref=reservation_id,
+                details={"gross_thc": quote["gross_thc"], "btc_amount_sat": quote["btc_amount_sat"]},
+            )
+            return dict(con.execute(
+                "SELECT * FROM earn_external_btc_cashouts WHERE cashout_id=?", (cashout_id,),
+            ).fetchone())
+
+    def external_btc_cashout_audit(self, earn_user_id: str, cashout_id: str) -> list[dict[str, Any]]:
+        with self._tx() as con:
+            owner = con.execute(
+                "SELECT 1 FROM earn_external_btc_cashouts WHERE cashout_id=? AND earn_user_id=?",
+                (cashout_id, earn_user_id),
+            ).fetchone()
+            if not owner:
+                raise EarnError("btc_cashout_not_found")
+            rows = con.execute(
+                """SELECT event_ref, event_type, from_state, to_state, actor_type,
+                          actor_ref, details, created_at
+                   FROM earn_external_btc_cashout_audit
+                   WHERE cashout_id=? ORDER BY created_at, rowid""",
+                (cashout_id,),
+            ).fetchall()
+            return [dict(row) for row in rows]
 
     def create_external_btc_cashout(
         self,
@@ -2240,7 +2730,18 @@ class EarnAccountStore:
                 raise EarnError("cashout_reservation_not_settleable")
             con.execute(
                 """UPDATE earn_external_btc_cashouts SET state='settling', updated_at=?
-                   WHERE cashout_id=?""", (now, cashout_id),
+                   , lifecycle_state='signing_pending', approved_at=COALESCE(approved_at,?),
+                   signing_started_at=COALESCE(signing_started_at,?)
+                   WHERE cashout_id=?""", (now, now, now, cashout_id),
+            )
+            previous = row["lifecycle_state"] or "funds_reserved"
+            self._cashout_audit_in_tx(
+                con, cashout_id, event_type="approved", from_state=previous,
+                to_state="approved", actor_type="settlement_coordinator", actor_ref="internal",
+            )
+            self._cashout_audit_in_tx(
+                con, cashout_id, event_type="signing_pending", from_state="approved",
+                to_state="signing_pending", actor_type="payout_service", actor_ref="restricted-signer",
             )
             return dict(con.execute(
                 "SELECT * FROM earn_external_btc_cashouts WHERE cashout_id=?", (cashout_id,),
@@ -2265,8 +2766,15 @@ class EarnAccountStore:
                 raise EarnError("invalid_btc_cashout_transition")
             con.execute(
                 """UPDATE earn_external_btc_cashouts
-                   SET state='needs_reconciliation', btc_txid=COALESCE(?, btc_txid), updated_at=?
+                   SET state='needs_reconciliation', lifecycle_state='reconciliation_required',
+                       btc_txid=COALESCE(?, btc_txid), updated_at=?
                    WHERE cashout_id=?""", (txid, now, cashout_id),
+            )
+            self._cashout_audit_in_tx(
+                con, cashout_id, event_type="reconciliation_required",
+                from_state=row["lifecycle_state"] or "signing_pending",
+                to_state="reconciliation_required", actor_type="settlement_coordinator",
+                actor_ref="uncertain-broadcast", details={"btc_txid": txid},
             )
             return dict(con.execute(
                 "SELECT * FROM earn_external_btc_cashouts WHERE cashout_id=?", (cashout_id,),
@@ -2336,9 +2844,25 @@ class EarnAccountStore:
                 raise EarnError("cashout_reservation_not_settleable")
             con.execute(
                 """UPDATE earn_external_btc_cashouts
-                   SET state='settled', btc_txid=?, verification_ref=?, settled_at=?, updated_at=?
+                   SET state='settled', lifecycle_state='completed', btc_txid=?,
+                       verification_ref=?, settled_at=?, completed_at=?, confirming_at=?,
+                       broadcast_at=COALESCE(broadcast_at,?), updated_at=?
                    WHERE cashout_id=?""",
-                (txid, f"btc-node:{txid}", now, now, cashout_id),
+                (txid, f"btc-node:{txid}", now, now, now, now, now, cashout_id),
+            )
+            previous = row["lifecycle_state"] or "signing_pending"
+            self._cashout_audit_in_tx(
+                con, cashout_id, event_type="broadcast", from_state=previous,
+                to_state="broadcast", actor_type="payout_service", actor_ref="restricted-signer",
+                details={"btc_txid": txid},
+            )
+            self._cashout_audit_in_tx(
+                con, cashout_id, event_type="confirming", from_state="broadcast",
+                to_state="confirming", actor_type="btc_observer", actor_ref="read-only-verifier",
+            )
+            self._cashout_audit_in_tx(
+                con, cashout_id, event_type="completed", from_state="confirming",
+                to_state="completed", actor_type="btc_observer", actor_ref=f"btc-node:{txid}",
             )
             return dict(con.execute(
                 "SELECT * FROM earn_external_btc_cashouts WHERE cashout_id=?", (cashout_id,),
@@ -2368,8 +2892,98 @@ class EarnAccountStore:
                 raise EarnError("cashout_reservation_not_releasable")
             con.execute(
                 """UPDATE earn_external_btc_cashouts
-                   SET state='released', released_at=?, updated_at=? WHERE cashout_id=?""",
+                   SET state='released', lifecycle_state='cancelled', released_at=?, updated_at=?
+                   WHERE cashout_id=?""",
                 (now, now, cashout_id),
+            )
+            self._cashout_audit_in_tx(
+                con, cashout_id, event_type="cancelled",
+                from_state=row["lifecycle_state"] or "funds_reserved", to_state="cancelled",
+                actor_type="earn_user", actor_ref=earn_user_id,
+            )
+            return dict(con.execute(
+                "SELECT * FROM earn_external_btc_cashouts WHERE cashout_id=?", (cashout_id,),
+            ).fetchone())
+
+    def reject_external_btc_cashout(
+        self, earn_user_id: str, cashout_id: str, *, reason: str,
+    ) -> dict[str, Any]:
+        """Reject and release a request before restricted-signer handoff."""
+        reason = str(reason or "").strip()[:500]
+        if not reason:
+            raise EarnError("cashout_rejection_reason_required")
+        now = int(time.time())
+        with self._tx() as con:
+            row = con.execute(
+                "SELECT * FROM earn_external_btc_cashouts WHERE cashout_id=? AND earn_user_id=?",
+                (cashout_id, earn_user_id),
+            ).fetchone()
+            if not row:
+                raise EarnError("btc_cashout_not_found")
+            if row["lifecycle_state"] == "rejected":
+                return dict(row)
+            if row["state"] != "reserved":
+                raise EarnError("btc_cashout_reconciliation_required")
+            changed = con.execute(
+                """UPDATE earn_thc_reservations SET state='released', updated_at=?, released_at=?
+                   WHERE reservation_id=? AND earn_user_id=? AND state='reserved'""",
+                (now, now, row["reservation_id"], earn_user_id),
+            )
+            if changed.rowcount != 1:
+                raise EarnError("cashout_reservation_not_releasable")
+            con.execute(
+                """UPDATE earn_external_btc_cashouts
+                   SET state='released', lifecycle_state='rejected', released_at=?, updated_at=?
+                   WHERE cashout_id=?""",
+                (now, now, cashout_id),
+            )
+            self._cashout_audit_in_tx(
+                con, cashout_id, event_type="rejected",
+                from_state=row["lifecycle_state"] or "funds_reserved", to_state="rejected",
+                actor_type="compliance_operator", actor_ref="internal",
+                details={"reason": reason},
+            )
+            return dict(con.execute(
+                "SELECT * FROM earn_external_btc_cashouts WHERE cashout_id=?", (cashout_id,),
+            ).fetchone())
+
+    def fail_external_btc_cashout(
+        self, earn_user_id: str, cashout_id: str, *, reason: str,
+    ) -> dict[str, Any]:
+        """Record a known pre-sign failure; never free post-handoff funds."""
+        reason = str(reason or "").strip()[:500]
+        if not reason:
+            raise EarnError("cashout_failure_reason_required")
+        now = int(time.time())
+        with self._tx() as con:
+            row = con.execute(
+                "SELECT * FROM earn_external_btc_cashouts WHERE cashout_id=? AND earn_user_id=?",
+                (cashout_id, earn_user_id),
+            ).fetchone()
+            if not row:
+                raise EarnError("btc_cashout_not_found")
+            if row["lifecycle_state"] == "failed":
+                return dict(row)
+            if row["state"] != "reserved":
+                raise EarnError("btc_cashout_reconciliation_required")
+            changed = con.execute(
+                """UPDATE earn_thc_reservations SET state='released', updated_at=?, released_at=?
+                   WHERE reservation_id=? AND earn_user_id=? AND state='reserved'""",
+                (now, now, row["reservation_id"], earn_user_id),
+            )
+            if changed.rowcount != 1:
+                raise EarnError("cashout_reservation_not_releasable")
+            con.execute(
+                """UPDATE earn_external_btc_cashouts
+                   SET state='released', lifecycle_state='failed', released_at=?, updated_at=?
+                   WHERE cashout_id=?""",
+                (now, now, cashout_id),
+            )
+            self._cashout_audit_in_tx(
+                con, cashout_id, event_type="failed",
+                from_state=row["lifecycle_state"] or "funds_reserved", to_state="failed",
+                actor_type="settlement_coordinator", actor_ref="internal",
+                details={"reason": reason},
             )
             return dict(con.execute(
                 "SELECT * FROM earn_external_btc_cashouts WHERE cashout_id=?", (cashout_id,),
@@ -6760,6 +7374,106 @@ def register_earn_account_routes(
             return jsonify(ok=False, error="earn_auth_required"), 401
         entries = store.thc_history(user["earn_user_id"])
         return jsonify(ok=True, entries=entries)
+
+    @app.get("/api/earn/btc-cashout/config")
+    def earn_btc_cashout_config():
+        try:
+            config = store.external_btc_cashout_config()
+        except EarnError as exc:
+            return jsonify(ok=False, error=str(exc)), 503
+        return jsonify(ok=True, **config)
+
+    @app.post("/api/earn/btc-cashout/quote")
+    def earn_btc_cashout_quote():
+        user, _ = _current_user()
+        if not user:
+            return jsonify(ok=False, error="earn_auth_required"), 401
+        data = request.get_json(silent=True) or {}
+        try:
+            quote = store.issue_external_btc_quote(
+                user["earn_user_id"], gross_thc=str(data.get("gross_thc", "")),
+            )
+        except EarnError as exc:
+            error = str(exc)
+            status = 503 if error in {
+                "btc_cashout_not_enabled", "btc_cashout_rate_not_configured",
+                "invalid_earn_btc_cashout_fee_bps", "invalid_earn_btc_cashout_sat_per_thc",
+            } else 400
+            return jsonify(ok=False, error=error), status
+        response = jsonify(ok=True, **quote)
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
+    @app.post("/api/earn/btc-cashout/request")
+    def earn_btc_cashout_request():
+        user, _ = _current_user()
+        if not user:
+            return jsonify(ok=False, error="earn_auth_required"), 401
+        data = request.get_json(silent=True) or {}
+        idempotency_key = str(
+            data.get("idempotency_key") or request.headers.get("Idempotency-Key", "")
+        ).strip()
+        try:
+            cashout = store.request_external_btc_cashout(
+                user["earn_user_id"],
+                quote_ref=str(data.get("quote_ref", "")),
+                btc_address=str(data.get("btc_address", "")),
+                idempotency_key=idempotency_key,
+                confirm=data.get("confirm") is True,
+            )
+        except EarnError as exc:
+            error = str(exc)
+            if error == "earn_auth_required":
+                status = 401
+            elif error in {"identity_verification_required"}:
+                status = 403
+            elif error in {
+                "btc_cashout_not_enabled", "btc_reserve_verifier_required",
+                "btc_reserve_unavailable", "btc_reserve_invalid",
+                "btc_cashout_rate_not_configured", "btc_reserve_insufficient",
+            }:
+                status = 503
+            elif error in {
+                "cashout_idempotency_conflict", "btc_cashout_open_limit_exceeded",
+                "btc_cashout_daily_limit_exceeded", "btc_cashout_quote_expired",
+            }:
+                status = 409
+            else:
+                status = 400
+            return jsonify(ok=False, error=error), status
+        return jsonify(
+            ok=True, withdrawal_id=cashout["cashout_id"],
+            status=cashout.get("lifecycle_state", "funds_reserved"), cashout=cashout,
+        ), 201
+
+    @app.get("/api/earn/btc-cashout/history")
+    def earn_btc_cashout_history():
+        user, _ = _current_user()
+        if not user:
+            return jsonify(ok=False, error="earn_auth_required"), 401
+        return jsonify(ok=True, withdrawals=store.external_btc_cashouts(user["earn_user_id"]))
+
+    @app.get("/api/earn/btc-cashout/<cashout_id>")
+    def earn_btc_cashout_detail(cashout_id: str):
+        user, _ = _current_user()
+        if not user:
+            return jsonify(ok=False, error="earn_auth_required"), 401
+        rows = [
+            row for row in store.external_btc_cashouts(user["earn_user_id"])
+            if row["cashout_id"] == cashout_id
+        ]
+        if not rows:
+            return jsonify(ok=False, error="btc_cashout_not_found"), 404
+        try:
+            audit = store.external_btc_cashout_audit(user["earn_user_id"], cashout_id)
+        except EarnError:
+            return jsonify(ok=False, error="btc_cashout_not_found"), 404
+        cashout = rows[0]
+        return jsonify(
+            ok=True, withdrawal_id=cashout_id,
+            status=cashout.get("lifecycle_state", "funds_reserved"),
+            cashout=cashout, audit=audit,
+        )
 
     @app.get("/api/earn/goblins-wood/progress")
     def earn_goblins_wood_progress():

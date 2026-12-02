@@ -19,9 +19,12 @@ import hmac
 import json
 import os
 import re
+import tempfile
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from threading import RLock
 from typing import Any, Mapping
 
 from cryptography.exceptions import InvalidSignature
@@ -50,8 +53,11 @@ LEASE_STATUS_HASH_DOMAIN = b"thronos/lease-status/v1\n"
 LEASE_STATUS_SIGNATURE_DOMAIN = b"thronos/lease-status-signature/v1\n"
 PREPARED_GRANT_HASH_DOMAIN = b"thronos/prepared-exec-grant/v1\n"
 PREPARED_GRANT_SIGNATURE_DOMAIN = b"thronos/prepared-exec-grant-signature/v1\n"
+PREPARED_GRANT_ID_DOMAIN = b"thronos/prepared-exec-grant-id/v1\n"
 LEASE_STATUS_PATH = "/fixture/v0.5.1.1/lease-status"
 FIXTURE_AUTH_SECRET = b"thronos-v0511-dynamic-regtest-fixture-only"
+PREPARED_AUTHORIZATION_REGISTRY_PROFILE = "immutable-prepared-authorization-registry-v1"
+PREPARED_AUTHORIZATION_JOURNAL_VERSION = 1
 
 HASH_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
@@ -145,6 +151,23 @@ def _require_hex64(value: str, field: str) -> str:
     if not isinstance(value, str) or not HEX64_RE.fullmatch(value):
         raise DynamicAuthorizationError("INVALID_HEX", f"{field} must be 64 lowercase hex characters")
     return value
+
+
+def unsigned_transaction_sha256(unsigned_tx_hex: str) -> str:
+    """Hash the decoded unsigned transaction bytes exactly once.
+
+    This helper intentionally accepts only a compact lowercase hexadecimal
+    unsigned transaction serialization.  It does not hash the UTF-8 hex
+    text, a TXID, or a complete PSBT.  The resulting value is the digest
+    format used by the prepared-authorization registry.
+    """
+
+    if not isinstance(unsigned_tx_hex, str) or not re.fullmatch(r"[0-9a-f]+", unsigned_tx_hex) or len(unsigned_tx_hex) % 2:
+        raise DynamicAuthorizationError(
+            "INVALID_UNSIGNED_TRANSACTION_HEX",
+            "unsigned transaction must be non-empty, lowercase, even-length hexadecimal",
+        )
+    return "sha256:" + hashlib.sha256(bytes.fromhex(unsigned_tx_hex)).hexdigest()
 
 
 def _bech32_polymod(values: list[int]) -> int:
@@ -524,6 +547,171 @@ class MonotonicCheckpointAuthority:
 
 
 @dataclass
+class FixturePreparedAuthorizationJournal:
+    """Fixture-only immutable registry for prepared transaction grants.
+
+    The journal is intentionally small and explicit: one cashout can bind to
+    one exact prepared transaction digest for the lifetime of this fixture.
+    A JSON file is written with an atomic replace so restart and lost-response
+    tests exercise persistence.  The lock protects concurrent callers in one
+    process only; this is not a production checkpoint authority or a
+    substitute for a transactional backend database.
+    """
+
+    path: Path | None = None
+    records: dict[str, dict[str, Any]] = field(default_factory=dict)
+    _lock: RLock = field(default_factory=RLock, init=False, repr=False)
+
+    def __post_init__(self) -> None:
+        if self.path is not None:
+            self.path = Path(self.path)
+            self._load()
+
+    def _load(self) -> None:
+        assert self.path is not None
+        if not self.path.exists():
+            return
+        try:
+            payload = json.loads(self.path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise DynamicAuthorizationError("FIXTURE_JOURNAL_CORRUPT", "prepared authorization journal cannot be read") from exc
+        if (
+            not isinstance(payload, dict)
+            or payload.get("journal_version") != PREPARED_AUTHORIZATION_JOURNAL_VERSION
+            or payload.get("registry_profile") != PREPARED_AUTHORIZATION_REGISTRY_PROFILE
+            or not isinstance(payload.get("records"), dict)
+        ):
+            raise DynamicAuthorizationError("FIXTURE_JOURNAL_CORRUPT", "prepared authorization journal profile or version is invalid")
+        self.records = payload["records"]
+
+    def _persist(self) -> None:
+        if self.path is None:
+            return
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        payload = {
+            "journal_version": PREPARED_AUTHORIZATION_JOURNAL_VERSION,
+            "registry_profile": PREPARED_AUTHORIZATION_REGISTRY_PROFILE,
+            "records": self.records,
+        }
+        temporary_path: str | None = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                encoding="utf-8",
+                dir=self.path.parent,
+                prefix=f".{self.path.name}.",
+                suffix=".tmp",
+                delete=False,
+            ) as handle:
+                temporary_path = handle.name
+                handle.write(json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")))
+                handle.write("\n")
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(temporary_path, self.path)
+        except OSError as exc:
+            if temporary_path:
+                try:
+                    os.unlink(temporary_path)
+                except OSError:
+                    pass
+            raise DynamicAuthorizationError("FIXTURE_JOURNAL_WRITE_FAILED", "prepared authorization journal could not be persisted") from exc
+
+    @staticmethod
+    def _binding_fields(binding: Mapping[str, Any]) -> dict[str, Any]:
+        return {
+            "cashout_id": binding["cashout_id"],
+            "authorization_ref": binding["authorization_ref"],
+            "terms_hash": binding["terms_hash"],
+            "lease_id": binding["lease_id"],
+            "fence_token": binding["fence_token"],
+            "engine_id": binding["engine_id"],
+            "single_executor_id": binding["single_executor_id"],
+            "prepared_tx_sha256": binding["prepared_tx_sha256"],
+        }
+
+    def get(self, cashout_id: str) -> dict[str, Any] | None:
+        with self._lock:
+            record = self.records.get(cashout_id)
+            return json.loads(json.dumps(record)) if record is not None else None
+
+    def bind(self, binding: Mapping[str, Any], grant: Mapping[str, Any]) -> dict[str, Any]:
+        """Insert once, replay exactly, or reject every conflicting bind."""
+
+        normalized_binding = self._binding_fields(binding)
+        cashout_id = normalized_binding["cashout_id"]
+        with self._lock:
+            existing = self.records.get(cashout_id)
+            if existing is not None:
+                if existing.get("status") == "revoked":
+                    raise DynamicAuthorizationError("PREPARED_AUTHORIZATION_REVOKED", "prepared authorization has been revoked")
+                old_binding = self._binding_fields(existing.get("binding", {}))
+                if old_binding["prepared_tx_sha256"] != normalized_binding["prepared_tx_sha256"]:
+                    raise DynamicAuthorizationError("PREPARED_TX_DIGEST_CONFLICT", "cashout is already immutably bound to another transaction digest")
+                if old_binding != normalized_binding:
+                    raise DynamicAuthorizationError("PREPARED_AUTHORIZATION_CONFLICT", "prepared authorization binding differs from the immutable registry")
+                return json.loads(json.dumps(existing["grant"]))
+
+            record = {
+                "status": "active",
+                "binding": normalized_binding,
+                "grant": dict(grant),
+            }
+            self.records[cashout_id] = record
+            try:
+                self._persist()
+            except Exception:
+                self.records.pop(cashout_id, None)
+                raise
+            return dict(grant)
+
+    def revoke(self, cashout_id: str, reason: str) -> None:
+        with self._lock:
+            record = self.records.get(cashout_id)
+            if record is None:
+                raise DynamicAuthorizationError("PREPARED_AUTHORIZATION_NOT_FOUND", "prepared authorization is not registered")
+            record["status"] = "revoked"
+            record["revoked_reason"] = reason
+            self._persist()
+
+    def contract_snapshot(self, cashout_id: str) -> dict[str, Any]:
+        with self._lock:
+            record = self.records.get(cashout_id)
+            snapshot: dict[str, Any] = {
+                "registry_profile": PREPARED_AUTHORIZATION_REGISTRY_PROFILE,
+                "journal_version": PREPARED_AUTHORIZATION_JOURNAL_VERSION,
+                "journal_scope": "fixture-only",
+                "production_authority": False,
+                "independent_checkpoint_authority": False,
+                "cashout_id": cashout_id,
+                "bound": record is not None,
+                "status": record.get("status", "unbound") if record else "unbound",
+            }
+            if record:
+                snapshot.update({
+                    "grant_id": record["grant"]["grant_id"],
+                    "prepared_tx_sha256": record["binding"]["prepared_tx_sha256"],
+                })
+            else:
+                snapshot.update({"grant_id": None, "prepared_tx_sha256": None})
+            return snapshot
+
+
+def prepared_grant_id(binding: Mapping[str, Any]) -> str:
+    """Derive an identifier from every supplied non-derived grant field.
+
+    The registry supplies the immutable binding fields.  The authorization
+    method also supplies all remaining signed fields, including validity
+    timestamps, so an identifier cannot point at two different signed
+    payloads even when an ephemeral journal is used.
+    """
+
+    identity = {key: value for key, value in binding.items() if key not in {"grant_id", "prepared_grant_hash", "prepared_grant_signature"}}
+    digest = _hash(PREPARED_GRANT_ID_DOMAIN, identity)
+    return "prepared-grant-regtest-" + digest.removeprefix("sha256:")
+
+
+@dataclass
 class DynamicRegtestAuthorizationFixture:
     """Dynamic reference authorization flow for the v0.5.1.1 verifier."""
 
@@ -542,15 +730,16 @@ class DynamicRegtestAuthorizationFixture:
     grant_counter: int = 1
     nonce_history: set[str] = field(default_factory=set)
     checkpoint_authority: MonotonicCheckpointAuthority = field(default_factory=lambda: MonotonicCheckpointAuthority("checkpoint-authority-regtest-v1"))
+    prepared_journal: FixturePreparedAuthorizationJournal = field(default_factory=FixturePreparedAuthorizationJournal)
 
     @classmethod
-    def create(cls, operator_input: Mapping[str, Any], *, destination_address: str, amount_sat: int, cashout_id: str = "cashout-regtest-dynamic-0001", authorization_ref: str = "auth-regtest-dynamic-0001", engine_id: str = "payout-engine-regtest-01", clock: InjectedClock | None = None, lease_seconds: int = 120) -> "DynamicRegtestAuthorizationFixture":
+    def create(cls, operator_input: Mapping[str, Any], *, destination_address: str, amount_sat: int, cashout_id: str = "cashout-regtest-dynamic-0001", authorization_ref: str = "auth-regtest-dynamic-0001", engine_id: str = "payout-engine-regtest-01", clock: InjectedClock | None = None, lease_seconds: int = 120, journal_path: str | Path | None = None) -> "DynamicRegtestAuthorizationFixture":
         evidence = RegtestEvidence.from_mapping(operator_input)
         active_clock = clock or InjectedClock.at("2026-12-01T15:00:00Z")
         if _parse_time(evidence.valid_until) <= active_clock.now():
             raise DynamicAuthorizationError("EVIDENCE_EXPIRED", "Regtest evidence is no longer valid")
         terms = build_authorization_terms(evidence, cashout_id=cashout_id, authorization_ref=authorization_ref, destination_address=destination_address, amount_sat=amount_sat)
-        fixture = cls(evidence=evidence, terms=terms, clock=active_clock, engine_id=engine_id, lease_seconds=lease_seconds, cashout_id=cashout_id, authorization_ref=authorization_ref, destination_address=destination_address, amount_sat=amount_sat)
+        fixture = cls(evidence=evidence, terms=terms, clock=active_clock, engine_id=engine_id, lease_seconds=lease_seconds, cashout_id=cashout_id, authorization_ref=authorization_ref, destination_address=destination_address, amount_sat=amount_sat, prepared_journal=FixturePreparedAuthorizationJournal(Path(journal_path) if journal_path is not None else None))
         fixture._check_claimed_snapshot()
         # Materialize the initial authorization at creation time.  This keeps
         # the lease start fixed even when a test advances its injected clock
@@ -678,30 +867,70 @@ class DynamicRegtestAuthorizationFixture:
         return dict(self.lease_status)
 
     def prepared_execution_authorization(self, prepared_tx_sha256: str) -> dict[str, Any]:
-        self.verify_authorization()
         _require_hash(prepared_tx_sha256, "prepared_tx_sha256")
+        self.verify_authorization()
         lease_expires_at = self.current_lease_expires_at
-        grant = make_prepared_execution_grant({
-            "grant_id": f"prepared-grant-regtest-dynamic-{self.grant_counter:04d}",
+        binding = {
             "cashout_id": self.cashout_id,
             "authorization_ref": self.authorization_ref,
             "terms_hash": self.terms["terms_hash"],
-            "prepared_tx_sha256": prepared_tx_sha256,
-            "network": "regtest",
+            "lease_id": self.lease_id,
             "fence_token": self.fence_token,
             "engine_id": self.engine_id,
             "single_executor_id": self.single_executor_id,
-            "lease_id": self.lease_id,
+            "prepared_tx_sha256": prepared_tx_sha256,
+        }
+        existing = self.prepared_journal.get(self.cashout_id)
+        if existing is not None and existing.get("status") == "revoked":
+            raise DynamicAuthorizationError("PREPARED_AUTHORIZATION_REVOKED", "prepared authorization has been revoked")
+        if existing is not None:
+            old_binding = FixturePreparedAuthorizationJournal._binding_fields(existing["binding"])
+            if old_binding["prepared_tx_sha256"] != binding["prepared_tx_sha256"]:
+                raise DynamicAuthorizationError("PREPARED_TX_DIGEST_CONFLICT", "cashout is already immutably bound to another transaction digest")
+            if old_binding != binding:
+                raise DynamicAuthorizationError("PREPARED_AUTHORIZATION_CONFLICT", "prepared authorization binding differs from the immutable registry")
+        grant_fields = {
+            **binding,
+            "network": "regtest",
             "issued_at": self.clock.now_iso(),
             "lease_expires_at": lease_expires_at,
             "expires_at": self._grant_expires_at(lease_expires_at),
             "server_key_id": SERVER_KEY_ID,
+            "grant_profile": PREPARED_GRANT_PROFILE,
+            "signature_algorithm": SIGNATURE_ALGORITHM,
+        }
+        grant = make_prepared_execution_grant({
+            "grant_id": prepared_grant_id(grant_fields),
+            **grant_fields,
         })
-        return grant
+        if existing is not None:
+            # The registry is authoritative for idempotent replay.  Verify the
+            # stored grant before returning it so an expired or corrupted
+            # journal cannot silently authorize execution.
+            verify_prepared_execution_grant(existing["grant"], expected_network="regtest", expected_engine_id=self.engine_id, expected_fence_token=self.fence_token, expected_executor_id=self.single_executor_id, expected_terms_hash=self.terms["terms_hash"], expected_prepared_tx_sha256=prepared_tx_sha256, now=self.clock.now_iso(), keyring=fixture_keyring())
+        return self.prepared_journal.bind(binding, grant)
+
+    def revoke_prepared_execution_authorization(self, reason: str = "fixture-test-revocation") -> None:
+        self.prepared_journal.revoke(self.cashout_id, reason)
 
     def verify_prepared_execution(self, prepared_grant: Mapping[str, Any], prepared_tx_sha256: str) -> None:
         self.verify_authorization()
+        record = self.prepared_journal.get(self.cashout_id)
+        if record is None or record.get("status") != "active":
+            raise DynamicAuthorizationError("PREPARED_AUTHORIZATION_REQUIRED", "prepared transaction is not actively registered")
         verify_prepared_execution_grant(prepared_grant, expected_network="regtest", expected_engine_id=self.engine_id, expected_fence_token=self.fence_token, expected_executor_id=self.single_executor_id, expected_terms_hash=self.terms["terms_hash"], expected_prepared_tx_sha256=prepared_tx_sha256, now=self.clock.now_iso())
+        expected_binding = {
+            "cashout_id": self.cashout_id,
+            "authorization_ref": self.authorization_ref,
+            "terms_hash": self.terms["terms_hash"],
+            "lease_id": self.lease_id,
+            "fence_token": self.fence_token,
+            "engine_id": self.engine_id,
+            "single_executor_id": self.single_executor_id,
+            "prepared_tx_sha256": prepared_tx_sha256,
+        }
+        if record["binding"] != expected_binding or dict(prepared_grant) != record["grant"]:
+            raise DynamicAuthorizationError("PREPARED_AUTHORIZATION_NOT_REGISTERED", "prepared grant is not the immutable registered authorization")
 
     def snapshot(self) -> dict[str, Any]:
         self.verify_authorization()
@@ -715,6 +944,7 @@ class DynamicRegtestAuthorizationFixture:
             "execution_grant": self.grant,
             "lease_status": self.lease_status,
             "prepared_execution_authorization_required": True,
+            "prepared_authorization_registry": self.prepared_journal.contract_snapshot(self.cashout_id),
             "checkpoint_authority_contract": self.checkpoint_authority.contract(),
         }
 
@@ -754,9 +984,19 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--valid-until", default="2026-12-01T15:30:00Z")
     parser.add_argument("--source-evidence-hash", default="sha256:befd82d012b3a04d4805920383da824f8bc94a7cd5ce37808cac22e7ad2cf687")
     parser.add_argument("--source-backup-sha256", default="5bcc94eb73606343adb987a60a1d79c729d75d15ed7c904bdf562121b88af3ea")
+    parser.add_argument("--prepared-tx-sha256", help="fixture-only prepared unsigned transaction digest")
+    parser.add_argument("--journal-path", type=Path, help="fixture-only immutable prepared-authorization journal")
+    parser.add_argument("--prepared-grant-only", action="store_true", help="print only the prepared grant JSON")
     args = parser.parse_args(argv)
-    fixture = DynamicRegtestAuthorizationFixture.create(operator_input_from_args(args), destination_address=args.destination, amount_sat=args.amount_sat, cashout_id=args.cashout_id, authorization_ref=args.authorization_ref, clock=InjectedClock.at(args.observed_at))
-    print(json.dumps(fixture.snapshot(), ensure_ascii=False, indent=2, sort_keys=True))
+    if args.prepared_grant_only and not args.prepared_tx_sha256:
+        parser.error("--prepared-grant-only requires --prepared-tx-sha256")
+    fixture = DynamicRegtestAuthorizationFixture.create(operator_input_from_args(args), destination_address=args.destination, amount_sat=args.amount_sat, cashout_id=args.cashout_id, authorization_ref=args.authorization_ref, clock=InjectedClock.at(args.observed_at), journal_path=args.journal_path)
+    if args.prepared_tx_sha256:
+        prepared_grant = fixture.prepared_execution_authorization(args.prepared_tx_sha256)
+        output = prepared_grant if args.prepared_grant_only else {**fixture.snapshot(), "prepared_execution_grant": prepared_grant}
+    else:
+        output = fixture.snapshot()
+    print(json.dumps(output, ensure_ascii=False, indent=2, sort_keys=True))
     return 0
 
 

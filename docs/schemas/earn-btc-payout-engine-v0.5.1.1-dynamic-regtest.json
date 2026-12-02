@@ -151,6 +151,27 @@
         "prepared_grant_signature": { "$ref": "#/$defs/Base64Url" }
       }
     },
+    "PreparedAuthorizationRegistry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "registry_profile", "journal_version", "journal_scope", "production_authority",
+        "independent_checkpoint_authority", "cashout_id", "bound", "status", "grant_id",
+        "prepared_tx_sha256"
+      ],
+      "properties": {
+        "registry_profile": { "const": "immutable-prepared-authorization-registry-v1" },
+        "journal_version": { "const": 1 },
+        "journal_scope": { "const": "fixture-only" },
+        "production_authority": { "const": false },
+        "independent_checkpoint_authority": { "const": false },
+        "cashout_id": { "$ref": "#/$defs/Id" },
+        "bound": { "type": "boolean" },
+        "status": { "enum": ["unbound", "active", "revoked"] },
+        "grant_id": { "type": ["string", "null"], "minLength": 8, "maxLength": 160 },
+        "prepared_tx_sha256": { "anyOf": [{ "$ref": "#/$defs/Hash" }, { "type": "null" }] }
+      }
+    },
     "CheckpointAuthorityContract": {
       "type": "object",
       "additionalProperties": false,
@@ -174,7 +195,8 @@
   "additionalProperties": false,
   "required": [
     "contract_version", "fixture_only", "production_eligible", "network", "evidence", "terms",
-    "execution_grant", "lease_status", "prepared_execution_authorization_required", "checkpoint_authority_contract"
+    "execution_grant", "lease_status", "prepared_execution_authorization_required",
+    "prepared_authorization_registry", "checkpoint_authority_contract"
   ],
   "properties": {
     "contract_version": { "const": "btc-payout-engine/v0.5.1.1-dynamic-regtest" },
@@ -187,6 +209,7 @@
     "lease_status": { "$ref": "#/$defs/LeaseStatus" },
     "prepared_execution_authorization_required": { "const": true },
     "prepared_execution_grant": { "$ref": "#/$defs/PreparedExecutionGrant" },
+    "prepared_authorization_registry": { "$ref": "#/$defs/PreparedAuthorizationRegistry" },
     "checkpoint_authority_contract": { "$ref": "#/$defs/CheckpointAuthorityContract" }
   }
 }

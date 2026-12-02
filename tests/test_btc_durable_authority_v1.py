@@ -141,6 +141,57 @@ def test_checkpoint_response_and_lease_status_are_signed_and_challenge_bound(tmp
     assert mismatch.value.code == "CHECKPOINT_CHALLENGE_MISMATCH"
 
 
+def test_lease_status_requires_both_signed_expiries_and_treats_boundaries_as_expired(tmp_path: Path):
+    store = AuthorityStore(tmp_path / "authority.sqlite3", bootstrap=True, clock=_clock())
+    binding = make_binding()
+    register(store, binding)
+
+    store.clock = _clock("2026-12-01T15:01:29Z")
+    active = store.lease_status(binding["cashout_id"], "expiry-active-challenge")
+    assert active["lease_status"] == "active"
+    verify_lease_status_response(active, challenge="expiry-active-challenge", now="2026-12-01T15:01:29Z")
+
+    store.clock = _clock("2026-12-01T15:01:30Z")
+    grant_boundary = store.lease_status(binding["cashout_id"], "grant-expiry-boundary")
+    assert grant_boundary["lease_status"] == "expired"
+    verify_lease_status_response(grant_boundary, challenge="grant-expiry-boundary", now="2026-12-01T15:01:30Z")
+
+    store.clock = _clock("2026-12-01T15:02:00Z")
+    lease_boundary = store.lease_status(binding["cashout_id"], "lease-expiry-boundary")
+    assert lease_boundary["lease_status"] == "expired"
+    verify_lease_status_response(lease_boundary, challenge="lease-expiry-boundary", now="2026-12-01T15:02:00Z")
+
+
+def test_revoked_status_wins_over_expiry_and_remains_signed(tmp_path: Path):
+    store = AuthorityStore(tmp_path / "authority.sqlite3", bootstrap=True, clock=_clock())
+    binding = make_binding()
+    register(store, binding)
+    store.revoke_authorization(binding["cashout_id"], "fixture revocation")
+    store.clock = _clock("2026-12-01T15:02:00Z")
+    status = store.lease_status(binding["cashout_id"], "revoked-after-expiry")
+    assert status["lease_status"] == "revoked"
+    verify_lease_status_response(status, challenge="revoked-after-expiry", now="2026-12-01T15:02:00Z")
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("grant_expires_at", "2026-12-01T15:01:29Z"),
+        ("grant_expires_at", "2026-12-01T15:01:31Z"),
+        ("lease_expires_at", "2026-12-01T15:01:59Z"),
+        ("lease_expires_at", "2026-12-01T15:03:00Z"),
+    ],
+)
+def test_unsigned_expiry_fields_cannot_be_manipulated(tmp_path: Path, field: str, value: str):
+    store = AuthorityStore(tmp_path / "authority.sqlite3", bootstrap=True, clock=_clock())
+    binding = make_binding()
+    manipulated = copy.deepcopy(binding)
+    manipulated[field] = value
+    with pytest.raises(AuthorityError) as mismatch:
+        register(store, manipulated, f"expiry-manipulation-{field}-{value}")
+    assert mismatch.value.code in {"AUTHORIZATION_EXPIRY_MISMATCH", "INVALID_AUTHORIZATION"}
+
+
 def test_compare_and_swap_binds_all_values_and_rejects_stale_local_restore(tmp_path: Path):
     store = AuthorityStore(tmp_path / "authority.sqlite3", bootstrap=True, clock=_clock())
     binding = make_binding()
@@ -166,6 +217,22 @@ def test_lost_response_replay_is_exact_and_restart_safe(tmp_path: Path):
     store.close()
     restarted = AuthorityStore(database, clock=_clock())
     assert restarted.compare_and_swap_checkpoint(request, "cas-lost-response") == first
+
+
+def test_lost_response_replay_is_not_fresh_execution_authorization(tmp_path: Path):
+    store = AuthorityStore(tmp_path / "authority.sqlite3", bootstrap=True, clock=_clock())
+    binding = make_binding()
+    register(store, binding)
+    request = checkpoint_request(store, binding, challenge="replay-not-fresh-challenge")
+    first = store.compare_and_swap_checkpoint(request, "cas-replay-not-fresh")
+    store.clock = _clock("2026-12-01T15:02:01Z")
+    replay = store.compare_and_swap_checkpoint(request, "cas-replay-not-fresh")
+    assert replay == first
+    assert replay["issued_at"] == first["issued_at"]
+    assert store.authority_contract()["checkpoint_sequence"] == 1
+    with pytest.raises(AuthorityError) as expired_response:
+        verify_checkpoint_response(replay, challenge="replay-not-fresh-challenge", now="2026-12-01T15:02:01Z")
+    assert expired_response.value.code == "CHECKPOINT_RESPONSE_EXPIRED"
 
 
 def test_stale_sequence_conflicting_binding_fence_and_revocation_fail_closed(tmp_path: Path):

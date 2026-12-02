@@ -66,6 +66,8 @@ prepared_grant
 
 The prepared grant is independently verified against the existing v0.4/v0.5.1.1 fixture verifier. It must be Regtest-only and must carry the same terms, digest, engine, executor, lease and fence.
 
+The outer `grant_expires_at` and `lease_expires_at` fields are not trusted independently. Each must equal the corresponding value inside the signed prepared grant; shortening or extending either unsigned field is rejected. Expiry is inclusive at the boundary: equality with either expiry time is expired.
+
 The same `request_id` and identical payload return the original response. The same cashout cannot be registered with a different digest or binding. Reauthorization is explicit (`mode=reauthorize`) and requires:
 
 1. the prior grant id;
@@ -142,6 +144,8 @@ The operation succeeds only when all compare-and-swap values and all authorizati
 ### `GET /v1/leases/status/{cashout_id}?challenge=<fresh challenge>`
 
 Returns the current `active`, `expired` or `revoked` status, bound to the cashout, terms, digest, executor, lease and fence. The status is signed using a separate lease-status domain. A revoked status is observable but cannot pass checkpoint CAS.
+
+`active` requires the stored authorization status to be active and both the signed grant expiry and signed lease expiry to be strictly later than the authority clock. A revoked authorization remains `revoked` even after its grant or lease expires. A lost-response replay returns the original durable response only; it never refreshes its validity window or creates new execution permission.
 
 ## Canonical serialization and signature domains
 
@@ -225,6 +229,20 @@ Run the bootstrap command only for a new, empty fixture database. For a normal r
 ```powershell
 py -3 -m tests.fixtures.btc_durable_authority_v1 --db C:\thronos\authority-fixture\authority.sqlite3 --host 127.0.0.1 --port 8787 --fixture-clock 2026-12-01T15:00:00Z
 ```
+
+For the already initialized Windows authority database, stop the existing console with `Ctrl+C`, wait for the process to exit, and restart without `--bootstrap`:
+
+```powershell
+$authorityDb = 'C:\thronos\authority-fixture\authority.sqlite3'
+
+# Run this in the authority's existing console first:
+# Ctrl+C
+
+py -3 -c "import sqlite3; c=sqlite3.connect(r'$authorityDb'); print(c.execute('PRAGMA integrity_check').fetchone()[0]); c.close()"
+py -3 -m tests.fixtures.btc_durable_authority_v1 --db $authorityDb --host 127.0.0.1 --port 8787 --fixture-clock 2026-12-01T15:00:00Z
+```
+
+Do not delete the file, do not pass `--bootstrap`, and do not restore an older copy over the authority database. The restart must preserve epoch `1`, checkpoint sequence `0`, the registered cashout and fence `1`. A new checkpoint CAS remains blocked until the signed expiry and lease checks pass.
 
 The service binds to loopback by default. Do not bind it to a public interface. The fixture client and tests use the in-process secret only; no Bitcoin RPC or ZMQ port is involved.
 

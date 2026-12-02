@@ -517,6 +517,14 @@ class AuthorityStore:
             )
         except Exception as exc:
             raise AuthorityError("INVALID_PREPARED_GRANT", "prepared grant is not valid for this binding", 409) from exc
+        signed_grant_expires_at = _parse_time(grant["expires_at"])
+        signed_lease_expires_at = _parse_time(grant["lease_expires_at"])
+        if signed_grant_expires_at > signed_lease_expires_at:
+            raise AuthorityError("INVALID_PREPARED_GRANT", "signed grant cannot outlive its signed lease", 409)
+        if fields["grant_expires_at"] != signed_grant_expires_at:
+            raise AuthorityError("AUTHORIZATION_EXPIRY_MISMATCH", "unsigned grant_expires_at does not match the signed grant", 409)
+        if fields["lease_expires_at"] != signed_lease_expires_at:
+            raise AuthorityError("AUTHORIZATION_EXPIRY_MISMATCH", "unsigned lease_expires_at does not match the signed grant", 409)
         for key in ("cashout_id", "authorization_ref", "lease_id", "grant_id", "engine_id", "single_executor_id", "prepared_grant_hash"):
             grant_key = "prepared_grant_hash" if key == "prepared_grant_hash" else key
             if grant.get(grant_key) != fields[key]:
@@ -585,7 +593,14 @@ class AuthorityStore:
         row = self._authorization_row(cashout_id)
         key = self._key()
         now = self.clock.now()
-        lease_status = "active" if _parse_time(row["lease_expires_at"]) > now and row["status"] == "active" else row["status"]
+        if row["status"] == "revoked":
+            lease_status = "revoked"
+        elif row["status"] != "active":
+            lease_status = row["status"]
+        elif _parse_time(row["grant_expires_at"]) <= now or _parse_time(row["lease_expires_at"]) <= now:
+            lease_status = "expired"
+        else:
+            lease_status = "active"
         response = {
             "lease_status_profile": "durable-lease-status-v1",
             "signature_algorithm": SIGNATURE_ALGORITHM,

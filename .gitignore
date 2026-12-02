@@ -27,6 +27,7 @@ node_modules/
 **/*credentials*.json
 **/*secrets*.json
 **/*auth*.json
+!docs/schemas/earn-btc-durable-authority-v1-regtest.json
 **/vehicle_key.json
 **/private_key*.json
 .env

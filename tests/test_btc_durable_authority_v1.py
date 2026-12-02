@@ -244,13 +244,35 @@ def test_interrupted_commit_rolls_back_without_advancing_checkpoint(tmp_path: Pa
     assert store.authority_contract()["checkpoint_sequence"] == 0
 
 
-def _independent_cas_worker(database: str, request: dict, request_id: str, queue) -> None:
+def _independent_cas_worker(database: str, request: dict, request_id: str, start_event, queue) -> None:
     try:
+        # The event is created by the same spawn context as the child processes.
+        # This keeps the race real while avoiding fork-only state inheritance.
+        if not start_event.wait(timeout=10):
+            raise RuntimeError("concurrency start barrier timed out")
         store = AuthorityStore(database, clock=_clock())
-        result = store.compare_and_swap_checkpoint(request, request_id)
+        try:
+            result = store.compare_and_swap_checkpoint(request, request_id)
+        finally:
+            store.close()
         queue.put((request_id, "ok", result["checkpoint_sequence"]))
     except AuthorityError as exc:
         queue.put((request_id, "error", exc.code))
+    except Exception as exc:  # surface worker failures without hiding them in exit status
+        queue.put((request_id, "worker_error", type(exc).__name__, str(exc)))
+
+
+def _stop_processes(processes) -> None:
+    for process in processes:
+        if process.is_alive():
+            process.terminate()
+    for process in processes:
+        process.join(timeout=10)
+
+
+def _close_queue(queue) -> None:
+    queue.close()
+    queue.join_thread()
 
 
 def test_concurrent_independent_processes_have_one_cas_winner(tmp_path: Path):
@@ -260,16 +282,47 @@ def test_concurrent_independent_processes_have_one_cas_winner(tmp_path: Path):
     register(store, binding)
     request = checkpoint_request(store, binding, challenge="concurrent-cas-challenge")
     store.close()
-    context = multiprocessing.get_context("fork")
+    context = multiprocessing.get_context("spawn")
+    start_event = context.Event()
     queue = context.Queue()
-    processes = [context.Process(target=_independent_cas_worker, args=(str(database), request, f"cas-process-{index}", queue)) for index in (1, 2)]
-    for process in processes:
-        process.start()
-    results = [queue.get(timeout=10) for _ in processes]
-    for process in processes:
-        process.join(timeout=10)
-    assert sum(result[1] == "ok" for result in results) == 1
-    assert sum(result[1] == "error" and result[2] == "STALE_CHECKPOINT" for result in results) == 1
+    processes = [
+        context.Process(
+            target=_independent_cas_worker,
+            args=(str(database), request, f"cas-process-{index}", start_event, queue),
+            name=f"durable-authority-cas-{index}",
+        )
+        for index in (1, 2)
+    ]
+    try:
+        for process in processes:
+            process.start()
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline and not all(process.is_alive() for process in processes):
+            time.sleep(0.01)
+        assert all(process.is_alive() for process in processes), "both CAS workers must be running before release"
+        start_event.set()
+
+        results = []
+        for _ in processes:
+            remaining = max(0.1, deadline - time.monotonic())
+            results.append(queue.get(timeout=remaining))
+
+        for process in processes:
+            process.join(timeout=max(0.1, deadline - time.monotonic()))
+        assert all(process.exitcode == 0 for process in processes), [process.exitcode for process in processes]
+        assert len(results) == 2
+        assert sum(result[1] == "ok" for result in results) == 1
+        assert sum(result[1] == "error" and result[2] == "STALE_CHECKPOINT" for result in results) == 1
+        assert all(result[1] in {"ok", "error"} for result in results)
+
+        persisted = AuthorityStore(database, clock=_clock())
+        try:
+            assert persisted.authority_contract()["checkpoint_sequence"] == 1
+        finally:
+            persisted.close()
+    finally:
+        _stop_processes(processes)
+        _close_queue(queue)
 
 
 def test_revoked_authority_key_blocks_signed_responses(tmp_path: Path):

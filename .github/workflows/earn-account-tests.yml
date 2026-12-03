@@ -73,6 +73,13 @@ on:
       - "docs/schemas/earn-btc-actual-clock-authorization-v1-regtest.json"
       - "docs/examples/earn-btc-actual-clock-authorization-v1-regtest.json"
       - "docs/examples/earn-btc-actual-clock-authorization-v1-vectors.json"
+      - "tests/fixtures/btc_authorization_service_v053.py"
+      - "tests/test_btc_authorization_service_v053.py"
+      - "docs/EARN_BTC_AUTHORIZATION_SERVICE_V0_5_3_0_REGTEST.md"
+      - "docs/schemas/earn-btc-authorization-service-v0.5.3.0-regtest.json"
+      - "docs/schemas/earn-btc-authorization-service-v0.5.3.0-http.json"
+      - "docs/examples/earn-btc-authorization-service-v0.5.3.0-regtest.json"
+      - "docs/examples/earn-btc-authorization-service-v0.5.3.0-vectors.json"
       - "requirements-dev.txt"
       - ".github/workflows/earn-account-tests.yml"
 
@@ -111,7 +118,7 @@ jobs:
           BTC_DEPOSIT_DELIVERY_ENABLED: "0"
           CREDIT_ENABLED: "0"
         run: |
-          python -m pytest tests/test_btc_payout_engine_v04_contract.py tests/test_btc_payout_engine_v04_integration.py tests/test_btc_payout_engine_v0511_dynamic.py tests/test_btc_payout_engine_v0511_prepared_registry.py tests/test_btc_durable_authority_v1.py tests/test_btc_actual_clock_authorization_v1.py -v
+          python -m pytest tests/test_btc_payout_engine_v04_contract.py tests/test_btc_payout_engine_v04_integration.py tests/test_btc_payout_engine_v0511_dynamic.py tests/test_btc_payout_engine_v0511_prepared_registry.py tests/test_btc_durable_authority_v1.py tests/test_btc_actual_clock_authorization_v1.py tests/test_btc_authorization_service_v053.py -v
           python -m pytest tests/test_earn_account.py tests/test_earn_ad_marketplace.py tests/test_earn_ad_marketplace_production.py tests/test_earn_legacy_campaign_funding.py tests/test_earn_wallet_link.py tests/test_timewall_earn_adapter.py tests/test_earn_receipt_details.py tests/test_earn_leaderboard.py tests/test_earn_internal_hold.py tests/test_earn_loyalty.py tests/test_bitcotasks_earn_adapter.py tests/test_pythia_wallet_settlement_quote.py tests/test_pythia_btc_reserve.py tests/test_earn_thr_receipt_gate.py tests/test_earn_thr_linked_wallet_preflight.py tests/test_earn_web_section_tabs.py tests/test_wallet_pwa_earn_tabs.py tests/test_earn_provider_brand_advertiser_ui.py tests/test_earn_gym_eligibility_proof.py tests/test_earn_shell_i18n.py tests/test_earn_advertiser_locale_feedback.py tests/test_earn_standalone_manifest.py tests/test_earn_cpx_local_mark.py tests/test_earn_brand_lockup.py tests/test_earn_repo_png_headers.py tests/test_earn_ad_preview.py -v
 
   durable-authority-windows:
@@ -133,4 +140,4 @@ jobs:
           EARN_BTC_AUTOMATIC_PAYOUT_ENABLED: "0"
           BTC_DEPOSIT_DELIVERY_ENABLED: "0"
           CREDIT_ENABLED: "0"
-        run: python -m pytest tests/test_btc_durable_authority_v1.py tests/test_btc_actual_clock_authorization_v1.py -v
+        run: python -m pytest tests/test_btc_durable_authority_v1.py tests/test_btc_actual_clock_authorization_v1.py tests/test_btc_authorization_service_v053.py -v

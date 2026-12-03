@@ -1,0 +1,119 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://thronoschain.org/schemas/earn-btc-authorization-service-v0.5.3.0-http.json",
+  "title": "Thronos Earn BTC authorization service v0.5.3.0 HTTP contract",
+  "description": "Fixture-only loopback Regtest endpoint definitions. No signing, broadcast, settlement or Bitcoin RPC forwarding.",
+  "$defs": {
+    "Hash": {"type":"string","pattern":"^sha256:[0-9a-f]{64}$"},
+    "Hex64": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+    "Id": {"type":"string","minLength":1,"maxLength":160},
+    "Timestamp": {"type":"string","format":"date-time"},
+    "Base64Url": {"type":"string","pattern":"^[A-Za-z0-9_-]+$"},
+    "Utxo": {
+      "type":"object","additionalProperties":false,"required":["txid","vout"],
+      "properties":{"txid":{"$ref":"#/$defs/Hex64"},"vout":{"type":"integer","minimum":0}}
+    },
+    "ReserveEvidence": {
+      "type":"object","additionalProperties":false,
+      "required":["network","tip_height","tip_hash","confirmed_reserve_sat","payout_sat","max_fee_buffer_sat","required_sat","observed_at","valid_until","reserve_snapshot_hash","evidence_hash","source","fixture_only","independent_verification"],
+      "properties":{
+        "network":{"const":"regtest"},"tip_height":{"type":"integer","minimum":0},"tip_hash":{"$ref":"#/$defs/Hex64"},
+        "confirmed_reserve_sat":{"type":"integer","minimum":0},"payout_sat":{"type":"integer","minimum":1},
+        "max_fee_buffer_sat":{"type":"integer","minimum":0},"required_sat":{"type":"integer","minimum":1},
+        "observed_at":{"$ref":"#/$defs/Timestamp"},"valid_until":{"$ref":"#/$defs/Timestamp"},
+        "reserve_snapshot_hash":{"$ref":"#/$defs/Hash"},"evidence_hash":{"$ref":"#/$defs/Hash"},
+        "source":{"type":"string","minLength":1},"fixture_only":{"const":true},"independent_verification":{"const":false}
+      }
+    },
+    "IssueRequest": {
+      "type":"object","additionalProperties":false,
+      "required":["request_id","cashout_id","authorization_ref","destination_address","amount_sat","prepared_tx_sha256","utxo","engine_id","single_executor_id","fence_token","lease_id","reserve_evidence"],
+      "properties":{
+        "request_id":{"$ref":"#/$defs/Id"},"cashout_id":{"$ref":"#/$defs/Id"},"authorization_ref":{"$ref":"#/$defs/Id"},
+        "destination_address":{"type":"string","pattern":"^bcrt1[0-9a-z]+$"},"amount_sat":{"type":"integer","minimum":1},
+        "prepared_tx_sha256":{"$ref":"#/$defs/Hash"},"utxo":{"$ref":"#/$defs/Utxo"},"engine_id":{"$ref":"#/$defs/Id"},
+        "single_executor_id":{"$ref":"#/$defs/Id"},"fence_token":{"type":"integer","minimum":1},"lease_id":{"$ref":"#/$defs/Id"},
+        "grant_seconds":{"type":"integer","minimum":1},"lease_seconds":{"type":"integer","minimum":1},"reserve_evidence":{"$ref":"#/$defs/ReserveEvidence"}
+      }
+    },
+    "InitialGrant": {
+      "type":"object","additionalProperties":false,
+      "required":["grant_id","grant_profile","signature_algorithm","cashout_id","authorization_ref","engine_id","single_executor_id","expires_at","issued_at","lease_expires_at","lease_id","network","server_key_id","fence_token","terms_hash","grant_hash","grant_signature"],
+      "properties":{
+        "grant_id":{"$ref":"#/$defs/Id"},"grant_profile":{"const":"ed25519-exec-grant-v1"},"signature_algorithm":{"const":"Ed25519"},
+        "cashout_id":{"$ref":"#/$defs/Id"},"authorization_ref":{"$ref":"#/$defs/Id"},"engine_id":{"$ref":"#/$defs/Id"},
+        "single_executor_id":{"$ref":"#/$defs/Id"},"expires_at":{"$ref":"#/$defs/Timestamp"},"issued_at":{"$ref":"#/$defs/Timestamp"},
+        "lease_expires_at":{"$ref":"#/$defs/Timestamp"},"lease_id":{"$ref":"#/$defs/Id"},"network":{"const":"regtest"},
+        "server_key_id":{"$ref":"#/$defs/Id"},"fence_token":{"type":"integer","minimum":1},"terms_hash":{"$ref":"#/$defs/Hash"},
+        "grant_hash":{"$ref":"#/$defs/Hash"},"grant_signature":{"$ref":"#/$defs/Base64Url"}
+      }
+    },
+    "PreparedGrant": {
+      "type":"object","additionalProperties":false,
+      "required":["grant_id","grant_profile","signature_algorithm","cashout_id","authorization_ref","engine_id","single_executor_id","expires_at","issued_at","lease_expires_at","lease_id","network","server_key_id","fence_token","terms_hash","prepared_tx_sha256","prepared_grant_hash","prepared_grant_signature"],
+      "properties":{
+        "grant_id":{"$ref":"#/$defs/Id"},"grant_profile":{"const":"ed25519-prepared-exec-grant-v1"},"signature_algorithm":{"const":"Ed25519"},
+        "cashout_id":{"$ref":"#/$defs/Id"},"authorization_ref":{"$ref":"#/$defs/Id"},"engine_id":{"$ref":"#/$defs/Id"},
+        "single_executor_id":{"$ref":"#/$defs/Id"},"expires_at":{"$ref":"#/$defs/Timestamp"},"issued_at":{"$ref":"#/$defs/Timestamp"},
+        "lease_expires_at":{"$ref":"#/$defs/Timestamp"},"lease_id":{"$ref":"#/$defs/Id"},"network":{"const":"regtest"},
+        "server_key_id":{"$ref":"#/$defs/Id"},"fence_token":{"type":"integer","minimum":1},"terms_hash":{"$ref":"#/$defs/Hash"},
+        "prepared_tx_sha256":{"$ref":"#/$defs/Hash"},"prepared_grant_hash":{"$ref":"#/$defs/Hash"},"prepared_grant_signature":{"$ref":"#/$defs/Base64Url"}
+      }
+    },
+    "Binding": {
+      "type":"object","additionalProperties":false,
+      "required":["binding_version","cashout_id","authorization_ref","destination_address","amount_sat","terms_hash","network","prepared_tx_sha256","utxo","engine_id","single_executor_id","lease_id","current_fence","grant_expires_at","lease_expires_at","initial_grant_hash","prepared_grant_hash","reserve_evidence_hash","reserve_snapshot_hash","binding_hash"],
+      "properties":{
+        "binding_version":{"const":2},"cashout_id":{"$ref":"#/$defs/Id"},"authorization_ref":{"$ref":"#/$defs/Id"},
+        "destination_address":{"type":"string","pattern":"^bcrt1[0-9a-z]+$"},"amount_sat":{"type":"integer","minimum":1},
+        "terms_hash":{"$ref":"#/$defs/Hash"},"network":{"const":"regtest"},"prepared_tx_sha256":{"$ref":"#/$defs/Hash"},
+        "utxo":{"$ref":"#/$defs/Utxo"},"engine_id":{"$ref":"#/$defs/Id"},"single_executor_id":{"$ref":"#/$defs/Id"},
+        "lease_id":{"$ref":"#/$defs/Id"},"current_fence":{"type":"integer","minimum":1},
+        "grant_expires_at":{"$ref":"#/$defs/Timestamp"},"lease_expires_at":{"$ref":"#/$defs/Timestamp"},
+        "initial_grant_hash":{"$ref":"#/$defs/Hash"},"prepared_grant_hash":{"$ref":"#/$defs/Hash"},
+        "reserve_evidence_hash":{"$ref":"#/$defs/Hash"},"reserve_snapshot_hash":{"$ref":"#/$defs/Hash"},"binding_hash":{"$ref":"#/$defs/Hash"}
+      }
+    },
+    "SignedResponse": {
+      "type":"object","required":["response_type","challenge","issued_at","expires_at","server_key_id","signature_algorithm","response_hash","response_signature"],
+      "properties":{
+        "response_type":{"type":"string","enum":["lease","checkpoint"]},"challenge":{"type":"string","minLength":32,"maxLength":256},
+        "issued_at":{"$ref":"#/$defs/Timestamp"},"expires_at":{"$ref":"#/$defs/Timestamp"},
+        "server_key_id":{"$ref":"#/$defs/Id"},"signature_algorithm":{"const":"Ed25519"},
+        "response_hash":{"$ref":"#/$defs/Hash"},"response_signature":{"$ref":"#/$defs/Base64Url"}
+      }
+    },
+    "LeaseResponse": {
+      "allOf":[{"$ref":"#/$defs/SignedResponse"},{"type":"object","required":["response_type","cashout_id","status","binding_hash","lease_id","fence_token","grant_expires_at","lease_expires_at","prepared_tx_sha256","utxo","observed_at","fixture_only"],"properties":{
+        "response_type":{"const":"lease"},"cashout_id":{"$ref":"#/$defs/Id"},"status":{"enum":["active","expired","revoked"]},
+        "binding_hash":{"$ref":"#/$defs/Hash"},"lease_id":{"$ref":"#/$defs/Id"},"fence_token":{"type":"integer","minimum":1},
+        "grant_expires_at":{"$ref":"#/$defs/Timestamp"},"lease_expires_at":{"$ref":"#/$defs/Timestamp"},
+        "prepared_tx_sha256":{"$ref":"#/$defs/Hash"},"utxo":{"$ref":"#/$defs/Utxo"},"observed_at":{"$ref":"#/$defs/Timestamp"},"fixture_only":{"const":true}
+      }}]
+    },
+    "CheckpointCasRequest": {
+      "type":"object","additionalProperties":false,
+      "required":["request_id","cashout_id","binding_hash","fence_token","expected_sequence","expected_checkpoint_hash"],
+      "properties":{
+        "request_id":{"$ref":"#/$defs/Id"},"cashout_id":{"$ref":"#/$defs/Id"},"binding_hash":{"$ref":"#/$defs/Hash"},
+        "fence_token":{"type":"integer","minimum":1},"expected_sequence":{"type":"integer","minimum":0},"expected_checkpoint_hash":{"$ref":"#/$defs/Hash"}
+      }
+    },
+    "CheckpointResponse": {
+      "allOf":[{"$ref":"#/$defs/SignedResponse"},{"type":"object","required":["response_type","authority_id","epoch","sequence","previous_checkpoint_hash","checkpoint_hash","binding_hash","cashout_id","prepared_tx_sha256","utxo","current_fence","lease_id","fixture_only"],"properties":{
+        "response_type":{"const":"checkpoint"},"authority_id":{"$ref":"#/$defs/Id"},"epoch":{"type":"integer","minimum":1},
+        "sequence":{"type":"integer","minimum":1},"previous_checkpoint_hash":{"$ref":"#/$defs/Hash"},"checkpoint_hash":{"$ref":"#/$defs/Hash"},
+        "binding_hash":{"$ref":"#/$defs/Hash"},"cashout_id":{"$ref":"#/$defs/Id"},"prepared_tx_sha256":{"$ref":"#/$defs/Hash"},
+        "utxo":{"$ref":"#/$defs/Utxo"},"current_fence":{"type":"integer","minimum":1},"lease_id":{"$ref":"#/$defs/Id"},"fixture_only":{"const":true}
+      }}]
+    },
+    "RevokeRequest": {
+      "type":"object","additionalProperties":false,"required":["request_id","cashout_id","reason"],
+      "properties":{"request_id":{"$ref":"#/$defs/Id"},"cashout_id":{"$ref":"#/$defs/Id"},"reason":{"$ref":"#/$defs/Id"}}
+    },
+    "ErrorResponse": {
+      "type":"object","additionalProperties":false,"required":["service","error"],
+      "properties":{"service":{"const":"earn-btc-authorization-service-v0.5.3.0-regtest"},"error":{"type":"object","additionalProperties":false,"required":["code","message"],"properties":{"code":{"type":"string"},"message":{"type":"string"}}}}
+    }
+  }
+}

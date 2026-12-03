@@ -9,7 +9,7 @@ Status: draft PR, review only; no merge or deployment.
 - Working branch: `codex/p0-a-canonical-pledge-credit-hardening-20261203`.
 - Draft review PR: [#999](https://github.com/Tsipchain/thronos-V3.6/pull/999).
 - Local verification commit: `577b51dc142417cafa103c9975cd36c00ac68e36`.
-- GitHub review head: `508e1fe7b806a4ce2f949793ff96f6877a853b4e`.
+- GitHub review head: `15b5a3d89bf618b50ad512f9c180226640bb28a5`.
 - Reported production build: `c4364b4` — source/build parity is not verified.
 - Financial execution remains disabled.
 
@@ -37,7 +37,7 @@ Dependencies were installed from `requirements.txt` and `requirements-dev.txt` i
 - Existing BTC observer/outbox, bridge-safety, wallet migration/runtime and Earn cashout suite: `92 passed`.
 - The separate `tests/test_wallet_v1_activation_check.py` baseline currently has five unrelated failures because the current module does not expose the test's expected `activation.server_module` attribute; this PR does not alter that Wallet V1 surface.
 - Full existing wallet admission test file `tests/test_wallet_v1_migration.py`: passed in the 92-test regression run.
-- Final CI result is pending the draft PR run.
+- CI: [P0-A run #14](https://github.com/Tsipchain/thronos-V3.6/actions/runs/47190114172), [Earn regression #289](https://github.com/Tsipchain/thronos-V3.6/actions/runs/47190114273), and [cross-chain wallet check #221](https://github.com/Tsipchain/thronos-V3.6/actions/runs/47190114130) all passed.
 
 Commands:
 

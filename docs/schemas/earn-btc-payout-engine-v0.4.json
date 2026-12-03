@@ -1,0 +1,263 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://thronoschain.org/schemas/earn-btc-payout-engine-v0.4.json",
+  "title": "Thronos Earn BTC payout engine v0.4",
+  "$defs": {
+    "ContractVersion": { "const": "btc-payout-engine/v0.4" },
+    "Network": { "type": "string", "enum": ["regtest", "mainnet"] },
+    "Hash": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
+    "Hex64": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "Txid": { "$ref": "#/$defs/Hex64" },
+    "BlockHash": { "$ref": "#/$defs/Hex64" },
+    "DateTime": { "type": "string", "format": "date-time" },
+    "Id": { "type": "string", "minLength": 8, "maxLength": 160 },
+    "SignatureAlgorithm": { "const": "Ed25519" },
+    "GrantProfile": { "const": "ed25519-exec-grant-v1" },
+    "ReceiptProfile": { "const": "ed25519-reconciliation-receipt-v1" },
+    "Base64Url": { "type": "string", "pattern": "^[A-Za-z0-9_-]+$" },
+    "TrustedPublicKey": {
+      "type": "object", "additionalProperties": false,
+      "required": ["key_id", "algorithm", "public_key", "environment", "not_before", "not_after", "status"],
+      "properties": {
+        "key_id": { "$ref": "#/$defs/Id" }, "algorithm": { "$ref": "#/$defs/SignatureAlgorithm" },
+        "public_key": { "$ref": "#/$defs/Base64Url" }, "environment": { "$ref": "#/$defs/Network" },
+        "not_before": { "$ref": "#/$defs/DateTime" }, "not_after": { "$ref": "#/$defs/DateTime" },
+        "status": { "enum": ["active", "revoked", "retired"] }
+      }
+    },
+    "RegtestAddress": {
+      "type": "string",
+      "pattern": "^(bcrt1[ac-hj-np-z02-9]{11,71}|[mn][1-9A-HJ-NP-Za-km-z]{25,34})$"
+    },
+    "MainnetAddress": {
+      "type": "string",
+      "pattern": "^(bc1[ac-hj-np-z02-9]{11,71}|[13][1-9A-HJ-NP-Za-km-z]{25,34})$"
+    },
+    "PayoutAddress": { "type": "string", "minLength": 14, "maxLength": 90 },
+    "PayoutJob": {
+      "type": "object", "additionalProperties": false,
+      "required": ["contract_version", "cashout_id", "authorization_ref", "destination_address", "amount_sat", "network", "expires_at", "required_confirmations", "terms_hash", "reserve_attestation"],
+      "properties": {
+        "contract_version": { "$ref": "#/$defs/ContractVersion" },
+        "cashout_id": { "$ref": "#/$defs/Id" },
+        "authorization_ref": { "$ref": "#/$defs/Id" },
+        "destination_address": { "$ref": "#/$defs/PayoutAddress" },
+        "amount_sat": { "type": "integer", "minimum": 1 },
+        "network": { "$ref": "#/$defs/Network" },
+        "expires_at": { "$ref": "#/$defs/DateTime" },
+        "required_confirmations": { "type": "integer", "minimum": 1, "maximum": 100 },
+        "terms_hash": { "$ref": "#/$defs/Hash" },
+        "reserve_attestation": { "$ref": "#/$defs/ReserveAttestation" }
+      },
+      "allOf": [
+        { "if": { "properties": { "network": { "const": "regtest" } } }, "then": { "properties": { "destination_address": { "$ref": "#/$defs/RegtestAddress" } } } },
+        { "if": { "properties": { "network": { "const": "mainnet" } } }, "then": { "properties": { "destination_address": { "$ref": "#/$defs/MainnetAddress" } } } }
+      ]
+    },
+    "ReserveAttestation": {
+      "type": "object", "additionalProperties": false,
+      "required": ["attestation_id", "snapshot_hash", "network", "confirmed_height", "canonical_block_hash", "available_confirmed_sat", "required_sat", "valid_until", "verifier_version"],
+      "properties": {
+        "attestation_id": { "$ref": "#/$defs/Id" }, "snapshot_hash": { "$ref": "#/$defs/Hash" }, "network": { "$ref": "#/$defs/Network" },
+        "confirmed_height": { "type": "integer", "minimum": 0 }, "canonical_block_hash": { "$ref": "#/$defs/BlockHash" },
+        "available_confirmed_sat": { "type": "integer", "minimum": 0 }, "required_sat": { "type": "integer", "minimum": 1 },
+        "valid_until": { "$ref": "#/$defs/DateTime" }, "verifier_version": { "type": "string", "minLength": 1, "maxLength": 64 }
+      }
+    },
+    "PollRequest": {
+      "type": "object", "additionalProperties": false, "required": ["contract_version", "network", "limit"],
+      "properties": {
+        "contract_version": { "$ref": "#/$defs/ContractVersion" }, "network": { "$ref": "#/$defs/Network" },
+        "state": { "type": "array", "minItems": 1, "maxItems": 5, "items": { "type": "string", "enum": ["approved", "signing_pending", "broadcast", "confirming"] } },
+        "limit": { "type": "integer", "minimum": 1, "maximum": 50 }, "cursor": { "type": ["string", "null"], "maxLength": 512 }
+      }
+    },
+    "PollResponse": {
+      "type": "object", "additionalProperties": false, "required": ["contract_version", "network", "jobs", "next_cursor"],
+      "properties": {
+        "contract_version": { "$ref": "#/$defs/ContractVersion" }, "network": { "$ref": "#/$defs/Network" },
+        "jobs": { "type": "array", "maxItems": 50, "items": { "$ref": "#/$defs/PayoutJob" } },
+        "next_cursor": { "type": ["string", "null"], "maxLength": 512 }, "server_time": { "$ref": "#/$defs/DateTime" }
+      }
+    },
+    "ClaimRequest": {
+      "type": "object", "additionalProperties": false, "required": ["contract_version", "engine_id", "lease_seconds", "idempotency_key"],
+      "properties": {
+        "contract_version": { "$ref": "#/$defs/ContractVersion" }, "engine_id": { "type": "string", "minLength": 3, "maxLength": 128 },
+        "lease_seconds": { "type": "integer", "minimum": 30, "maximum": 300 }, "idempotency_key": { "$ref": "#/$defs/Id" }
+      }
+    },
+    "ExecutionGrantSignedFields": {
+      "type": "object", "additionalProperties": false,
+      "required": ["grant_id", "grant_profile", "signature_algorithm", "cashout_id", "authorization_ref", "terms_hash", "network", "fence_token", "engine_id", "single_executor_id", "lease_id", "issued_at", "lease_expires_at", "expires_at", "server_key_id"],
+      "properties": {
+        "grant_id": { "$ref": "#/$defs/Id" }, "grant_profile": { "$ref": "#/$defs/GrantProfile" }, "signature_algorithm": { "$ref": "#/$defs/SignatureAlgorithm" }, "cashout_id": { "$ref": "#/$defs/Id" },
+        "authorization_ref": { "$ref": "#/$defs/Id" }, "terms_hash": { "$ref": "#/$defs/Hash" }, "network": { "$ref": "#/$defs/Network" },
+        "fence_token": { "type": "integer", "minimum": 1 }, "engine_id": { "type": "string", "minLength": 3, "maxLength": 128 }, "single_executor_id": { "$ref": "#/$defs/Id" },
+        "lease_id": { "$ref": "#/$defs/Id" }, "issued_at": { "$ref": "#/$defs/DateTime" }, "lease_expires_at": { "$ref": "#/$defs/DateTime" }, "expires_at": { "$ref": "#/$defs/DateTime" }, "server_key_id": { "$ref": "#/$defs/Id" }
+      }
+    },
+    "ExecutionGrant": {
+      "type": "object", "additionalProperties": false,
+      "required": ["grant_id", "grant_hash", "grant_profile", "signature_algorithm", "cashout_id", "authorization_ref", "terms_hash", "network", "fence_token", "engine_id", "single_executor_id", "lease_id", "issued_at", "lease_expires_at", "expires_at", "server_key_id", "grant_signature"],
+      "properties": {
+        "grant_id": { "$ref": "#/$defs/Id" }, "grant_hash": { "$ref": "#/$defs/Hash" }, "grant_profile": { "$ref": "#/$defs/GrantProfile" }, "signature_algorithm": { "$ref": "#/$defs/SignatureAlgorithm" }, "cashout_id": { "$ref": "#/$defs/Id" },
+        "authorization_ref": { "$ref": "#/$defs/Id" }, "terms_hash": { "$ref": "#/$defs/Hash" }, "network": { "$ref": "#/$defs/Network" },
+        "fence_token": { "type": "integer", "minimum": 1 }, "engine_id": { "type": "string", "minLength": 3, "maxLength": 128 },
+        "single_executor_id": { "$ref": "#/$defs/Id" }, "lease_id": { "$ref": "#/$defs/Id" }, "issued_at": { "$ref": "#/$defs/DateTime" }, "lease_expires_at": { "$ref": "#/$defs/DateTime" }, "expires_at": { "$ref": "#/$defs/DateTime" }, "server_key_id": { "$ref": "#/$defs/Id" },
+        "grant_signature": { "$ref": "#/$defs/Base64Url" }
+      }
+    },
+    "ClaimResponse": {
+      "type": "object", "additionalProperties": false,
+      "required": ["contract_version", "job", "lease_id", "fence_token", "lease_expires_at", "execution_grant", "server_event_id"],
+      "properties": {
+        "contract_version": { "$ref": "#/$defs/ContractVersion" }, "job": { "$ref": "#/$defs/PayoutJob" }, "lease_id": { "$ref": "#/$defs/Id" },
+        "fence_token": { "type": "integer", "minimum": 1 }, "lease_expires_at": { "$ref": "#/$defs/DateTime" },
+        "execution_grant": { "$ref": "#/$defs/ExecutionGrant" }, "server_event_id": { "$ref": "#/$defs/Id" }
+      }
+    },
+    "RenewalRequest": {
+      "type": "object", "additionalProperties": false, "required": ["contract_version", "lease_id", "fence_token", "lease_seconds", "idempotency_key"],
+      "properties": {
+        "contract_version": { "$ref": "#/$defs/ContractVersion" }, "lease_id": { "$ref": "#/$defs/Id" }, "fence_token": { "type": "integer", "minimum": 1 },
+        "lease_seconds": { "type": "integer", "minimum": 30, "maximum": 300 }, "idempotency_key": { "$ref": "#/$defs/Id" }
+      }
+    },
+    "RenewalResponse": {
+      "type": "object", "additionalProperties": false, "required": ["contract_version", "cashout_id", "lease_id", "fence_token", "lease_expires_at", "execution_grant", "server_event_id"],
+      "properties": {
+        "contract_version": { "$ref": "#/$defs/ContractVersion" }, "cashout_id": { "$ref": "#/$defs/Id" }, "lease_id": { "$ref": "#/$defs/Id" },
+        "fence_token": { "type": "integer", "minimum": 1 }, "lease_expires_at": { "$ref": "#/$defs/DateTime" }, "execution_grant": { "$ref": "#/$defs/ExecutionGrant" }, "server_event_id": { "$ref": "#/$defs/Id" }
+      }
+    },
+    "JobDetailResponse": {
+      "type": "object", "additionalProperties": false, "required": ["contract_version", "job", "state", "fence_token", "reorg_monitoring", "audit_cursor"],
+      "properties": {
+        "contract_version": { "$ref": "#/$defs/ContractVersion" }, "job": { "$ref": "#/$defs/PayoutJob" },
+        "state": { "type": "string", "enum": ["approved", "signing_pending", "broadcast", "confirming", "completed", "reconciliation_required", "failed", "cancelled"] },
+        "fence_token": { "type": "integer", "minimum": 0 }, "active_lease_id": { "type": ["string", "null"], "maxLength": 160 },
+        "reorg_monitoring": { "type": "boolean" }, "last_event_id": { "type": ["string", "null"], "maxLength": 160 },
+        "audit_cursor": { "$ref": "#/$defs/Id" }, "completed_at": { "anyOf": [{ "$ref": "#/$defs/DateTime" }, { "type": "null" }] }
+      }
+    },
+    "PreparedPayload": {
+      "type": "object", "additionalProperties": false, "required": ["prepared_at", "unsigned_tx_sha256", "input_count", "output_count", "signer_policy_id"],
+      "properties": {
+        "prepared_at": { "$ref": "#/$defs/DateTime" }, "unsigned_tx_sha256": { "$ref": "#/$defs/Hash" }, "input_count": { "type": "integer", "minimum": 1 },
+        "output_count": { "type": "integer", "minimum": 1 }, "signer_policy_id": { "$ref": "#/$defs/Id" }
+      }
+    },
+    "SignedPayload": {
+      "type": "object", "additionalProperties": false, "required": ["signed_at", "signed_tx_sha256", "txid", "signer_key_ids", "signer_count"],
+      "properties": {
+        "signed_at": { "$ref": "#/$defs/DateTime" }, "signed_tx_sha256": { "$ref": "#/$defs/Hash" }, "txid": { "$ref": "#/$defs/Txid" },
+        "signer_key_ids": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/Id" } }, "signer_count": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "BroadcastPayload": {
+      "type": "object", "additionalProperties": false, "required": ["txid", "raw_tx_sha256", "broadcast_at", "node_ack_ref"],
+      "properties": { "txid": { "$ref": "#/$defs/Txid" }, "raw_tx_sha256": { "$ref": "#/$defs/Hash" }, "broadcast_at": { "$ref": "#/$defs/DateTime" }, "node_ack_ref": { "$ref": "#/$defs/Id" } }
+    },
+    "ConfirmationPayload": {
+      "type": "object", "additionalProperties": false, "required": ["txid", "confirmations", "block_height", "block_hash", "canonical", "evidence_hash"],
+      "properties": { "txid": { "$ref": "#/$defs/Txid" }, "confirmations": { "type": "integer", "minimum": 0 }, "block_height": { "type": "integer", "minimum": 0 }, "block_hash": { "$ref": "#/$defs/BlockHash" }, "canonical": { "const": true }, "chainwork": { "type": "string", "minLength": 1, "maxLength": 200 }, "evidence_hash": { "$ref": "#/$defs/Hash" } }
+    },
+    "FailedPayload": {
+      "type": "object", "additionalProperties": false, "required": ["failed_at", "failure_code", "retryable", "reason"],
+      "properties": { "failed_at": { "$ref": "#/$defs/DateTime" }, "failure_code": { "type": "string", "minLength": 1, "maxLength": 80 }, "retryable": { "type": "boolean" }, "reason": { "type": "string", "minLength": 1, "maxLength": 1000 } }
+    },
+    "ReconciliationPayload": {
+      "type": "object", "additionalProperties": false, "required": ["case_id", "reason", "evidence_hashes", "required_action"],
+      "properties": { "case_id": { "$ref": "#/$defs/Id" }, "reason": { "type": "string", "enum": ["reorg", "rpc_timeout", "broadcast_unknown", "backend_conflict", "lease_conflict", "reserve_mismatch", "observer_gap", "process_recovery"] }, "txid": { "$ref": "#/$defs/Txid" }, "old_block_hash": { "$ref": "#/$defs/BlockHash" }, "canonical_block_hash": { "$ref": "#/$defs/BlockHash" }, "old_block_height": { "type": "integer", "minimum": 0 }, "canonical_block_height": { "type": "integer", "minimum": 0 }, "reorg_depth": { "type": "integer", "minimum": 0 }, "evidence_hashes": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/Hash" } }, "required_action": { "type": "string", "enum": ["freeze_and_review", "query_node", "operator_decision"] } }
+    },
+    "CancelledPayload": {
+      "type": "object", "additionalProperties": false, "required": ["cancelled_at", "reason"],
+      "properties": { "cancelled_at": { "$ref": "#/$defs/DateTime" }, "reason": { "type": "string", "minLength": 1, "maxLength": 1000 } }
+    },
+    "EventRequestBase": {
+      "type": "object", "additionalProperties": false,
+      "required": ["contract_version", "event_id", "event_type", "cashout_id", "authorization_ref", "lease_id", "fence_token", "terms_hash", "observed_at", "payload"],
+      "properties": {
+        "contract_version": { "$ref": "#/$defs/ContractVersion" }, "event_id": { "$ref": "#/$defs/Id" },
+        "event_type": { "type": "string", "enum": ["prepared", "signed", "broadcast", "confirming", "failed", "reconciliation_required", "cancelled"] },
+        "cashout_id": { "$ref": "#/$defs/Id" }, "authorization_ref": { "$ref": "#/$defs/Id" }, "lease_id": { "$ref": "#/$defs/Id" },
+        "fence_token": { "type": "integer", "minimum": 1 }, "terms_hash": { "$ref": "#/$defs/Hash" }, "observed_at": { "$ref": "#/$defs/DateTime" }, "payload": { "type": "object" }
+      }
+    },
+    "EventRequest": {
+      "allOf": [
+        { "$ref": "#/$defs/EventRequestBase" },
+        { "oneOf": [
+          { "properties": { "event_type": { "const": "prepared" }, "payload": { "$ref": "#/$defs/PreparedPayload" } } },
+          { "properties": { "event_type": { "const": "signed" }, "payload": { "$ref": "#/$defs/SignedPayload" } } },
+          { "properties": { "event_type": { "const": "broadcast" }, "payload": { "$ref": "#/$defs/BroadcastPayload" } } },
+          { "properties": { "event_type": { "const": "confirming" }, "payload": { "$ref": "#/$defs/ConfirmationPayload" } } },
+          { "properties": { "event_type": { "const": "failed" }, "payload": { "$ref": "#/$defs/FailedPayload" } } },
+          { "properties": { "event_type": { "const": "reconciliation_required" }, "payload": { "$ref": "#/$defs/ReconciliationPayload" } } },
+          { "properties": { "event_type": { "const": "cancelled" }, "payload": { "$ref": "#/$defs/CancelledPayload" } } }
+        ] }
+      ]
+    },
+    "EventReceiptResponse": {
+      "type": "object", "additionalProperties": false, "required": ["contract_version", "event_id", "accepted", "duplicate", "cashout_id", "job_state", "server_event_id", "audit_hash", "current_fence_token"],
+      "properties": { "contract_version": { "$ref": "#/$defs/ContractVersion" }, "event_id": { "$ref": "#/$defs/Id" }, "accepted": { "type": "boolean" }, "duplicate": { "type": "boolean" }, "cashout_id": { "$ref": "#/$defs/Id" }, "job_state": { "type": "string", "minLength": 1, "maxLength": 64 }, "server_event_id": { "$ref": "#/$defs/Id" }, "audit_hash": { "$ref": "#/$defs/Hash" }, "current_fence_token": { "type": "integer", "minimum": 1 } }
+    },
+    "ReorgObservationPayload": {
+      "type": "object", "additionalProperties": false, "required": ["observation_id", "txid", "previous_block_hash", "canonical_block_hash", "previous_height", "canonical_height", "evidence_hashes"],
+      "properties": { "observation_id": { "$ref": "#/$defs/Id" }, "txid": { "$ref": "#/$defs/Txid" }, "previous_block_hash": { "$ref": "#/$defs/BlockHash" }, "canonical_block_hash": { "$ref": "#/$defs/BlockHash" }, "previous_height": { "type": "integer", "minimum": 0 }, "canonical_height": { "type": "integer", "minimum": 0 }, "evidence_hashes": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/Hash" } } }
+    },
+    "ObservationRequest": {
+      "type": "object", "additionalProperties": false, "required": ["contract_version", "observation_id", "event_type", "cashout_id", "authorization_ref", "terms_hash", "observed_at", "payload"],
+      "properties": { "contract_version": { "$ref": "#/$defs/ContractVersion" }, "observation_id": { "$ref": "#/$defs/Id" }, "event_type": { "const": "reorg_detected" }, "cashout_id": { "$ref": "#/$defs/Id" }, "authorization_ref": { "$ref": "#/$defs/Id" }, "terms_hash": { "$ref": "#/$defs/Hash" }, "observed_at": { "$ref": "#/$defs/DateTime" }, "payload": { "$ref": "#/$defs/ReorgObservationPayload" } }
+    },
+    "ReconciliationApprovalRequest": {
+      "type": "object", "additionalProperties": false, "required": ["contract_version", "case_id", "decision", "approval_ref", "approved_by", "approved_at", "evidence_hash", "reason", "policy_id"],
+      "properties": { "contract_version": { "$ref": "#/$defs/ContractVersion" }, "case_id": { "$ref": "#/$defs/Id" }, "decision": { "type": "string", "enum": ["resume", "cancel", "freeze", "release_reservation"] }, "approval_ref": { "$ref": "#/$defs/Id" }, "approved_by": { "type": "string", "minLength": 3, "maxLength": 128 }, "approved_at": { "$ref": "#/$defs/DateTime" }, "evidence_hash": { "$ref": "#/$defs/Hash" }, "reason": { "type": "string", "minLength": 8, "maxLength": 1000 }, "policy_id": { "$ref": "#/$defs/Id" } }
+    },
+    "ReconciliationReceiptSignedFields": {
+      "type": "object", "additionalProperties": false,
+      "required": ["receipt_id", "case_id", "cashout_id", "authorization_ref", "decision", "policy_id", "required_signers", "received_signers", "evidence_hash", "canonical_state_hash", "approved_at", "expires_at", "receipt_profile", "signature_algorithm", "network", "server_key_id"],
+      "properties": {
+        "receipt_id": { "$ref": "#/$defs/Id" }, "case_id": { "$ref": "#/$defs/Id" }, "cashout_id": { "$ref": "#/$defs/Id" }, "authorization_ref": { "$ref": "#/$defs/Id" }, "decision": { "enum": ["resume", "cancel", "freeze", "release_reservation"] }, "policy_id": { "$ref": "#/$defs/Id" },
+        "required_signers": { "type": "integer", "minimum": 1, "maximum": 10 }, "received_signers": { "type": "integer", "minimum": 1, "maximum": 10 }, "evidence_hash": { "$ref": "#/$defs/Hash" }, "canonical_state_hash": { "$ref": "#/$defs/Hash" }, "approved_at": { "$ref": "#/$defs/DateTime" }, "expires_at": { "$ref": "#/$defs/DateTime" }, "receipt_profile": { "$ref": "#/$defs/ReceiptProfile" }, "signature_algorithm": { "$ref": "#/$defs/SignatureAlgorithm" }, "network": { "$ref": "#/$defs/Network" }, "server_key_id": { "$ref": "#/$defs/Id" }
+      }
+    },
+    "ReconciliationReceipt": {
+      "type": "object", "additionalProperties": false, "required": ["receipt_id", "case_id", "cashout_id", "authorization_ref", "decision", "policy_id", "required_signers", "received_signers", "evidence_hash", "canonical_state_hash", "approved_at", "expires_at", "receipt_hash", "receipt_profile", "signature_algorithm", "network", "server_key_id", "receipt_signature"],
+      "properties": { "receipt_id": { "$ref": "#/$defs/Id" }, "case_id": { "$ref": "#/$defs/Id" }, "cashout_id": { "$ref": "#/$defs/Id" }, "authorization_ref": { "$ref": "#/$defs/Id" }, "decision": { "enum": ["resume", "cancel", "freeze", "release_reservation"] }, "policy_id": { "$ref": "#/$defs/Id" }, "required_signers": { "type": "integer", "minimum": 1, "maximum": 10 }, "received_signers": { "type": "integer", "minimum": 1, "maximum": 10 }, "evidence_hash": { "$ref": "#/$defs/Hash" }, "canonical_state_hash": { "$ref": "#/$defs/Hash" }, "approved_at": { "$ref": "#/$defs/DateTime" }, "expires_at": { "$ref": "#/$defs/DateTime" }, "receipt_hash": { "$ref": "#/$defs/Hash" }, "receipt_profile": { "$ref": "#/$defs/ReceiptProfile" }, "signature_algorithm": { "$ref": "#/$defs/SignatureAlgorithm" }, "network": { "$ref": "#/$defs/Network" }, "server_key_id": { "$ref": "#/$defs/Id" }, "receipt_signature": { "$ref": "#/$defs/Base64Url" } }
+    },
+    "ExecutionGrantCryptoVector": {
+      "type": "object", "additionalProperties": false,
+      "required": ["fixture_only", "profile", "signature_algorithm", "server_key_id", "public_key_encoding", "public_key", "signed_fields", "excluded_fields", "canonical_json", "grant_hash", "signed_bytes_hex", "grant_signature"],
+      "properties": {
+        "fixture_only": { "const": true }, "profile": { "$ref": "#/$defs/GrantProfile" }, "signature_algorithm": { "$ref": "#/$defs/SignatureAlgorithm" },
+        "server_key_id": { "$ref": "#/$defs/Id" }, "public_key_encoding": { "const": "raw-32-byte-ed25519-base64url-no-padding" }, "public_key": { "$ref": "#/$defs/Base64Url" },
+        "signed_fields": { "$ref": "#/$defs/ExecutionGrantSignedFields" }, "excluded_fields": { "type": "array", "const": ["grant_hash", "grant_signature"] },
+        "canonical_json": { "type": "string" }, "grant_hash": { "$ref": "#/$defs/Hash" }, "signed_bytes_hex": { "type": "string", "pattern": "^[0-9a-f]+$" }, "grant_signature": { "$ref": "#/$defs/Base64Url" }
+      }
+    },
+    "ReconciliationReceiptCryptoVector": {
+      "type": "object", "additionalProperties": false,
+      "required": ["fixture_only", "profile", "signature_algorithm", "server_key_id", "public_key_encoding", "public_key", "signed_fields", "excluded_fields", "canonical_json", "receipt_hash", "signed_bytes_hex", "receipt_signature"],
+      "properties": {
+        "fixture_only": { "const": true }, "profile": { "$ref": "#/$defs/ReceiptProfile" }, "signature_algorithm": { "$ref": "#/$defs/SignatureAlgorithm" },
+        "server_key_id": { "$ref": "#/$defs/Id" }, "public_key_encoding": { "const": "raw-32-byte-ed25519-base64url-no-padding" }, "public_key": { "$ref": "#/$defs/Base64Url" },
+        "signed_fields": { "$ref": "#/$defs/ReconciliationReceiptSignedFields" }, "excluded_fields": { "type": "array", "const": ["receipt_hash", "receipt_signature"] },
+        "canonical_json": { "type": "string" }, "receipt_hash": { "$ref": "#/$defs/Hash" }, "signed_bytes_hex": { "type": "string", "pattern": "^[0-9a-f]+$" }, "receipt_signature": { "$ref": "#/$defs/Base64Url" }
+      }
+    },
+    "ReconciliationApprovalResponse": {
+      "type": "object", "additionalProperties": false, "required": ["contract_version", "case_id", "accepted", "receipt"],
+      "properties": { "contract_version": { "$ref": "#/$defs/ContractVersion" }, "case_id": { "$ref": "#/$defs/Id" }, "accepted": { "const": true }, "receipt": { "$ref": "#/$defs/ReconciliationReceipt" } }
+    },
+    "HmacTestVector": {
+      "type": "object", "additionalProperties": false, "required": ["secret_encoding", "secret_hex", "timestamp", "nonce", "method", "path", "query", "body_sha256", "canonical_request", "base64url_padding", "signature", "retry_rule"],
+      "properties": { "secret_encoding": { "const": "UTF-8" }, "secret_hex": { "type": "string", "pattern": "^[0-9a-f]+$" }, "timestamp": { "type": "string", "pattern": "^[0-9]{10}$" }, "nonce": { "type": "string", "minLength": 8, "maxLength": 160 }, "method": { "enum": ["GET", "POST", "PUT", "PATCH", "DELETE"] }, "path": { "type": "string", "pattern": "^/" }, "query": { "type": "string" }, "body_sha256": { "$ref": "#/$defs/Hex64" }, "canonical_request": { "type": "string" }, "base64url_padding": { "const": "omitted" }, "signature": { "type": "string", "pattern": "^v1=[A-Za-z0-9_-]+$" }, "retry_rule": { "type": "string", "minLength": 20, "maxLength": 500 } }
+    },
+    "ErrorResponse": {
+      "type": "object", "additionalProperties": false, "required": ["contract_version", "error"],
+      "properties": { "contract_version": { "$ref": "#/$defs/ContractVersion" }, "error": { "type": "object", "additionalProperties": false, "required": ["code", "message", "retryable", "request_id"], "properties": { "code": { "type": "string", "minLength": 1, "maxLength": 80 }, "message": { "type": "string", "minLength": 1, "maxLength": 500 }, "retryable": { "type": "boolean" }, "request_id": { "$ref": "#/$defs/Id" }, "audit_ref": { "type": "string", "maxLength": 160 } } } }
+    }
+  }
+}

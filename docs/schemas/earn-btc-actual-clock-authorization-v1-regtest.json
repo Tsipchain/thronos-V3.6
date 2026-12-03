@@ -1,0 +1,102 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://thronoschain.org/schemas/earn-btc-actual-clock-authorization-v1-regtest.json",
+  "title": "Thronos Earn actual-clock Regtest authorization v1",
+  "description": "Fixture-only contract. The service uses real UTC by default and cannot sign or broadcast Bitcoin transactions.",
+  "$defs": {
+    "Hash": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
+    "Hex64": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "Id": { "type": "string", "minLength": 1, "maxLength": 160 },
+    "DateTime": { "type": "string", "format": "date-time" },
+    "Address": { "type": "string", "pattern": "^bcrt1[ac-hj-np-z02-9]{11,71}$" },
+    "Utxo": {
+      "type": "object", "additionalProperties": false,
+      "required": ["txid", "vout"],
+      "properties": { "txid": { "$ref": "#/$defs/Hex64" }, "vout": { "type": "integer", "minimum": 0 } }
+    },
+    "ReserveEvidence": {
+      "type": "object", "additionalProperties": false,
+      "required": [
+        "network", "tip_height", "tip_hash", "confirmed_reserve_sat", "payout_sat",
+        "max_fee_buffer_sat", "required_sat", "observed_at", "valid_until", "source",
+        "fixture_only", "independent_verification", "reserve_snapshot_hash", "evidence_hash"
+      ],
+      "properties": {
+        "network": { "const": "regtest" }, "tip_height": { "type": "integer", "minimum": 0 },
+        "tip_hash": { "$ref": "#/$defs/Hex64" }, "confirmed_reserve_sat": { "type": "integer", "minimum": 0 },
+        "payout_sat": { "type": "integer", "minimum": 1 }, "max_fee_buffer_sat": { "type": "integer", "minimum": 0 },
+        "required_sat": { "type": "integer", "minimum": 1 }, "observed_at": { "$ref": "#/$defs/DateTime" },
+        "valid_until": { "$ref": "#/$defs/DateTime" }, "source": { "type": "string", "minLength": 1 },
+        "fixture_only": { "const": true }, "independent_verification": { "const": false },
+        "reserve_snapshot_hash": { "$ref": "#/$defs/Hash" }, "evidence_hash": { "$ref": "#/$defs/Hash" }
+      }
+    },
+    "InitialGrant": {
+      "type": "object", "additionalProperties": false,
+      "required": [
+        "grant_id", "grant_profile", "signature_algorithm", "cashout_id", "authorization_ref", "terms_hash",
+        "network", "fence_token", "engine_id", "single_executor_id", "lease_id", "issued_at", "expires_at",
+        "lease_expires_at", "server_key_id", "grant_hash", "grant_signature"
+      ],
+      "properties": {
+        "grant_id": { "$ref": "#/$defs/Id" }, "grant_profile": { "const": "ed25519-exec-grant-v1" },
+        "signature_algorithm": { "const": "Ed25519" }, "cashout_id": { "$ref": "#/$defs/Id" },
+        "authorization_ref": { "$ref": "#/$defs/Id" }, "terms_hash": { "$ref": "#/$defs/Hash" },
+        "network": { "const": "regtest" }, "fence_token": { "type": "integer", "minimum": 1 },
+        "engine_id": { "$ref": "#/$defs/Id" }, "single_executor_id": { "$ref": "#/$defs/Id" },
+        "lease_id": { "$ref": "#/$defs/Id" }, "issued_at": { "$ref": "#/$defs/DateTime" },
+        "expires_at": { "$ref": "#/$defs/DateTime" }, "lease_expires_at": { "$ref": "#/$defs/DateTime" },
+        "server_key_id": { "$ref": "#/$defs/Id" }, "grant_hash": { "$ref": "#/$defs/Hash" },
+        "grant_signature": { "type": "string", "pattern": "^[A-Za-z0-9_-]+$" }
+      }
+    },
+    "PreparedGrant": {
+      "type": "object", "additionalProperties": false,
+      "required": [
+        "grant_id", "grant_profile", "signature_algorithm", "cashout_id", "authorization_ref", "terms_hash",
+        "network", "fence_token", "engine_id", "single_executor_id", "lease_id", "issued_at", "expires_at",
+        "lease_expires_at", "prepared_tx_sha256", "server_key_id", "prepared_grant_hash", "prepared_grant_signature"
+      ],
+      "properties": {
+        "grant_id": { "$ref": "#/$defs/Id" }, "grant_profile": { "const": "ed25519-prepared-exec-grant-v1" },
+        "signature_algorithm": { "const": "Ed25519" }, "cashout_id": { "$ref": "#/$defs/Id" },
+        "authorization_ref": { "$ref": "#/$defs/Id" }, "terms_hash": { "$ref": "#/$defs/Hash" },
+        "network": { "const": "regtest" }, "fence_token": { "type": "integer", "minimum": 1 },
+        "engine_id": { "$ref": "#/$defs/Id" }, "single_executor_id": { "$ref": "#/$defs/Id" },
+        "lease_id": { "$ref": "#/$defs/Id" }, "issued_at": { "$ref": "#/$defs/DateTime" },
+        "expires_at": { "$ref": "#/$defs/DateTime" }, "lease_expires_at": { "$ref": "#/$defs/DateTime" },
+        "prepared_tx_sha256": { "$ref": "#/$defs/Hash" }, "server_key_id": { "$ref": "#/$defs/Id" },
+        "prepared_grant_hash": { "$ref": "#/$defs/Hash" }, "prepared_grant_signature": { "type": "string", "pattern": "^[A-Za-z0-9_-]+$" }
+      }
+    },
+    "Binding": {
+      "type": "object", "additionalProperties": false,
+      "required": [
+        "cashout_id", "authorization_ref", "destination_address", "amount_sat", "terms_hash", "prepared_tx_sha256",
+        "utxo", "engine_id", "single_executor_id", "current_fence", "lease_id", "grant_expires_at", "lease_expires_at",
+        "initial_grant_hash", "prepared_grant_hash", "reserve_evidence_hash", "reserve_snapshot_hash", "binding_hash"
+      ],
+      "properties": {
+        "cashout_id": { "$ref": "#/$defs/Id" }, "authorization_ref": { "$ref": "#/$defs/Id" },
+        "destination_address": { "$ref": "#/$defs/Address" }, "amount_sat": { "type": "integer", "minimum": 1 },
+        "terms_hash": { "$ref": "#/$defs/Hash" }, "prepared_tx_sha256": { "$ref": "#/$defs/Hash" },
+        "utxo": { "$ref": "#/$defs/Utxo" }, "engine_id": { "$ref": "#/$defs/Id" },
+        "single_executor_id": { "$ref": "#/$defs/Id" }, "current_fence": { "type": "integer", "minimum": 1 },
+        "lease_id": { "$ref": "#/$defs/Id" }, "grant_expires_at": { "$ref": "#/$defs/DateTime" },
+        "lease_expires_at": { "$ref": "#/$defs/DateTime" }, "initial_grant_hash": { "$ref": "#/$defs/Hash" },
+        "prepared_grant_hash": { "$ref": "#/$defs/Hash" }, "reserve_evidence_hash": { "$ref": "#/$defs/Hash" },
+        "reserve_snapshot_hash": { "$ref": "#/$defs/Hash" }, "binding_hash": { "$ref": "#/$defs/Hash" }
+      }
+    }
+  },
+  "type": "object", "additionalProperties": false,
+  "required": ["profile", "fixture_only", "network", "reserve_evidence", "initial_grant", "prepared_grant", "binding"],
+  "properties": {
+    "profile": { "const": "earn-btc-actual-clock-authorization-v1-regtest" },
+    "fixture_only": { "const": true }, "network": { "const": "regtest" },
+    "reserve_evidence": { "$ref": "#/$defs/ReserveEvidence" },
+    "initial_grant": { "$ref": "#/$defs/InitialGrant" },
+    "prepared_grant": { "$ref": "#/$defs/PreparedGrant" },
+    "binding": { "$ref": "#/$defs/Binding" }
+  }
+}

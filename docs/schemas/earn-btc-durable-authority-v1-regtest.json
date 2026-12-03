@@ -1,0 +1,234 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://thronoschain.org/schemas/earn-btc-durable-authority-v1-regtest.json",
+  "title": "Thronos Earn BTC durable Regtest authority v1",
+  "description": "Fixture-only HTTP contract for an independent checkpoint and lease authority.",
+  "$defs": {
+    "Id": { "type": "string", "minLength": 1, "maxLength": 160 },
+    "Hash": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
+    "DateTime": { "type": "string", "format": "date-time" },
+    "Base64Url": { "type": "string", "pattern": "^[A-Za-z0-9_-]+$" },
+    "Utxo": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["txid", "vout"],
+      "properties": {
+        "txid": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "vout": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "CheckpointBinding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "cashout_id", "authorization_ref", "terms_hash", "prepared_grant_hash",
+        "prepared_tx_sha256", "local_binding_sha256", "utxo", "current_fence",
+        "lease_id", "engine_id", "single_executor_id", "grant_id"
+      ],
+      "properties": {
+        "cashout_id": { "$ref": "#/$defs/Id" },
+        "authorization_ref": { "$ref": "#/$defs/Id" },
+        "terms_hash": { "$ref": "#/$defs/Hash" },
+        "prepared_grant_hash": { "$ref": "#/$defs/Hash" },
+        "prepared_tx_sha256": { "$ref": "#/$defs/Hash" },
+        "local_binding_sha256": { "$ref": "#/$defs/Hash" },
+        "utxo": { "$ref": "#/$defs/Utxo" },
+        "current_fence": { "type": "integer", "minimum": 1 },
+        "lease_id": { "$ref": "#/$defs/Id" },
+        "engine_id": { "$ref": "#/$defs/Id" },
+        "single_executor_id": { "$ref": "#/$defs/Id" },
+        "grant_id": { "$ref": "#/$defs/Id" }
+      }
+    },
+    "CheckpointState": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "cashout_id", "authorization_ref", "terms_hash", "prepared_grant_hash",
+        "prepared_tx_sha256", "local_binding_sha256", "utxo", "current_fence",
+        "lease_id", "engine_id", "single_executor_id", "grant_id",
+        "checkpoint_sequence", "epoch", "previous_checkpoint_hash"
+      ],
+      "properties": {
+        "cashout_id": { "$ref": "#/$defs/Id" },
+        "authorization_ref": { "$ref": "#/$defs/Id" },
+        "terms_hash": { "$ref": "#/$defs/Hash" },
+        "prepared_grant_hash": { "$ref": "#/$defs/Hash" },
+        "prepared_tx_sha256": { "$ref": "#/$defs/Hash" },
+        "local_binding_sha256": { "$ref": "#/$defs/Hash" },
+        "utxo": { "$ref": "#/$defs/Utxo" },
+        "current_fence": { "type": "integer", "minimum": 1 },
+        "lease_id": { "$ref": "#/$defs/Id" },
+        "engine_id": { "$ref": "#/$defs/Id" },
+        "single_executor_id": { "$ref": "#/$defs/Id" },
+        "grant_id": { "$ref": "#/$defs/Id" },
+        "checkpoint_sequence": { "type": "integer", "minimum": 1 },
+        "epoch": { "type": "integer", "minimum": 1 },
+        "previous_checkpoint_hash": { "$ref": "#/$defs/Hash" }
+      }
+    },
+    "PreparedGrant": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": [
+        "grant_id", "grant_profile", "signature_algorithm", "cashout_id", "authorization_ref",
+        "terms_hash", "network", "fence_token", "engine_id", "single_executor_id", "lease_id",
+        "issued_at", "lease_expires_at", "expires_at", "prepared_tx_sha256", "server_key_id",
+        "prepared_grant_hash", "prepared_grant_signature"
+      ],
+      "properties": {
+        "grant_id": { "$ref": "#/$defs/Id" },
+        "grant_profile": { "const": "ed25519-prepared-exec-grant-v1" },
+        "signature_algorithm": { "const": "Ed25519" },
+        "cashout_id": { "$ref": "#/$defs/Id" },
+        "authorization_ref": { "$ref": "#/$defs/Id" },
+        "terms_hash": { "$ref": "#/$defs/Hash" },
+        "network": { "const": "regtest" },
+        "fence_token": { "type": "integer", "minimum": 1 },
+        "engine_id": { "$ref": "#/$defs/Id" },
+        "single_executor_id": { "$ref": "#/$defs/Id" },
+        "lease_id": { "$ref": "#/$defs/Id" },
+        "issued_at": { "$ref": "#/$defs/DateTime" },
+        "lease_expires_at": { "$ref": "#/$defs/DateTime" },
+        "expires_at": { "$ref": "#/$defs/DateTime" },
+        "prepared_tx_sha256": { "$ref": "#/$defs/Hash" },
+        "server_key_id": { "$ref": "#/$defs/Id" },
+        "prepared_grant_hash": { "$ref": "#/$defs/Hash" },
+        "prepared_grant_signature": { "$ref": "#/$defs/Base64Url" }
+      }
+    },
+    "AuthorityContract": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "authority_profile", "authority_id", "epoch", "schema_version", "checkpoint_sequence",
+        "previous_checkpoint_hash", "checkpoint_hash", "authority_key_id", "storage_initialized",
+        "production_authority", "fixture_only", "operator_override_allowed"
+      ],
+      "properties": {
+        "authority_profile": { "const": "durable-regtest-checkpoint-lease-authority-v1" },
+        "authority_id": { "$ref": "#/$defs/Id" },
+        "epoch": { "type": "integer", "minimum": 1 },
+        "schema_version": { "const": 1 },
+        "checkpoint_sequence": { "type": "integer", "minimum": 0 },
+        "previous_checkpoint_hash": { "$ref": "#/$defs/Hash" },
+        "checkpoint_hash": { "$ref": "#/$defs/Hash" },
+        "authority_key_id": { "$ref": "#/$defs/Id" },
+        "storage_initialized": { "const": true },
+        "production_authority": { "const": false },
+        "fixture_only": { "const": true },
+        "operator_override_allowed": { "const": false }
+      }
+    },
+    "CheckpointResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "response_profile", "signature_algorithm", "authority_id", "authority_key_id", "epoch",
+        "checkpoint_sequence", "previous_checkpoint_hash", "checkpoint_hash", "checkpoint_state",
+        "challenge", "issued_at", "valid_until", "response_hash", "response_signature"
+      ],
+      "properties": {
+        "response_profile": { "const": "durable-regtest-checkpoint-lease-authority-v1" },
+        "signature_algorithm": { "const": "Ed25519" },
+        "authority_id": { "$ref": "#/$defs/Id" },
+        "authority_key_id": { "$ref": "#/$defs/Id" },
+        "epoch": { "type": "integer", "minimum": 1 },
+        "checkpoint_sequence": { "type": "integer", "minimum": 0 },
+        "previous_checkpoint_hash": { "$ref": "#/$defs/Hash" },
+        "checkpoint_hash": { "$ref": "#/$defs/Hash" },
+        "checkpoint_state": { "anyOf": [{ "$ref": "#/$defs/CheckpointState" }, { "type": "null" }] },
+        "challenge": { "type": "string", "minLength": 16 },
+        "issued_at": { "$ref": "#/$defs/DateTime" },
+        "valid_until": { "$ref": "#/$defs/DateTime" },
+        "response_hash": { "$ref": "#/$defs/Hash" },
+        "response_signature": { "$ref": "#/$defs/Base64Url" }
+      }
+    },
+    "LeaseStatus": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "lease_status_profile", "signature_algorithm", "authority_id", "authority_key_id", "cashout_id",
+        "authorization_ref", "terms_hash", "prepared_grant_hash", "prepared_tx_sha256", "engine_id",
+        "single_executor_id", "lease_id", "current_fence", "lease_status", "lease_expires_at",
+        "grant_expires_at", "challenge", "observed_at", "valid_until", "lease_status_hash",
+        "lease_status_signature"
+      ],
+      "properties": {
+        "lease_status_profile": { "const": "durable-lease-status-v1" },
+        "signature_algorithm": { "const": "Ed25519" },
+        "authority_id": { "$ref": "#/$defs/Id" },
+        "authority_key_id": { "$ref": "#/$defs/Id" },
+        "cashout_id": { "$ref": "#/$defs/Id" },
+        "authorization_ref": { "$ref": "#/$defs/Id" },
+        "terms_hash": { "$ref": "#/$defs/Hash" },
+        "prepared_grant_hash": { "$ref": "#/$defs/Hash" },
+        "prepared_tx_sha256": { "$ref": "#/$defs/Hash" },
+        "engine_id": { "$ref": "#/$defs/Id" },
+        "single_executor_id": { "$ref": "#/$defs/Id" },
+        "lease_id": { "$ref": "#/$defs/Id" },
+        "current_fence": { "type": "integer", "minimum": 1 },
+        "lease_status": { "enum": ["active", "expired", "revoked"] },
+        "lease_expires_at": { "$ref": "#/$defs/DateTime" },
+        "grant_expires_at": { "$ref": "#/$defs/DateTime" },
+        "challenge": { "type": "string", "minLength": 16 },
+        "observed_at": { "$ref": "#/$defs/DateTime" },
+        "valid_until": { "$ref": "#/$defs/DateTime" },
+        "lease_status_hash": { "$ref": "#/$defs/Hash" },
+        "lease_status_signature": { "$ref": "#/$defs/Base64Url" }
+      }
+    },
+    "AuthorizationRegisterRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "cashout_id", "authorization_ref", "terms_hash", "prepared_grant_hash", "prepared_tx_sha256",
+        "local_binding_sha256", "utxo", "current_fence", "lease_id", "engine_id", "single_executor_id",
+        "grant_id", "grant_expires_at", "lease_expires_at", "prepared_grant"
+      ],
+      "properties": {
+        "cashout_id": { "$ref": "#/$defs/Id" },
+        "authorization_ref": { "$ref": "#/$defs/Id" },
+        "terms_hash": { "$ref": "#/$defs/Hash" },
+        "prepared_grant_hash": { "$ref": "#/$defs/Hash" },
+        "prepared_tx_sha256": { "$ref": "#/$defs/Hash" },
+        "local_binding_sha256": { "$ref": "#/$defs/Hash" },
+        "utxo": { "$ref": "#/$defs/Utxo" },
+        "current_fence": { "type": "integer", "minimum": 1 },
+        "lease_id": { "$ref": "#/$defs/Id" },
+        "engine_id": { "$ref": "#/$defs/Id" },
+        "single_executor_id": { "$ref": "#/$defs/Id" },
+        "grant_id": { "$ref": "#/$defs/Id" },
+        "grant_expires_at": { "$ref": "#/$defs/DateTime" },
+        "lease_expires_at": { "$ref": "#/$defs/DateTime" },
+        "prepared_grant": { "$ref": "#/$defs/PreparedGrant" },
+        "mode": { "enum": ["initial", "reauthorize"] },
+        "prior_grant_id": { "$ref": "#/$defs/Id" },
+        "reauthorization_ref": { "$ref": "#/$defs/Id" }
+      }
+    },
+    "CheckpointCasRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["expected_epoch", "expected_sequence", "expected_checkpoint_hash", "checkpoint", "challenge"],
+      "properties": {
+        "expected_epoch": { "type": "integer", "minimum": 1 },
+        "expected_sequence": { "type": "integer", "minimum": 0 },
+        "expected_checkpoint_hash": { "$ref": "#/$defs/Hash" },
+        "checkpoint": { "$ref": "#/$defs/CheckpointBinding" },
+        "challenge": { "type": "string", "minLength": 16 }
+      }
+    }
+  },
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["contract", "checkpoint_response", "lease_status", "authorization_register_request", "checkpoint_cas_request"],
+  "properties": {
+    "contract": { "$ref": "#/$defs/AuthorityContract" },
+    "checkpoint_response": { "$ref": "#/$defs/CheckpointResponse" },
+    "lease_status": { "$ref": "#/$defs/LeaseStatus" },
+    "authorization_register_request": { "$ref": "#/$defs/AuthorizationRegisterRequest" },
+    "checkpoint_cas_request": { "$ref": "#/$defs/CheckpointCasRequest" }
+  }
+}

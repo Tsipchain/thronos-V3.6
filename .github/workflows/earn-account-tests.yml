@@ -48,6 +48,39 @@ on:
       - "tests/test_earn_thr_receipt_gate.py"
       - "services/pythia_btc_reserve.py"
       - "tests/test_pythia_btc_reserve.py"
+      - "docs/EARN_BTC_PAYOUT_ENGINE_V0_4_CONTRACT.md"
+      - "docs/schemas/earn-btc-payout-engine-v0.4.json"
+      - "docs/examples/earn-btc-payout-engine-v0.4.json"
+      - "tests/test_btc_payout_engine_v04_contract.py"
+      - "tests/test_btc_payout_engine_v04_integration.py"
+      - "tests/fixtures/btc_payout_engine_v04_reference.py"
+      - "tests/fixtures/btc_payout_engine_v04_crypto.py"
+      - "docs/EARN_BTC_PAYOUT_ENGINE_V0_5_1_1_DYNAMIC_REGTEST.md"
+      - "docs/schemas/earn-btc-payout-engine-v0.5.1.1-dynamic-regtest.json"
+      - "docs/examples/earn-btc-payout-engine-v0.5.1.1-dynamic-regtest.json"
+      - "tests/fixtures/btc_payout_engine_v0511_dynamic.py"
+      - "tests/test_btc_payout_engine_v0511_dynamic.py"
+      - "tests/fixtures/btc_payout_engine_v0511_real_regtest.json"
+      - "tests/test_btc_payout_engine_v0511_prepared_registry.py"
+      - "tests/fixtures/btc_durable_authority_v1.py"
+      - "tests/test_btc_durable_authority_v1.py"
+      - "docs/EARN_BTC_DURABLE_AUTHORITY_V1_REGTEST.md"
+      - "docs/schemas/earn-btc-durable-authority-v1-regtest.json"
+      - "docs/examples/earn-btc-durable-authority-v1-regtest.json"
+      - "tests/fixtures/btc_actual_clock_authorization_v1.py"
+      - "tests/test_btc_actual_clock_authorization_v1.py"
+      - "docs/EARN_BTC_ACTUAL_CLOCK_AUTHORIZATION_V1_REGTEST.md"
+      - "docs/schemas/earn-btc-actual-clock-authorization-v1-regtest.json"
+      - "docs/examples/earn-btc-actual-clock-authorization-v1-regtest.json"
+      - "docs/examples/earn-btc-actual-clock-authorization-v1-vectors.json"
+      - "tests/fixtures/btc_authorization_service_v053.py"
+      - "tests/test_btc_authorization_service_v053.py"
+      - "docs/EARN_BTC_AUTHORIZATION_SERVICE_V0_5_3_0_REGTEST.md"
+      - "docs/schemas/earn-btc-authorization-service-v0.5.3.0-regtest.json"
+      - "docs/schemas/earn-btc-authorization-service-v0.5.3.0-http.json"
+      - "docs/examples/earn-btc-authorization-service-v0.5.3.0-regtest.json"
+      - "docs/examples/earn-btc-authorization-service-v0.5.3.0-vectors.json"
+      - "requirements-dev.txt"
       - ".github/workflows/earn-account-tests.yml"
 
 permissions:
@@ -71,7 +104,8 @@ jobs:
       - name: Install test dependencies
         run: |
           python -m pip install --upgrade pip
-          python -m pip install --disable-pip-version-check -r requirements.txt pytest
+          python -m pip install --disable-pip-version-check -r requirements.txt
+          python -m pip install --disable-pip-version-check -r requirements-dev.txt
       - name: Run Earn regression suite
         env:
           # Tests use temporary state and must never receive live credentials.
@@ -79,5 +113,31 @@ jobs:
           BITCOTASKS_ENABLED: "0"
           TIMEWALL_ENABLED: "0"
           TIMEWALL_POSTBACK_LIVE: "0"
+          EARN_BTC_EXTERNAL_CASHOUT_ENABLED: "0"
+          EARN_BTC_AUTOMATIC_PAYOUT_ENABLED: "0"
+          BTC_DEPOSIT_DELIVERY_ENABLED: "0"
+          CREDIT_ENABLED: "0"
         run: |
+          python -m pytest tests/test_btc_payout_engine_v04_contract.py tests/test_btc_payout_engine_v04_integration.py tests/test_btc_payout_engine_v0511_dynamic.py tests/test_btc_payout_engine_v0511_prepared_registry.py tests/test_btc_durable_authority_v1.py tests/test_btc_actual_clock_authorization_v1.py tests/test_btc_authorization_service_v053.py -v
           python -m pytest tests/test_earn_account.py tests/test_earn_ad_marketplace.py tests/test_earn_ad_marketplace_production.py tests/test_earn_legacy_campaign_funding.py tests/test_earn_wallet_link.py tests/test_timewall_earn_adapter.py tests/test_earn_receipt_details.py tests/test_earn_leaderboard.py tests/test_earn_internal_hold.py tests/test_earn_loyalty.py tests/test_bitcotasks_earn_adapter.py tests/test_pythia_wallet_settlement_quote.py tests/test_pythia_btc_reserve.py tests/test_earn_thr_receipt_gate.py tests/test_earn_thr_linked_wallet_preflight.py tests/test_earn_web_section_tabs.py tests/test_wallet_pwa_earn_tabs.py tests/test_earn_provider_brand_advertiser_ui.py tests/test_earn_gym_eligibility_proof.py tests/test_earn_shell_i18n.py tests/test_earn_advertiser_locale_feedback.py tests/test_earn_standalone_manifest.py tests/test_earn_cpx_local_mark.py tests/test_earn_brand_lockup.py tests/test_earn_repo_png_headers.py tests/test_earn_ad_preview.py -v
+
+  durable-authority-windows:
+    name: Durable authority tests (Windows Python 3.12)
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install targeted test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install --disable-pip-version-check -r requirements-dev.txt
+      - name: Run durable authority suite
+        env:
+          EARN_BTC_EXTERNAL_CASHOUT_ENABLED: "0"
+          EARN_BTC_AUTOMATIC_PAYOUT_ENABLED: "0"
+          BTC_DEPOSIT_DELIVERY_ENABLED: "0"
+          CREDIT_ENABLED: "0"
+        run: python -m pytest tests/test_btc_durable_authority_v1.py tests/test_btc_actual_clock_authorization_v1.py tests/test_btc_authorization_service_v053.py -v

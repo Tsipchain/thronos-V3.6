@@ -7,6 +7,9 @@ Status: draft PR, review only; no merge or deployment.
 
 - Base audited HEAD: `9daf4333fc5c3376b2329246875a2513d941a959`.
 - Working branch: `codex/p0-a-canonical-pledge-credit-hardening-20261203`.
+- Draft review PR: [#999](https://github.com/Tsipchain/thronos-V3.6/pull/999).
+- Local verification commit: `577b51dc142417cafa103c9975cd36c00ac68e36`.
+- GitHub review head: `508e1fe7b806a4ce2f949793ff96f6877a853b4e`.
 - Reported production build: `c4364b4` — source/build parity is not verified.
 - Financial execution remains disabled.
 

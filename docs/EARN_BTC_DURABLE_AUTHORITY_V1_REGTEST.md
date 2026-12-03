@@ -2,6 +2,8 @@
 
 Status: fixture-only reference implementation. This document and the accompanying service are not a production signer, payout service, reserve oracle, or Bitcoin bridge.
 
+The actual-UTC authorization contract is documented separately in [EARN_BTC_ACTUAL_CLOCK_AUTHORIZATION_V1_REGTEST.md](EARN_BTC_ACTUAL_CLOCK_AUTHORIZATION_V1_REGTEST.md). The deterministic clocks used by this historical durable-authority fixture remain test-only and are not an execution-time authorization source.
+
 The authority is intentionally a separate process with a separate SQLite database from the Windows payout engine. It records a monotonic checkpoint and the immutable transaction/lease binding needed by the engine, but it never opens Bitcoin Core RPC, reads private keys, signs PSBTs, or broadcasts transactions.
 
 ## Safety boundary

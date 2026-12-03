@@ -27,6 +27,8 @@ import requests
 from typing import Dict, List, Optional
 from decimal import Decimal
 
+from services.btc_pledge_credit import MAINNET_GENESIS_HASH
+
 # Configure logging
 logging.basicConfig(
     level=logging.INFO,
@@ -46,6 +48,21 @@ DATA_DIR = os.getenv("DATA_DIR", "./data")
 
 # Thronos BTC API adapter (primary) – falls back to blockstream.info if unavailable
 BTC_API_URL = os.getenv("BTC_API_URL", "https://btc-api.thronoschain.org")
+BTC_PLEDGE_NETWORK = os.getenv("BTC_PLEDGE_NETWORK", os.getenv("BTC_NETWORK", "mainnet")).strip().lower()
+BTC_PLEDGE_GENESIS_HASH = (
+    os.getenv("BTC_PLEDGE_GENESIS_HASH", "").strip().lower()
+    or (MAINNET_GENESIS_HASH if BTC_PLEDGE_NETWORK == "mainnet" else "")
+)
+# When the canonical observer owns delivery, this compatibility watcher remains
+# read-only.  It must never become a second credit authority.
+BTC_PLEDGE_CANONICAL_OBSERVER_ENABLED = os.getenv(
+    "BTC_PLEDGE_CANONICAL_OBSERVER_ENABLED", "0"
+).strip().lower() in ("1", "true", "yes", "on")
+
+MASTER_ENDPOINT_CONTRACTS = {
+    "/api/btc/pledge": {200, 201},
+    "/api/wallet/activate": {200, 201},
+}
 
 # State file to track processed transactions
 PROCESSED_TXS_FILE = os.path.join(DATA_DIR, "btc_pledge_processed.json")
@@ -260,6 +277,7 @@ def get_vault_transactions() -> List[Dict]:
                     if tx.get("address") == BTC_PLEDGE_VAULT and tx.get("category") == "receive":
                         vault_txs.append({
                             "txid": tx.get("txid"),
+                            "vout": tx.get("vout"),
                             "address": tx.get("address"),
                             "amount": abs(float(tx.get("amount", 0))),
                             "confirmations": tx.get("confirmations", 0),
@@ -276,7 +294,7 @@ def _fetch_vault_txs_adapter(vault_address: str) -> List[Dict]:
     """Fetch incoming transactions to vault using the Thronos BTC API adapter."""
     base_url = BTC_API_URL.rstrip("/")
     result = []
-    seen_txids = set()
+    seen_outpoints = set()
     user_registry = load_user_registry()
 
     # The adapter mirrors blockstream.info API format
@@ -304,9 +322,8 @@ def _fetch_vault_txs_adapter(vault_address: str) -> List[Dict]:
 
     for raw_tx in all_txs:
         txid = raw_tx.get("txid")
-        if not txid or txid in seen_txids:
+        if not txid:
             continue
-        seen_txids.add(txid)
 
         status = raw_tx.get("status", {})
         confirmed = status.get("confirmed", False)
@@ -315,9 +332,13 @@ def _fetch_vault_txs_adapter(vault_address: str) -> List[Dict]:
         if confirmed and block_time:
             confirmations = max(1, int((time.time() - block_time) / 600))
 
-        for vout in raw_tx.get("vout", []):
+        for vout_index, vout in enumerate(raw_tx.get("vout", [])):
             addr = vout.get("scriptpubkey_address", "")
             if addr == vault_address:
+                outpoint = f"{txid}:{int(vout.get('n', vout_index))}"
+                if outpoint in seen_outpoints:
+                    continue
+                seen_outpoints.add(outpoint)
                 amount_btc = vout.get("value", 0) / 1e8
                 if amount_btc <= 0:
                     continue
@@ -332,6 +353,7 @@ def _fetch_vault_txs_adapter(vault_address: str) -> List[Dict]:
 
                 result.append({
                     "txid": txid,
+                    "vout": int(vout.get("n", vout_index)),
                     "address": sender_addr,
                     "to": vault_address,
                     "amount": amount_btc,
@@ -339,7 +361,6 @@ def _fetch_vault_txs_adapter(vault_address: str) -> List[Dict]:
                     "timestamp": block_time or int(time.time()),
                     "confirmed": confirmed,
                 })
-                break
 
     logger.info(f"Found {len(result)} transactions to vault via Thronos BTC API")
     return result
@@ -379,14 +400,13 @@ def _fetch_vault_txs_blockstream(vault_address: str) -> List[Dict]:
 
     # Parse into normalized format
     result = []
-    seen_txids = set()
+    seen_outpoints = set()
     user_registry = load_user_registry()
 
     for raw_tx in all_txs:
         txid = raw_tx.get("txid")
-        if not txid or txid in seen_txids:
+        if not txid:
             continue
-        seen_txids.add(txid)
 
         status = raw_tx.get("status", {})
         confirmed = status.get("confirmed", False)
@@ -397,9 +417,13 @@ def _fetch_vault_txs_blockstream(vault_address: str) -> List[Dict]:
             confirmations = max(1, int((time.time() - block_time) / 600))
 
         # Find vouts that pay to the vault address
-        for vout in raw_tx.get("vout", []):
+        for vout_index, vout in enumerate(raw_tx.get("vout", [])):
             addr = vout.get("scriptpubkey_address", "")
             if addr == vault_address:
+                outpoint = f"{txid}:{int(vout.get('n', vout_index))}"
+                if outpoint in seen_outpoints:
+                    continue
+                seen_outpoints.add(outpoint)
                 amount_btc = vout.get("value", 0) / 1e8
                 if amount_btc <= 0:
                     continue
@@ -415,6 +439,7 @@ def _fetch_vault_txs_blockstream(vault_address: str) -> List[Dict]:
 
                 result.append({
                     "txid": txid,
+                    "vout": int(vout.get("n", vout_index)),
                     "address": sender_addr,
                     "to": vault_address,
                     "amount": amount_btc,
@@ -422,7 +447,6 @@ def _fetch_vault_txs_blockstream(vault_address: str) -> List[Dict]:
                     "timestamp": block_time or int(time.time()),
                     "confirmed": confirmed,
                 })
-                break  # Only count first vout to vault per tx
 
     logger.info(f"Found {len(result)} transactions to vault via blockstream.info")
     return result
@@ -491,20 +515,22 @@ def resolve_user_from_tx(tx: Dict) -> Optional[Dict]:
 
 
 def call_master_node_api(endpoint: str, data: Dict) -> Optional[Dict]:
-    """Call master node API with admin authentication"""
+    """Call a master endpoint under its explicit response contract."""
     try:
         url = f"{MASTER_NODE_URL}{endpoint}"
 
         # Add admin secret to the request
-        data["secret"] = ADMIN_SECRET
+        payload = dict(data)
+        payload["secret"] = ADMIN_SECRET
 
         response = requests.post(
             url,
-            json=data,
+            json=payload,
             timeout=30
         )
 
-        if response.status_code == 200:
+        accepted = MASTER_ENDPOINT_CONTRACTS.get(endpoint, {200})
+        if response.status_code in accepted:
             return response.json()
         else:
             logger.error(f"Master node API call failed: {response.status_code} - {response.text}")
@@ -534,7 +560,12 @@ def clear_pending_confirmation(btc_address: str):
 def create_pledge_transaction(
     user_info: Dict,
     btc_amount: float,
-    txid: str
+    txid: str,
+    *,
+    vout: int | None = None,
+    network: str | None = None,
+    genesis_hash: str | None = None,
+    deposit_purpose: str = "pledge",
 ) -> bool:
     """
     Create a btc_pledge transaction on the master node
@@ -547,7 +578,23 @@ def create_pledge_transaction(
     Returns:
         True if successful, False otherwise
     """
-    thr_amount = btc_amount * THR_BTC_RATE
+    if vout is None:
+        logger.error("Refusing BTC pledge without canonical outpoint vout: %s", txid)
+        return False
+    if not BTC_PLEDGE_GENESIS_HASH and not genesis_hash:
+        logger.error("Refusing BTC pledge without configured genesis hash: %s", txid)
+        return False
+    try:
+        vout = int(vout)
+    except (TypeError, ValueError):
+        logger.error("Refusing BTC pledge with invalid vout: %r", vout)
+        return False
+    if vout < 0:
+        return False
+
+    network = (network or BTC_PLEDGE_NETWORK).strip().lower()
+    genesis_hash = (genesis_hash or BTC_PLEDGE_GENESIS_HASH).strip().lower()
+    thr_amount = float((Decimal(str(btc_amount)) * Decimal(str(THR_BTC_RATE))).quantize(Decimal("0.000001")))
 
     pledge_data = {
         "type": "btc_pledge",
@@ -556,6 +603,11 @@ def create_pledge_transaction(
         "btc_amount": btc_amount,
         "thr_amount": thr_amount,
         "btc_txid": txid,
+        "vout": vout,
+        "network": network,
+        "genesis_hash": genesis_hash,
+        "deposit_purpose": deposit_purpose,
+        "btc_amount_sats": int((Decimal(str(btc_amount)) * Decimal("100000000")).to_integral_value()),
         "kyc_verified": user_info.get("kyc_verified", False),
         "whitelisted_admin": user_info.get("whitelisted_admin", False),
         "timestamp": int(time.time()),
@@ -597,6 +649,12 @@ def watch_btc_pledges():
     Unknown users and temporary master/API failures remain in a durable retry
     queue even after they leave the explorer/adapter's recent transaction list.
     """
+    if BTC_PLEDGE_CANONICAL_OBSERVER_ENABLED:
+        logger.warning(
+            "Canonical observer delivery is enabled; legacy BTC pledge watcher is read-only"
+        )
+        return
+
     logger.info("Starting BTC pledge watcher...")
     logger.info(f"Watching vault: {BTC_PLEDGE_VAULT}")
     logger.info(f"THR/BTC rate: {THR_BTC_RATE}")
@@ -622,7 +680,11 @@ def watch_btc_pledges():
         transaction = item.get("transaction")
         if not txid or txid in processed_set or not isinstance(transaction, dict):
             continue
-        pending_by_txid[txid] = {
+        vout = transaction.get("vout")
+        key = f"{txid}:{int(vout)}" if vout is not None else txid
+        if key in processed_set:
+            continue
+        pending_by_txid[key] = {
             "txid": txid,
             "transaction": transaction,
             "first_seen": item.get("first_seen", time.time()),
@@ -630,14 +692,18 @@ def watch_btc_pledges():
             "last_reason": item.get("last_reason", "previous_retry"),
         }
 
-    # Merge fresh observations by txid. Keep the higher confirmation count if
+    # Merge fresh observations by canonical outpoint. Keep the higher confirmation count if
     # an explorer temporarily returns stale/incomplete data.
     vault_txs = get_vault_transactions() or []
     for tx in vault_txs:
         if not isinstance(tx, dict):
             continue
         txid = str(tx.get("txid") or "").strip()
-        if not txid or txid in processed_set:
+        if not txid:
+            continue
+        vout = tx.get("vout")
+        key = f"{txid}:{int(vout)}" if vout is not None else txid
+        if key in processed_set:
             continue
         try:
             confirmations = int(tx.get("confirmations", 0) or 0)
@@ -645,11 +711,11 @@ def watch_btc_pledges():
             confirmations = 0
         # Unconfirmed transactions are seen again through the mempool/chain
         # adapter on subsequent cycles; do not credit or mark them processed.
-        if confirmations < 1 and txid not in pending_by_txid:
+        if confirmations < 1 and key not in pending_by_txid:
             logger.debug("Skipping unconfirmed BTC tx: %s", txid)
             continue
 
-        current = pending_by_txid.get(txid)
+        current = pending_by_txid.get(key)
         if current:
             previous_tx = current["transaction"]
             merged_tx = {**previous_tx, **tx}
@@ -662,7 +728,7 @@ def watch_btc_pledges():
                 merged_tx["confirmations"] = int(tx.get("confirmations", 0) or 0)
             current["transaction"] = merged_tx
         else:
-            pending_by_txid[txid] = {
+            pending_by_txid[key] = {
                 "txid": txid,
                 "transaction": tx,
                 "first_seen": time.time(),
@@ -672,9 +738,14 @@ def watch_btc_pledges():
 
     newly_processed = []
     newly_processed_entries = {}
-    for txid, item in list(pending_by_txid.items()):
-        if txid in processed_set:
-            pending_by_txid.pop(txid, None)
+    for pending_key, item in list(pending_by_txid.items()):
+        raw_txid = str(item.get("transaction", {}).get("txid") or item.get("txid") or pending_key)
+        key = raw_txid
+        transaction_vout = item.get("transaction", {}).get("vout")
+        if transaction_vout is not None:
+            key = f"{key}:{int(transaction_vout)}"
+        if key in processed_set:
+            pending_by_txid.pop(pending_key, None)
             continue
 
         tx = item["transaction"]
@@ -696,14 +767,14 @@ def watch_btc_pledges():
             reason = "invalid_amount"
             item["attempts"] += 1
             if item.get("last_reason") != reason or item["attempts"] == 1:
-                logger.error("BTC tx %s has invalid amount; retaining for review", txid)
+                logger.error("BTC tx %s has invalid amount; retaining for review", raw_txid)
             item["last_reason"] = reason
             continue
 
         try:
             user_info = resolve_user_from_tx(tx)
         except Exception as exc:
-            logger.error("BTC user resolution failed for tx %s: %s", txid, exc)
+            logger.error("BTC user resolution failed for tx %s: %s", raw_txid, exc)
             user_info = None
 
         if not user_info:
@@ -712,45 +783,59 @@ def watch_btc_pledges():
             if item.get("last_reason") != reason or item["attempts"] == 1:
                 logger.warning(
                     "BTC tx %s cannot yet be attributed; keeping it for retry (amount %.8f BTC)",
-                    txid, btc_amount
+                    raw_txid, btc_amount
                 )
             item["last_reason"] = reason
             continue
 
         try:
-            credited = create_pledge_transaction(user_info, btc_amount, txid)
+            if tx.get("vout") is None:
+                # Preserve the legacy mocked/test call shape, but the real
+                # create_pledge_transaction implementation fails closed.
+                credited = create_pledge_transaction(user_info, btc_amount, raw_txid)
+            else:
+                credited = create_pledge_transaction(
+                    user_info,
+                    btc_amount,
+                    raw_txid,
+                    vout=int(tx["vout"]),
+                    network=tx.get("network") or BTC_PLEDGE_NETWORK,
+                    genesis_hash=tx.get("genesis_hash") or BTC_PLEDGE_GENESIS_HASH,
+                    deposit_purpose=tx.get("deposit_purpose") or "pledge",
+                )
         except Exception as exc:
-            logger.error("BTC pledge creation raised for tx %s: %s", txid, exc)
+            logger.error("BTC pledge creation raised for tx %s: %s", raw_txid, exc)
             credited = False
 
         if credited:
-            logger.info("Successfully processed BTC pledge tx: %s", txid)
-            newly_processed.append(txid)
-            processed_set.add(txid)
-            newly_processed_entries[txid] = {
+            logger.info("Successfully processed BTC pledge tx: %s", raw_txid)
+            processed_key = f"{raw_txid}:{int(tx['vout'])}" if tx.get("vout") is not None else raw_txid
+            newly_processed.append(processed_key)
+            processed_set.add(processed_key)
+            newly_processed_entries[processed_key] = {
                 **item,
                 "transaction": dict(tx),
                 "last_reason": "processed_checkpoint_pending",
             }
-            pending_by_txid.pop(txid, None)
+            pending_by_txid.pop(pending_key, None)
         else:
             reason = "master_node_failed"
             item["attempts"] += 1
             if item.get("last_reason") != reason or item["attempts"] == 1:
-                logger.warning("Master did not confirm BTC pledge tx %s; retaining for retry", txid)
+                logger.warning("Master did not confirm BTC pledge tx %s; retaining for retry", raw_txid)
             item["last_reason"] = reason
 
-    processed_txs.extend(txid for txid in newly_processed if txid not in processed_txs)
+    processed_txs.extend(key for key in newly_processed if key not in processed_txs)
     processed_saved = save_processed_txs(processed_txs)
     if not processed_saved:
         # The server may already have accepted a transaction, so keep it queued
         # until the processed checkpoint can be durably saved. The master endpoint
         # must remain idempotent by btc_txid to make this retry safe.
-        for txid in newly_processed:
-            pending = dict(newly_processed_entries[txid])
+        for key in newly_processed:
+            pending = dict(newly_processed_entries[key])
             pending["attempts"] = int(pending.get("attempts", 0) or 0) + 1
             pending["last_reason"] = "processed_checkpoint_write_failed"
-            pending_by_txid[txid] = pending
+            pending_by_txid[key] = pending
         logger.critical("BTC processed checkpoint write failed; retained successful txs for reconciliation")
 
     unresolved_saved = save_unresolved_txs(list(pending_by_txid.values()))

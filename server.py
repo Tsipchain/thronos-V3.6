@@ -34213,7 +34213,7 @@ def api_btc_pledge():
 
     Requires ADMIN_SECRET for authentication.
 
-    Expected payload:
+    Expected payload (schema v1):
     {
         "secret": "ADMIN_SECRET",
         "type": "btc_pledge",
@@ -34221,7 +34221,11 @@ def api_btc_pledge():
         "btc_address": "1...",
         "btc_amount": 0.1,
         "thr_amount": 3333.33,
-        "btc_txid": "abc123...",
+        "btc_txid": "64 lowercase hex characters",
+        "vout": 0,
+        "network": "mainnet",
+        "genesis_hash": "64 lowercase hex characters",
+        "deposit_purpose": "pledge",
         "kyc_verified": true/false,
         "whitelisted_admin": true/false,
         "timestamp": 1234567890
@@ -34233,66 +34237,117 @@ def api_btc_pledge():
     if secret != ADMIN_SECRET:
         return jsonify(ok=False, error="Unauthorized"), 403
 
-    # Validate required fields
-    thr_address = data.get("thr_address")
-    btc_address = data.get("btc_address")
-    btc_amount = data.get("btc_amount", 0)
-    thr_amount = data.get("thr_amount", 0)
-    btc_txid = data.get("btc_txid")
+    # This gate is intentionally OFF by default.  It prevents the historical
+    # JSON-credit path from becoming an authority before the canonical observer
+    # and reconciliation review are complete.
+    if os.getenv("BTC_PLEDGE_CANONICAL_CREDIT_ENABLED", "0").strip().lower() not in (
+        "1", "true", "yes", "on"
+    ):
+        return jsonify(ok=False, error="btc_pledge_canonical_credit_disabled"), 503
 
-    if not all([thr_address, btc_address, btc_txid]):
-        return jsonify(ok=False, error="Missing required fields"), 400
-
-    if btc_amount <= 0 or thr_amount <= 0:
-        return jsonify(ok=False, error="Invalid amounts"), 400
-
-    # Credit THR to the user's wallet
-    ledger = load_json(LEDGER_FILE, {})
-    current_balance = float(ledger.get(thr_address, 0.0))
-    new_balance = round(current_balance + thr_amount, 6)
-    ledger[thr_address] = new_balance
-    save_json(LEDGER_FILE, ledger)
-
-    # Create pledge transaction on the chain
-    chain = load_json(CHAIN_FILE, [])
-    ts = time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime())
-    tx_id = f"BTC_PLEDGE-{int(time.time())}-{secrets.token_hex(4)}"
-
-    tx = {
-        "type": "btc_pledge",
-        "tx_id": tx_id,
-        "from": btc_address,
-        "to": thr_address,
-        "thr_address": thr_address,
-        "btc_address": btc_address,
-        "btc_amount": round(btc_amount, 8),
-        "thr_amount": round(thr_amount, 6),
-        "btc_txid": btc_txid,
-        "kyc_verified": data.get("kyc_verified", False),
-        "whitelisted_admin": data.get("whitelisted_admin", False),
-        "timestamp": ts,
-        "status": "confirmed"
-    }
-
-    chain.append(tx)
-    save_json(CHAIN_FILE, chain)
-
-    # Update last_block summary
-    update_last_block(tx, is_block=False)
-
-    # Broadcast to peers
     try:
-        broadcast_tx(tx)
-    except Exception:
-        pass
+        from services.btc_pledge_credit import (
+            BtcPledgeCreditStore,
+            CreditBoundaryError,
+            CreditConflict,
+            CreditStoreUnavailable,
+            MAINNET_GENESIS_HASH,
+        )
 
-    return jsonify(
-        ok=True,
-        tx_id=tx_id,
-        thr_address=thr_address,
-        new_balance=new_balance,
-        btc_txid=btc_txid
-    ), 201
+        if not USE_SQLITE_LEDGER:
+            raise CreditStoreUnavailable("canonical_credit_requires_sqlite_ledger")
+
+        default_network = os.getenv("BTC_PLEDGE_NETWORK", "mainnet").strip().lower()
+        if default_network == "mainnet":
+            default_genesis = MAINNET_GENESIS_HASH
+        else:
+            default_genesis = os.getenv("BTC_PLEDGE_GENESIS_HASH", "").strip().lower()
+        if not data.get("genesis_hash") and default_genesis:
+            data["genesis_hash"] = default_genesis
+        if not data.get("network"):
+            data["network"] = default_network
+        if not data.get("deposit_purpose"):
+            data["deposit_purpose"] = "pledge"
+
+        store = BtcPledgeCreditStore(db_path=LEDGER_DB_FILE, enabled=True)
+        result = store.credit(data)
+    except CreditConflict as exc:
+        return jsonify(ok=False, error=str(exc)), 409
+    except CreditStoreUnavailable as exc:
+        return jsonify(ok=False, error=str(exc)), 503
+    except CreditBoundaryError as exc:
+        return jsonify(ok=False, error=str(exc)), 400
+    except Exception:
+        app.logger.exception("Canonical BTC pledge credit failed closed")
+        return jsonify(ok=False, error="canonical_credit_unavailable"), 503
+
+    # The SQLite event and balance are authoritative.  This chain entry is a
+    # replay-safe compatibility projection for existing wallet/PWA consumers.
+    event = store.event(result.event_id) or {}
+    projection_pending = result.projection_pending
+    if result.status == "credited" or projection_pending:
+        try:
+            chain = load_json(CHAIN_FILE, [])
+            if not isinstance(chain, list):
+                chain = []
+            already_projected = any(
+                isinstance(item, dict)
+                and item.get("btc_pledge_credit_event_id") == result.event_id
+                for item in chain
+            )
+            if not already_projected:
+                tx = {
+                    "type": "btc_pledge",
+                    "tx_id": result.chain_tx_id,
+                    "btc_pledge_credit_event_id": result.event_id,
+                    "from": event.get("btc_address"),
+                    "to": event.get("thr_address"),
+                    "thr_address": event.get("thr_address"),
+                    "btc_address": event.get("btc_address"),
+                    "btc_amount": float(event.get("btc_amount") or 0),
+                    "btc_amount_sats": event.get("btc_amount_sats"),
+                    "thr_amount": float(event.get("thr_amount") or 0),
+                    "btc_txid": event.get("btc_txid"),
+                    "vout": event.get("vout"),
+                    "network": event.get("network"),
+                    "genesis_hash": event.get("genesis_hash"),
+                    "deposit_purpose": event.get("deposit_purpose"),
+                    "kyc_verified": bool(data.get("kyc_verified", False)),
+                    "whitelisted_admin": bool(data.get("whitelisted_admin", False)),
+                    "timestamp": time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime()),
+                    "status": "confirmed",
+                }
+                chain.append(tx)
+                save_json(CHAIN_FILE, chain)
+                update_last_block(tx, is_block=False)
+                try:
+                    broadcast_tx(tx)
+                except Exception:
+                    app.logger.warning("BTC pledge projection broadcast failed", exc_info=True)
+            store.mark_projection_complete(result.event_id)
+            projection_pending = False
+        except Exception:
+            # Never undo a committed balance.  Leave the event marked pending so
+            # a later reconciliation pass can repair only the projection.
+            app.logger.exception("BTC pledge compatibility projection pending")
+            projection_pending = True
+
+    response = {
+        "ok": True,
+        "status": result.status,
+        "idempotent_replay": result.idempotent_replay,
+        "event_id": result.event_id,
+        "idempotency_key": result.event_id,
+        "tx_id": result.chain_tx_id,
+        "thr_address": event.get("thr_address"),
+        "new_balance": result.new_balance,
+        "btc_txid": event.get("btc_txid"),
+        "vout": event.get("vout"),
+        "network": event.get("network"),
+        "genesis_hash": event.get("genesis_hash"),
+        "projection_pending": projection_pending,
+    }
+    return jsonify(response), 200 if result.idempotent_replay else 201
 
 
 def get_confirmed_pledge_count() -> int:

@@ -217,6 +217,7 @@ def test_historical_audit_is_read_only_and_reports_legacy_duplicates(tmp_path):
 def test_server_route_returns_201_then_200_without_double_credit(tmp_path, monkeypatch):
     monkeypatch.delenv("MUSIC_VOLUME", raising=False)
     monkeypatch.setenv("DATA_DIR", str(tmp_path / "server-data"))
+    monkeypatch.setenv("EDU_DB_PATH", str(tmp_path / "server-data" / "l2e_edu.db"))
     import server
 
     db_path = str(tmp_path / "ledger.sqlite3")
@@ -242,6 +243,7 @@ def test_server_route_returns_201_then_200_without_double_credit(tmp_path, monke
 def test_server_route_is_fail_closed_when_feature_flag_is_off(tmp_path, monkeypatch):
     monkeypatch.delenv("MUSIC_VOLUME", raising=False)
     monkeypatch.setenv("DATA_DIR", str(tmp_path / "server-data"))
+    monkeypatch.setenv("EDU_DB_PATH", str(tmp_path / "server-data" / "l2e_edu.db"))
     import server
 
     monkeypatch.setenv("BTC_PLEDGE_CANONICAL_CREDIT_ENABLED", "0")

@@ -8,7 +8,9 @@ Status: draft PR, review only; no merge or deployment.
 - Parent review head: `de8ca3294c280fef0ebd2bac8423f261a343c7d7` (P0-A PR #999).
 - Working branch: `codex/p0-b-wallet-v1-hardening-20261204`.
 - Implementation review HEAD: `a7372bd051b0ae35e6fb1f908dc15a81c13371a0`.
-- Current review/status head: `0a149c49e562eacd75a5531e6a891ece51b063e3`.
+- The PR metadata is the authoritative current review HEAD; this status file is
+  committed on that branch and intentionally does not self-reference its own
+  commit SHA.
 - Draft PR: [#1000](https://github.com/Tsipchain/thronos-V3.6/pull/1000).
 - P0-A PR #999 remains separate and still targets the Earn development branch, not `main`.
 - Core PR #997 and Earn PR #998 remain separate.
@@ -111,5 +113,3 @@ Status: draft PR, review only; no merge or deployment.
 - [Core PR #997](https://github.com/Tsipchain/thronos-V3.6/pull/997): BTC node-agent/observer recovery. This P0-A diff intentionally does not modify its files.
 - Earn PR #998: existing Earn BTC payout line. This P0-A branch is kept separate and targets that development line for review without merging either PR.
 - This PR: canonical BTC pledge credit boundary and historical audit.
-
-## Exact files modified

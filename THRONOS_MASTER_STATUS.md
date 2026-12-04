@@ -10,7 +10,7 @@ Updated: 2026-12-04 (UTC)
 * Profile: `earn-btc-regtest-execution-authorization-v0.5.4.5`.
 * This is additive fixture and contract work. It leaves the existing backend, diagnostic services, journals, payout engine and Bitcoin observer in place.
 * Separate Draft PR: [#1001](https://github.com/Tsipchain/thronos-V3.6/pull/1001), based on the PR #998 head branch so its diff contains only this extension.
-* Implementation commit when opened: `1252a43512224cfd7cac6d0c5c9b7fa5cb986aa6`.
+* Code-bearing commit after upload correction: `d4a5c4d66b4efc3b200cd51a2fe1813da609e2bc`.
 
 ## Bound Regtest transaction
 
@@ -64,7 +64,7 @@ Published Ed25519 verification vector: verified=true; signing=false; broadcast=f
 git diff --check: passed
 ```
 
-GitHub Actions run #304 failed during Python collection because the first remote upload of the new fixture contained null bytes. The local source is clean; this update replaces the remote blob and reruns the PR checks. Existing diagnostic and authorization suites passed locally alongside the new fixture tests. No deployment, merge, Bitcoin signing, broadcast or settlement was performed.
+GitHub Actions run [#305](https://github.com/Tsipchain/thronos-V3.6/actions/runs/47314395106) passed: 123 BTC authorization/authority/payout tests, 546 Earn regression tests, provider-tab Node tests, and the Windows Python 3.12 durable-authority job. The first run (#304) exposed a truncated remote upload; the corrected source blob is in the code-bearing commit listed above. Existing diagnostic fixtures and journals remain intact. No deployment, merge, Bitcoin signing, broadcast or settlement was performed.
 
 ## Financial safety state and remaining gates
 

@@ -100,6 +100,8 @@ Equality at either expiry boundary is expired. A grant that expires before its l
 
 Replay is durable by `request_id`. Identical registration replay returns the original receipt. A reused request id with a different payload is rejected. A previously registered cashout cannot be bound to another digest. Revocation is durable and wins over expiry in status reporting. A lost response can be replayed, but it never refreshes a grant, lease or execution permission.
 
+Checkpoint-CAS callers must give each independent attempt a distinct request ID. Replaying a successful CAS with the same request ID and payload intentionally returns the cached success without advancing the checkpoint again; this response must not be counted as a second concurrent winner. Concurrency tests synchronize workers and use explicit unique IDs.
+
 ## Reserve evidence and fee coverage
 
 The evidence object is explicit and Regtest-only. It requires:

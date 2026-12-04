@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import json
+import multiprocessing
 import shutil
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
@@ -114,6 +115,53 @@ def _fixture(tmp_path: Path | None = None):
     path = (tmp_path / "v0545.sqlite3") if tmp_path else None
     store = ExecutionAuthorizationStore(path, bootstrap=True, clock=clock) if path else None
     return clock, key, keyring, evidence, transaction, approval, bundle, store, signer_key
+
+
+def _reserve_process(database: str, bundle: dict, keyring: dict, request_id: str, barrier, result_queue) -> None:
+    try:
+        store = ExecutionAuthorizationStore(database, clock=InjectedClock.at(NOW))
+        try:
+            barrier.wait(timeout=30)
+            result = store.reserve(
+                request_id=request_id,
+                bundle=bundle,
+                keyring=keyring,
+                expected_signer_identity=bundle["binding"]["signer_identity"],
+                expected_engine_id=bundle["binding"]["engine_id"],
+                expected_executor_id=bundle["binding"]["single_executor_id"],
+                current_fence=bundle["binding"]["fence_token"],
+            )
+            result_queue.put(("ok", request_id, result["replayed"], result["status"]))
+        finally:
+            store.close()
+    except ExecutionAuthorizationError as error:
+        result_queue.put(("error", request_id, error.code))
+    except Exception as error:  # pragma: no cover - process diagnostics
+        result_queue.put(("worker_error", request_id, type(error).__name__, str(error)))
+
+
+def _claim_process(database: str, bundle: dict, keyring: dict, request_id: str, barrier, result_queue) -> None:
+    try:
+        store = ExecutionAuthorizationStore(database, clock=InjectedClock.at(NOW))
+        try:
+            barrier.wait(timeout=30)
+            result = store.authorize_for_signing(
+                cashout_id=bundle["binding"]["cashout_id"],
+                bundle=bundle,
+                request_id=request_id,
+                keyring=keyring,
+                expected_signer_identity=bundle["binding"]["signer_identity"],
+                expected_engine_id=bundle["binding"]["engine_id"],
+                expected_executor_id=bundle["binding"]["single_executor_id"],
+                current_fence=bundle["binding"]["fence_token"],
+            )
+            result_queue.put(("ok", request_id, result["status"], result["signing_performed"]))
+        finally:
+            store.close()
+    except ExecutionAuthorizationError as error:
+        result_queue.put(("error", request_id, error.code))
+    except Exception as error:  # pragma: no cover - process diagnostics
+        result_queue.put(("worker_error", request_id, type(error).__name__, str(error)))
 
 
 def test_real_regtest_transaction_fixture_is_bound_exactly():
@@ -352,6 +400,141 @@ def test_conflicting_reservations_have_one_winner(tmp_path: Path):
     assert sum(result == ("error", "INPUT_OUTPOINT_ALREADY_RESERVED") for result in results) == 1
     assert store.checkpoint()["checkpoint_sequence"] == 1
     store.close()
+
+
+def test_independent_process_reservation_race_has_one_outpoint_winner(tmp_path: Path):
+    context = multiprocessing.get_context("spawn")
+    for iteration in range(5):
+        trial_dir = tmp_path / f"reservation-race-{iteration}"
+        _clock, authority_key, keyring, evidence, transaction, _approval, first_bundle, store, _signer_key = _fixture(trial_dir)
+        second_tx = _transaction(evidence, cashout_id=f"cashout-regtest-v0545-conflict-{iteration}")
+        second_tx["authorization_ref"] = f"auth-regtest-v0545-conflict-{iteration}"
+        second_operator_key = AuthorityKey.generate(f"operator-regtest-v0545-conflict-{iteration}")
+        competing_keyring = dict(keyring)
+        competing_keyring[second_operator_key.key_id] = second_operator_key.public_record()
+        second_approval = make_operator_approval(
+            now=NOW,
+            expires_at=NOW.replace(minute=10),
+            operator_id=f"operator-regtest-v0545-conflict-{iteration}",
+            approval_id=f"approval-regtest-v0545-conflict-{iteration}",
+            transaction=second_tx,
+            operator_key=second_operator_key,
+        )
+        second_bundle = build_execution_bundle(
+            now=NOW,
+            evidence=evidence,
+            authority_key=authority_key,
+            operator_approval=second_approval,
+            operator_keyring=competing_keyring,
+            transaction=second_tx,
+            grant_id=f"execution-grant-regtest-v0545-conflict-{iteration}",
+        )
+        database = str(store.path)
+        store.close()
+
+        queue = context.Queue()
+        barrier = context.Barrier(3)
+        candidates = (first_bundle, second_bundle)
+        processes = [
+            context.Process(
+                target=_reserve_process,
+                args=(database, candidates[worker], competing_keyring, f"reserve-process-{iteration}-{worker}", barrier, queue),
+            )
+            for worker in range(2)
+        ]
+        started = []
+        try:
+            for process in processes:
+                process.start()
+                started.append(process)
+            barrier.wait(timeout=30)
+            results = [queue.get(timeout=45) for _ in processes]
+            for process in started:
+                process.join(timeout=45)
+            assert all(process.exitcode == 0 for process in started), results
+            winners = [result for result in results if result[0] == "ok"]
+            rejects = [result for result in results if result[0] == "error"]
+            assert len(winners) == 1, results
+            assert winners[0][2:] == (False, "reserved"), results
+            assert len(rejects) == 1, results
+            assert rejects[0][2] in {"INPUT_OUTPOINT_ALREADY_RESERVED", "AUTHORITY_ANCHOR_LAG"}, results
+
+            persisted = ExecutionAuthorizationStore(database, clock=InjectedClock.at(NOW))
+            try:
+                assert persisted.checkpoint()["checkpoint_sequence"] == 1
+                assert persisted.db.execute("SELECT COUNT(*) FROM reservations").fetchone()[0] == 1
+                assert persisted.db.execute("SELECT COUNT(*) FROM requests WHERE operation='reserve'").fetchone()[0] == 1
+            finally:
+                persisted.close()
+        finally:
+            for process in processes:
+                if process.pid is not None:
+                    if process.is_alive():
+                        process.terminate()
+                    process.join(timeout=10)
+            queue.close()
+            queue.join_thread()
+
+
+def test_independent_process_signing_claim_has_one_durable_winner(tmp_path: Path):
+    context = multiprocessing.get_context("spawn")
+    for iteration in range(5):
+        trial_dir = tmp_path / f"signing-claim-race-{iteration}"
+        _clock, _key, keyring, _evidence, transaction, _approval, bundle, store, _signer_key = _fixture(trial_dir)
+        store.reserve(
+            request_id=f"reserve-for-claim-race-{iteration}",
+            bundle=bundle,
+            keyring=keyring,
+            expected_signer_identity=transaction["signer_identity"],
+            expected_engine_id=transaction["engine_id"],
+            expected_executor_id=transaction["single_executor_id"],
+            current_fence=1,
+        )
+        database = str(store.path)
+        store.close()
+
+        queue = context.Queue()
+        barrier = context.Barrier(3)
+        processes = [
+            context.Process(
+                target=_claim_process,
+                args=(database, bundle, keyring, f"sign-process-{iteration}-{worker}", barrier, queue),
+            )
+            for worker in range(2)
+        ]
+        started = []
+        try:
+            for process in processes:
+                process.start()
+                started.append(process)
+            barrier.wait(timeout=30)
+            results = [queue.get(timeout=45) for _ in processes]
+            for process in started:
+                process.join(timeout=45)
+            assert all(process.exitcode == 0 for process in started), results
+            winners = [result for result in results if result[0] == "ok"]
+            rejects = [result for result in results if result[0] == "error"]
+            assert len(winners) == 1, results
+            assert winners[0][2:] == ("signing_started", False), results
+            assert len(rejects) == 1, results
+            assert rejects[0][2] in {"SIGNING_ATTEMPT_ALREADY_CLAIMED", "AUTHORITY_ANCHOR_LAG"}, results
+
+            persisted = ExecutionAuthorizationStore(database, clock=InjectedClock.at(NOW))
+            try:
+                assert persisted.checkpoint()["checkpoint_sequence"] == 2
+                reservation = persisted.get_reservation(transaction["cashout_id"])
+                assert reservation["status"] == "signing_started"
+                assert persisted.db.execute("SELECT COUNT(*) FROM requests WHERE operation='begin_signing'").fetchone()[0] == 1
+            finally:
+                persisted.close()
+        finally:
+            for process in processes:
+                if process.pid is not None:
+                    if process.is_alive():
+                        process.terminate()
+                    process.join(timeout=10)
+            queue.close()
+            queue.join_thread()
 
 
 def test_restart_persistence_lost_response_and_old_journal_rollback(tmp_path: Path):

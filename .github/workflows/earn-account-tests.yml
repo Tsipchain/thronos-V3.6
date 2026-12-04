@@ -5,6 +5,7 @@ on:
     branches: ["codex/earn-provider-dashboard"]
   pull_request:
     paths:
+      - "THRONOS_MASTER_STATUS.md"
       - "services/earn_account.py"
       - "server.py"
       - "templates/earn_beta.html"
@@ -148,4 +149,4 @@ jobs:
           EARN_BTC_AUTOMATIC_PAYOUT_ENABLED: "0"
           BTC_DEPOSIT_DELIVERY_ENABLED: "0"
           CREDIT_ENABLED: "0"
-        run: python -m pytest tests/test_btc_durable_authority_v1.py tests/test_btc_actual_clock_authorization_v1.py tests/test_btc_authorization_service_v053.py -v
+        run: python -m pytest tests/test_btc_durable_authority_v1.py tests/test_btc_actual_clock_authorization_v1.py tests/test_btc_authorization_service_v053.py tests/test_btc_execution_authorization_v0545.py -v

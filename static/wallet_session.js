@@ -136,7 +136,9 @@
     return 'active_wallet_with_encrypted_key';
   }
 
-  function getAddress(){ return getActiveAddress() || localStorage.getItem(V1_ADDRESS_KEY) || localStorage.getItem(ADDRESS_KEY) || ''; }
+  // Legacy public accessor: keep the canonical V1/legacy storage precedence
+  // explicit; runtime resolution remains available through getActiveAddress().
+  function getAddress(){ return localStorage.getItem(V1_ADDRESS_KEY) || localStorage.getItem(ADDRESS_KEY) || ''; }
   function getActiveAddress(){
     _ignoredSystemWalletSource = null;
     const info = getMigrationInfo();
@@ -224,7 +226,7 @@
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({
           legacy_address: normalized,
-          migration_proof: migrationProof || '' // send_secret or migration tx id
+          migration_proof: migrationProof || getSendSeed(normalized) || '' // authenticated legacy owner secret
         })
       });
 
@@ -893,6 +895,33 @@
     }
   }
 
+  // wallet-v1-auth-v1 proof-of-possession. The private key remains in the
+  // caller's memory; only the DER signature and public key leave the device.
+  function _canonicalAuthJson(value) {
+    if (typeof value === 'string') return JSON.stringify(value.normalize ? value.normalize('NFC') : value);
+    if (Array.isArray(value)) return '[' + value.map(_canonicalAuthJson).join(',') + ']';
+    if (value && typeof value === 'object') {
+      return '{' + Object.keys(value).sort().map((key) => {
+        const normalized = key.normalize ? key.normalize('NFC') : key;
+        return JSON.stringify(normalized) + ':' + _canonicalAuthJson(value[key]);
+      }).join(',') + '}';
+    }
+    return JSON.stringify(value);
+  }
+
+  async function signWalletV1Proof(challenge, privateKeyHex) {
+    const secp = await _ensureSecpLoaded();
+    if (!secp || !privateKeyHex) throw new Error('wallet_crypto_not_ready');
+    const clean = Object.assign({}, challenge || {});
+    delete clean.consumed_at;
+    const canonical = _canonicalAuthJson(clean);
+    const digestHex = await sha256Hex('THRONOS_WALLET_V1_AUTH_V1\u0000' + canonical);
+    const signature = await signDigestDerHex(secp, digestHex, privateKeyHex);
+    const publicKey = bytesToHex(secp.getPublicKey(privateKeyHex, true));
+    const derived = await derivePublicKeyAndAddress(privateKeyHex);
+    return { signature, public_key: publicKey, public_key_address: derived.address };
+  }
+
   async function enrollSigningMaterial({address, credentialLookupAddress, pin, authSecret} = {}){
     const activeAddress = normalizeAddress(address || getActiveAddress());
     const lookupAddress = normalizeAddress(credentialLookupAddress || getCredentialLookupAddress(activeAddress));
@@ -906,6 +935,13 @@
     const priv = bytesToHex(privBytes);
     const pub = bytesToHex(secp.getPublicKey(priv, true));
     const enc = await encryptPrivateKeyHex(priv, unlockPin);
+    const challengeResp = await fetch('/api/v1/wallet/authorization/challenge', {
+      method: 'POST', headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({canonical_v1_address: activeAddress, purpose: 'wallet_v1_key_binding'})
+    });
+    const challengeData = await challengeResp.json().catch(() => ({}));
+    if (!challengeResp.ok || !challengeData.challenge) throw new Error(challengeData.error || 'wallet_authorization_challenge_failed');
+    const proof = await signWalletV1Proof(challengeData.challenge, priv);
     const res = await fetch('/api/v1/wallet/bind_public_key', {
       method: 'POST',
       headers: {'Content-Type':'application/json'},
@@ -913,7 +949,10 @@
         address: activeAddress,
         credential_lookup_address: lookupAddress,
         public_key: pub,
-        auth_secret: legacySecret
+        auth_secret: legacySecret,
+        new_key_address: proof.public_key_address,
+        pop_challenge_id: challengeData.challenge.challenge_id,
+        pop_signature: proof.signature
       })
     });
     const data = await res.json().catch(() => ({}));
@@ -933,6 +972,16 @@
     const created = await createWalletV1({ pin });
     try {
       const body = { old_thr_address: oldAddress, legacy_secret: sendSecret, new_compressed_public_key: created.publicKey };
+      const challengeResp = await fetch('/api/v1/wallet/authorization/challenge', {
+        method: 'POST', headers: {'Content-Type':'application/json'},
+        body: JSON.stringify({canonical_v1_address: normalizeAddress(oldAddress), purpose: 'wallet_v1_migration_new_key'})
+      });
+      const challengeData = await challengeResp.json().catch(() => ({}));
+      if (!challengeResp.ok || !challengeData.challenge) throw new Error(challengeData.error || 'wallet_authorization_challenge_failed');
+      const proof = await signWalletV1Proof(challengeData.challenge, created.privateKey);
+      body.new_key_address = created.address;
+      body.pop_challenge_id = challengeData.challenge.challenge_id;
+      body.pop_signature = proof.signature;
       if (signedMigrationRequest) body.signed_migration_request = signedMigrationRequest;
       const res = await fetch('/api/v1/wallet/migrate', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body) });
       const data = await res.json();
@@ -1402,7 +1451,7 @@
     getMigrationInfo, isMigrated, isVerifiedMigrationInfo, getCanonicalMigrationAddress, getLegacySourceAddress,
     getWalletOrigin, getWalletIdentityStatus, isWalletV1,
     createWalletV1, getPublicKey, canonicalTxMessage, signTransaction, signInternalTransferIntent,
-    buildWalletActionIntent, signWalletActionIntent, signLoginChallenge,
+    buildWalletActionIntent, signWalletActionIntent, signLoginChallenge, signWalletV1Proof,
     migrateLegacyWallet, restoreMigratedWallet, encryptPrivateKeyHex, decryptPrivateKeyHex,
     getCredentialLookupAddress, getSendSeed, setSendSeed, getSendSecret, setSendSecret,
     hasSigningMaterial, hasRuntimeSigningMaterial, getWalletAuthDiagnostics, logWalletAuthDiagnostics,

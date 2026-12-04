@@ -41,6 +41,7 @@ import qrcode
 import io
 import numpy as np
 import wave
+from pathlib import Path
 from datetime import datetime, timezone
 from typing import Any, Tuple, Optional
 from PIL import Image
@@ -29701,6 +29702,39 @@ def _extract_signed_payload(payload_raw, field_name="signed_tx"):
 # All protected services MUST use this for signature validation.
 # Replaces ad-hoc service-specific verification.
 
+def get_active_key_binding_for_address(canonical_address):
+    """Return the durable active binding, with a legacy JSON fallback.
+
+    The fallback is read-only compatibility for historical wallets.  New
+    authorization decisions are first-binding-wins in SQLite and never trust
+    a caller-provided ``bound_key_address`` as the source of authority.
+    """
+    from wallet_v1_authorization import WalletV1AuthorizationStore
+    binding = WalletV1AuthorizationStore.from_environment(WALLET_V1_PUBLIC_KEY_BINDINGS_FILE).get_binding(canonical_address)
+    if binding:
+        return binding
+    bindings_store = load_json(WALLET_V1_PUBLIC_KEY_BINDINGS_FILE, {'bindings': {}})
+    return bindings_store.get('bindings', {}).get(canonical_address, {})
+
+
+def _is_valid_secp256k1_public_key_hex(public_key_hex):
+    """Validate a compressed SEC1 key before any address derivation."""
+    value = str(public_key_hex or '').strip().lower()
+    if len(value) != 66 or not value.startswith(('02', '03')):
+        return False
+    try:
+        from cryptography.hazmat.primitives.asymmetric import ec
+        ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256K1(), bytes.fromhex(value))
+        return True
+    except (ValueError, TypeError):
+        return False
+
+
+def derive_thr_address_from_public_key_hex(public_key_hex):
+    """Single address-derivation boundary used by the financial verifier."""
+    from wallet_v1_authorization import derived_address
+    return derived_address(public_key_hex)
+
 def verify_wallet_v1_signed_request(request_json, expected_action):
     """
     Universal verifier for Wallet V1 signed requests.
@@ -29731,15 +29765,25 @@ def verify_wallet_v1_signed_request(request_json, expected_action):
         sig_format = (request_json.get('signature_format') or '').strip()
         bound_key_addr = (request_json.get('bound_key_address') or '').strip().upper()
 
-        # Validate required fields
-        if not canonical or not canonical.startswith('THR'):
+        # Validate required fields and the canonical address, not just its
+        # prefix.  ``invalid_canonical_address`` is deliberately distinct
+        # from a missing field for safe client errors.
+        if not canonical:
             return False, {'error': 'missing_canonical_v1_address'}
+        try:
+            from wallet_v1_address_derivation import validate_thronos_address
+            if not validate_thronos_address(canonical):
+                return False, {'error': 'invalid_canonical_address'}
+        except Exception:
+            return False, {'error': 'invalid_canonical_address'}
 
         if action != expected_action:
             return False, {'error': 'action_mismatch', 'expected': expected_action, 'got': action}
 
         if not public_key:
             return False, {'error': 'missing_public_key'}
+        if not _is_valid_secp256k1_public_key_hex(public_key):
+            return False, {'error': 'invalid_public_key_format'}
 
         if not signature or len(signature) != 128:  # Compact secp256k1 = 128 hex chars
             return False, {'error': 'invalid_signature_format'}
@@ -29747,62 +29791,88 @@ def verify_wallet_v1_signed_request(request_json, expected_action):
         if sig_format != 'compact_secp256k1_hex':
             return False, {'error': 'unsupported_signature_format', 'expected': 'compact_secp256k1_hex', 'got': sig_format}
 
-        # 2. Verify binding (if bound signer, public key hash must match active binding)
-        is_bound_signer = (canonical != bound_key_addr)
+        # 2. Verify the signer against the server-side binding.  The caller's
+        # bound_key_address is diagnostic input only; using it to choose the
+        # branch would let an old direct key bypass a registered replacement.
+        # This is the get_active_key_binding_for_address decision point.
+        # ``signer_address != canonical_v1_address`` identifies a bound signer;
+        # an absent binding must be a direct wallet.  ``no_active_binding`` is
+        # a fail-closed status, never an authorization result.
+        # ``signer_not_bound`` remains the historical error label for callers
+        # that present a bound-signer envelope without an active binding.
+        try:
+            if not _is_valid_secp256k1_public_key_hex(public_key):
+                return False, {'error': 'invalid_public_key_format'}
+            derived = derive_thr_address_from_public_key_hex(public_key)
+            binding = get_active_key_binding_for_address(canonical)
+            signer_address = derived.upper()
+            public_key_hash = hashlib.sha256(public_key.lower().encode()).hexdigest()
+            is_bound_signer = bool(binding)
 
-        if is_bound_signer:
-            # Bound signer flow: verify public_key is registered for canonical address
-            public_key_hash = hashlib.sha256(public_key.encode()).hexdigest()
-
-            # Load active bindings
-            try:
-                from wallet_v1_address_derivation import derive_thronos_address
-                derived = derive_thronos_address(public_key)
-
-                # Load public key bindings file
-                bindings_store = load_json(WALLET_V1_PUBLIC_KEY_BINDINGS_FILE, {'bindings': {}})
-                binding = bindings_store.get('bindings', {}).get(canonical, {})
-
-                if not binding:
-                    logger.warning(f"[V1Verify] No binding for canonical {_short_wallet_address(canonical)}")
-                    return False, {'error': 'signer_not_bound', 'canonical': canonical}
-
-                # Verify the public key in the binding matches
-                binding_pubkey = binding.get('public_key', '').strip()
-                if binding_pubkey.upper() != public_key.upper():
+            if is_bound_signer:
+                binding_pubkey = str(binding.get('public_key') or '').strip().lower()
+                binding_public_key_hash = hashlib.sha256(binding_pubkey.encode()).hexdigest()
+                if binding_public_key_hash != public_key_hash or binding_pubkey != public_key.lower():
                     logger.warning(f"[V1Verify] Public key mismatch for {_short_wallet_address(canonical)}")
                     return False, {'error': 'public_key_mismatch'}
-
+                if signer_address != str(binding.get('public_key_address') or '').strip().upper():
+                    return False, {'error': 'bound_key_address_mismatch'}
+                if bound_key_addr and bound_key_addr != signer_address:
+                    return False, {'error': 'bound_key_address_mismatch'}
                 logger.info(f"[V1Verify] Bound signer verified: canonical={_short_wallet_address(canonical)} signer={_short_wallet_address(derived)}")
-            except Exception as e:
-                logger.error(f"[V1Verify] Binding verification failed: {e}")
-                return False, {'error': 'binding_verification_failed', 'detail': str(e)}
-        else:
-            # Direct wallet flow: signer == canonical (traditional V1 wallet)
-            try:
-                from wallet_v1_address_derivation import derive_thronos_address
-                derived = derive_thronos_address(public_key)
-
-                if derived.upper() != canonical.upper():
+            else:
+                # Direct wallet flow: signer == canonical (traditional V1 wallet).
+                if signer_address != canonical.upper():
                     logger.warning(f"[V1Verify] Address mismatch: public_key derives to {_short_wallet_address(derived)}, canonical={_short_wallet_address(canonical)}")
                     return False, {'error': 'address_mismatch', 'derived': derived, 'canonical': canonical}
-
                 logger.info(f"[V1Verify] Direct V1 wallet verified: {_short_wallet_address(canonical)}")
-            except Exception as e:
-                logger.error(f"[V1Verify] Address derivation failed: {e}")
-                return False, {'error': 'address_derivation_failed', 'detail': str(e)}
+        except Exception as e:
+            logger.error(f"[V1Verify] Binding verification failed: {e}")
+            return False, {'error': 'binding_verification_failed', 'detail': str(e)}
 
-        # 3. Verify signature (if signature_verification_enabled)
-        # NOTE: Full ECDSA signature verification would require secp256k1 library.
-        # For now, structural validation passes; add crypto verification when needed.
+        # 3. Verify the historical compact secp256k1 signature cryptographically.
+        # The browser signer signs SHA256(JSON.stringify({action,
+        # canonical_v1_address,payload,timestamp,nonce})).  Reconstruct the
+        # exact legacy payload from the parsed request and require the supplied
+        # hash to match it.  A correctly-shaped signature is not authorization.
+        signing_payload = {
+            'action': action,
+            'canonical_v1_address': canonical,
+            'payload': request_json.get('payload'),
+            'timestamp': request_json.get('timestamp'),
+            'nonce': request_json.get('nonce'),
+        }
+        signing_bytes = json.dumps(
+            signing_payload,
+            ensure_ascii=False,
+            separators=(',', ':'),
+        ).encode('utf-8')
+        expected_payload_hash = hashlib.sha256(signing_bytes).hexdigest()
+        supplied_payload_hash = str(request_json.get('signing_payload_hash') or '').strip().lower()
+        if supplied_payload_hash != expected_payload_hash:
+            return False, {'error': 'signing_payload_hash_mismatch'}
+        try:
+            from wallet_v1_authorization import verify_compact_signature
+            if not verify_compact_signature(public_key, signature, signing_bytes, domain=b''):
+                return False, {'error': 'invalid_wallet_v1_signature', 'reason': 'invalid_signature'}
+        except Exception as exc:
+            logger.error(f"[V1Verify] Cryptographic verification failed: {exc}")
+            return False, {'error': 'invalid_wallet_v1_signature', 'reason': 'invalid_signature'}
 
         # 4. Success
+        diagnostics = {
+            'has_public_key': bool(public_key),
+            'has_signature': bool(signature),
+            'signature_format': sig_format,
+            'has_active_binding': bool(binding),
+        }
         return True, {
             'canonical_v1_address': canonical,
             'public_key': public_key,
-            'bound_key_address': bound_key_addr,
+            'bound_key_address': signer_address if is_bound_signer else canonical,
             'is_bound_signer': is_bound_signer,
-            'action': action
+            'action': action,
+            'diagnostics': diagnostics,
         }
 
     except Exception as e:
@@ -29846,6 +29916,14 @@ def api_wallet_v1_restore_migration():
         # Validate legacy address format
         if not legacy_address or not legacy_address.startswith("THR") or len(legacy_address) != 43:
             return jsonify(ok=False, error="invalid_legacy_address"), 400
+
+        # Migration metadata is sensitive and is not an ownership proof by
+        # itself.  Require the legacy owner secret or a live persisted session.
+        if not migration_proof:
+            return jsonify(ok=False, error="migration_authorization_required"), 401
+        owner_ok, _owner_state, owner_error = validate_effective_auth(legacy_address, migration_proof, "")
+        if not owner_ok:
+            return jsonify(ok=False, error=owner_error or "invalid_migration_authorization"), 403
 
         # Import migration utilities
         from wallet_v1_migration import search_all_migration_sources
@@ -29906,6 +29984,9 @@ def api_wallet_v1_resolve_address():
       "ok": false,
       "error": "address_not_found"
     }
+
+    System wallets are never user-resolvable: ``is_system_wallet`` must
+    produce ``system_wallet_not_user_resolvable`` before returning metadata.
     """
     try:
         data = request.get_json() or {}
@@ -29914,6 +29995,26 @@ def api_wallet_v1_resolve_address():
         # Validate address format
         if not address or not address.startswith("THR") or len(address) != 43:
             return jsonify(ok=False, error="invalid_address"), 400
+
+        migration_proof = (data.get("migration_proof") or data.get("auth_secret") or "").strip()
+        if not migration_proof:
+            return jsonify(ok=False, error="migration_authorization_required"), 401
+        owner_ok, _owner_state, owner_error = validate_effective_auth(address, migration_proof, "")
+        if not owner_ok:
+            # If the caller supplied the canonical address, allow the legacy
+            # lookup only after an authenticated migration record is found; the
+            # secret is still checked against that record below.
+            try:
+                from wallet_v1_migration import search_all_migration_sources
+                migration_for_auth = search_all_migration_sources(canonical_v1_address=address)
+                legacy_for_auth = migration_for_auth.get("legacy_address") if migration_for_auth else None
+                if not legacy_for_auth:
+                    return jsonify(ok=False, error=owner_error or "invalid_migration_authorization"), 403
+                owner_ok, _owner_state, owner_error = validate_effective_auth(legacy_for_auth, migration_proof, "")
+            except Exception:
+                owner_ok = False
+        if not owner_ok:
+            return jsonify(ok=False, error=owner_error or "invalid_migration_authorization"), 403
 
         # Import migration utilities
         from wallet_v1_migration import search_all_migration_sources
@@ -29955,21 +30056,19 @@ _ownership_verification_sessions = {}  # {verification_id: {canonical_v1_address
 
 
 def _check_repair_token(req):
-    """Validate X-Wallet-V1-Repair-Token header. Returns True if valid or not required."""
-    import hmac
-    required = os.environ.get('WALLET_V1_REPAIR_TOKEN', '').strip()
-    if not required:
-        return True  # No token configured → open
-    token = (
-        req.headers.get('X-Wallet-V1-Repair-Token') or
-        req.headers.get('X-Repair-Token') or
-        (req.headers.get('Authorization', '').removeprefix('Bearer ').strip())
-    )
-    if not token:
-        return None  # Missing → 401
-    if not hmac.compare_digest(token, required):
-        return False  # Wrong → 403
-    return True  # Valid
+    """Validate repair authorization; missing configuration is fail-closed.
+
+    The historical boolean/None/False return shape is retained for callers,
+    but an unconfigured token now returns False and callers can distinguish the
+    503 condition through ``_repair_token_error``.
+    """
+    ok, _error, _status = _repair_token_error(req)
+    return ok
+
+
+def _repair_token_error(req):
+    from wallet_v1_authorization import repair_token_result
+    return repair_token_result(req)
 
 
 @app.route("/api/wallet/v1/ownership/verify", methods=["POST"])
@@ -30031,13 +30130,11 @@ def api_wallet_v1_ownership_verify():
         recovery_source = None
         ownership_verified = False
 
-        # --- Method 1: migration record exists (strongest proof for this system) ---
-        if migration and migration.get("canonical_v1_address", "").upper() == canonical_addr:
-            ownership_verified = True
-            recovery_source = "migration_record"
-
-        # --- Method 2: auth_secret matches pledge record ---
-        if not ownership_verified and send_secret:
+        # A migration row is identity metadata, not proof of present ownership.
+        # The owner must present the legacy secret or the recorded pledge hash;
+        # an administrator cannot silently turn a lookup record into authority.
+        # --- Method 1: auth_secret matches pledge record ---
+        if send_secret:
             try:
                 ok_auth, _state, _err = validate_effective_auth(
                     migration.get("legacy_address") if migration else (legacy_addr or canonical_addr),
@@ -30049,7 +30146,7 @@ def api_wallet_v1_ownership_verify():
             except Exception:
                 pass
 
-        # --- Method 3: pledge_hash matches ---
+        # --- Method 2: pledge_hash matches ---
         if not ownership_verified and pledge_hash:
             try:
                 check_addr = (migration.get("legacy_address") if migration else None) or legacy_addr or canonical_addr
@@ -30066,15 +30163,23 @@ def api_wallet_v1_ownership_verify():
             logger.warning(f"[OwnershipVerify] ownership_verification_failed for {canonical_addr[:10]}...")
             return jsonify(ok=False, error="ownership_verification_failed"), 403
 
-        # Create short-lived verification session (15 minutes)
-        verification_id = str(uuid.uuid4())
-        expires_at = (datetime.now(timezone.utc) + timedelta(minutes=15)).isoformat()
-        _ownership_verification_sessions[verification_id] = {
-            "canonical_v1_address": canonical_addr,
-            "legacy_address": migration.get("legacy_address") if migration else legacy_addr,
-            "expires_at": expires_at,
-            "recovery_source": recovery_source,
-        }
+        # Persist the session and the one-use proof-of-possession challenge.
+        # The in-memory copy is retained only as a read-compatible projection;
+        # authorization decisions use the SQLite authority below.
+        from wallet_v1_authorization import WalletV1AuthorizationStore
+        auth_store = WalletV1AuthorizationStore.from_environment(WALLET_V1_PUBLIC_KEY_BINDINGS_FILE)
+        legacy_for_session = migration.get("legacy_address") if migration else legacy_addr
+        challenge = auth_store.create_challenge(canonical_addr, "wallet_v1_rekey_new_key", ttl_seconds=900)
+        session = auth_store.create_ownership_session(
+            canonical_addr,
+            legacy_for_session,
+            recovery_source or "owner_authorization",
+            ttl_seconds=900,
+            challenge_id=challenge["challenge_id"],
+        )
+        verification_id = session["verification_id"]
+        expires_at = session["expires_at"]
+        _ownership_verification_sessions[verification_id] = dict(session)
 
         logger.info(f"[OwnershipVerify] stage=response_build canonical={canonical_addr[:10]}... source={recovery_source}")
 
@@ -30083,7 +30188,9 @@ def api_wallet_v1_ownership_verify():
             ownership_verified=True,
             ownership_verification_id=verification_id,
             expires_at=expires_at,
-            recovery_source=recovery_source
+            recovery_source=recovery_source,
+            pop_challenge=challenge,
+            pop_signature_domain="THRONOS_WALLET_V1_AUTH_V1\\x00",
         ), 200
 
     except Exception as e:
@@ -30096,8 +30203,9 @@ def api_wallet_v1_rekey_request():
     """
     Submit a re-key ceremony request.
 
-    With valid repair token: immediately approved, creates binding.
-    Without repair token (if not configured): also approved.
+    A configured, authenticated repair token may authorize the administrative
+    branch of the ceremony.  Missing or empty repair-token configuration is
+    an operational failure and never grants implicit approval.
 
     Requires prior ownership verification (ownership_verification_id).
 
@@ -30122,18 +30230,19 @@ def api_wallet_v1_rekey_request():
     from datetime import datetime, timezone
 
     try:
-        # Token check
-        token_ok = _check_repair_token(request)
-        if token_ok is None:
-            return jsonify(ok=False, error="repair_token_required"), 401
-        if token_ok is False:
-            return jsonify(ok=False, error="invalid_repair_token"), 403
+        # A re-key is privileged repair authority.  Missing configuration is a
+        # deployment error (503), never an implicit allow.
+        token_ok, token_error, token_status = _repair_token_error(request)
+        if not token_ok:
+            return jsonify(ok=False, error=token_error), token_status
 
         data = request.get_json() or {}
         canonical_addr = (data.get("canonical_v1_address") or "").strip().upper()
         verification_id = (data.get("ownership_verification_id") or "").strip()
         new_public_key = (data.get("new_public_key") or "").strip()
         new_key_address = (data.get("new_key_address") or "").strip().upper()
+        pop_challenge_id = (data.get("pop_challenge_id") or "").strip()
+        pop_signature = (data.get("pop_signature") or data.get("proof_of_possession") or "").strip()
 
         logger.info(f"[RekeyRequest] stage=parse_body canonical={canonical_addr[:10]}...")
 
@@ -30145,11 +30254,22 @@ def api_wallet_v1_rekey_request():
             return jsonify(ok=False, error="new_public_key_required"), 400
         if not verification_id:
             return jsonify(ok=False, error="ownership_verification_id_required"), 400
+        if not new_key_address:
+            return jsonify(ok=False, error="new_key_address_required"), 400
+        if not pop_challenge_id or not pop_signature:
+            return jsonify(ok=False, error="proof_of_possession_required"), 400
 
         logger.info(f"[RekeyRequest] stage=validation canonical={canonical_addr[:10]}...")
 
         # Validate ownership verification session
-        session = _ownership_verification_sessions.get(verification_id)
+        from wallet_v1_authorization import (
+            WalletV1AuthorizationError,
+            WalletV1AuthorizationStore,
+            derived_address,
+            validate_challenge_proof,
+        )
+        auth_store = WalletV1AuthorizationStore.from_environment(WALLET_V1_PUBLIC_KEY_BINDINGS_FILE)
+        session = auth_store.get_session(verification_id)
         if not session:
             return jsonify(ok=False, error="ownership_verification_expired_or_invalid"), 403
 
@@ -30157,14 +30277,23 @@ def api_wallet_v1_rekey_request():
         if session_canonical != canonical_addr:
             return jsonify(ok=False, error="ownership_verification_address_mismatch"), 403
 
-        # Validate new key
+        if session.get("consumed_at"):
+            return jsonify(ok=False, error="ownership_verification_replayed"), 409
+        if session.get("challenge_id") != pop_challenge_id:
+            return jsonify(ok=False, error="proof_challenge_mismatch"), 403
+
+        # Validate the new key and cryptographic proof.  The signed challenge
+        # binds the exact public key and the supplied address; no structural
+        # signature check is accepted.
         try:
-            from wallet_v1_address_derivation import derive_thronos_address, validate_thronos_address
-            derived_addr = derive_thronos_address(new_public_key)
-            if new_key_address and not validate_thronos_address(new_key_address):
-                return jsonify(ok=False, error="invalid_new_key_address"), 400
-        except ValueError as ve:
-            return jsonify(ok=False, error="invalid_public_key", detail=str(ve)), 400
+            derived_addr = derived_address(new_public_key)
+            if derived_addr.upper() != new_key_address.upper():
+                return jsonify(ok=False, error="new_key_address_mismatch", derived_address=derived_addr), 400
+            _challenge, proof_hash = validate_challenge_proof(
+                auth_store, pop_challenge_id, canonical_addr, new_public_key, pop_signature, new_key_address
+            )
+        except WalletV1AuthorizationError as auth_err:
+            return jsonify(ok=False, error=auth_err.code), auth_err.status
 
         # Create binding for canonical address → new signing key
         try:
@@ -30176,33 +30305,41 @@ def api_wallet_v1_rekey_request():
             existing = store["bindings"].get(canonical_addr)
             if existing:
                 existing_pub = (existing.get("public_key") or "").strip().lower()
-                if existing_pub and existing_pub == new_public_key.strip().lower():
-                    # Same key - idempotent
-                    pass
-                else:
-                    # Different key - repair token overrides first-binding-wins
-                    logger.info(f"[RekeyRequest] Overriding existing binding for {canonical_addr[:10]}... (repair token)")
+                if existing_pub and existing_pub != new_public_key.strip().lower():
+                    return jsonify(ok=False, error="binding_already_exists", bound_key_address=existing.get("public_key_address")), 409
 
-            store["bindings"][canonical_addr] = {
+            binding = {
                 "address": canonical_addr,
                 "credential_lookup_address": session.get("legacy_address") or canonical_addr,
                 "public_key": new_public_key,
                 "public_key_address": derived_addr,
                 "bound_at": datetime.now(timezone.utc).isoformat(),
-                "proof": "rekey_ceremony",
+                "proof": "proof_of_possession",
+                "proof_hash": proof_hash,
                 "ownership_verification_id": verification_id,
                 "recovery_source": session.get("recovery_source"),
             }
+            persisted, replay = auth_store.register_binding(canonical_addr, {
+                **binding,
+                "credential_lookup_address": binding["credential_lookup_address"],
+            })
+            if replay:
+                # The durable binding is already the same key.  Do not treat
+                # this as permission to replace any other key.
+                binding = {**binding, **persisted}
+            store["bindings"][canonical_addr] = binding
             save_json(WALLET_V1_PUBLIC_KEY_BINDINGS_FILE, store)
             logger.info(f"[RekeyRequest] Binding created for {canonical_addr[:10]}...")
+            auth_store.consume_session(verification_id, canonical_addr)
+            event_id = auth_store.record_event(canonical_addr, "rekey_binding_created", {"proof_hash": proof_hash, "public_key_address": derived_addr})
+        except WalletV1AuthorizationError as bind_err:
+            return jsonify(ok=False, error=bind_err.code), bind_err.status
         except Exception as bind_err:
             logger.error(f"[RekeyRequest] Binding creation failed: {bind_err}")
             return jsonify(ok=False, error="binding_creation_failed"), 500
 
         # Consume the verification session (one-use)
         _ownership_verification_sessions.pop(verification_id, None)
-
-        event_id = f"rekey:{canonical_addr[:20]}:{uuid.uuid4().hex[:8]}"
         logger.info(f"[RekeyRequest] stage=response_build event_id={event_id}")
 
         return jsonify(
@@ -49261,70 +49398,20 @@ def _wallet_v1_binding_addresses_related(address: str, credential_lookup_address
 
 @app.route("/api/v1/wallet/bind_public_key", methods=["POST"])
 def api_v1_wallet_bind_public_key():
-    data = request.get_json() or {}
-    address = (data.get("address") or "").strip()
-    credential_lookup_address = (data.get("credential_lookup_address") or address).strip()
-    public_key = (data.get("public_key") or "").strip()
-    auth_secret = (data.get("auth_secret") or "").strip()
-    passphrase = (data.get("passphrase") or "").strip()
+    # Keep one authorization implementation.  The historical duplicate route
+    # used to bypass proof-of-possession during migration/repair contexts.
+    import wallet_v1_handlers
+    wallet_v1_handlers.WALLET_V1_PUBLIC_KEY_BINDINGS_FILE = Path(WALLET_V1_PUBLIC_KEY_BINDINGS_FILE)
+    handle_wallet_bind_public_key = wallet_v1_handlers.handle_wallet_bind_public_key
+    return handle_wallet_bind_public_key(request)
 
-    if not address or not credential_lookup_address or not public_key:
-        return jsonify({"ok": False, "error": "missing_binding_fields"}), 400
-    try:
-        from wallet_v1_address_derivation import derive_thronos_address, validate_thronos_address
-        if not validate_thronos_address(address) or not validate_thronos_address(credential_lookup_address):
-            return jsonify({"ok": False, "error": "invalid_address"}), 400
-        public_key_address = derive_thronos_address(public_key)
-    except ValueError as ve:
-        return jsonify({"ok": False, "error": "invalid_public_key", "detail": str(ve)}), 400
 
-    # Repair token bypasses address relation check and auth validation
-    token_ok = _check_repair_token(request)
-    has_repair_token = token_ok is True and bool(os.environ.get('WALLET_V1_REPAIR_TOKEN', '').strip())
-
-    # Context from address resolution (e.g. "legacy_to_canonical_migration")
-    address_resolution_context = (data.get("address_resolution_context") or "").strip()
-    is_migration_context = address_resolution_context == "legacy_to_canonical_migration"
-
-    if not has_repair_token and not is_migration_context:
-        if not _wallet_v1_binding_addresses_related(address, credential_lookup_address):
-            return jsonify({"ok": False, "error": "credential_lookup_address_mismatch"}), 403
-
-        ok, _state, error_key = validate_effective_auth(credential_lookup_address, auth_secret, passphrase)
-        if not ok:
-            status = 400 if error_key in ("missing_auth_secret", "passphrase_required") else 403
-            return jsonify({"ok": False, "error": error_key or "invalid_auth"}), status
-
-    store = load_json(WALLET_V1_PUBLIC_KEY_BINDINGS_FILE, {"bindings": {}})
-    if not isinstance(store, dict):
-        store = {"bindings": {}}
-    store.setdefault("bindings", {})
-
-    existing = store["bindings"].get(address)
-    if existing:
-        existing_pub = (existing.get("public_key") or "").strip().lower()
-        if existing_pub and existing_pub == public_key.strip().lower():
-            return jsonify({"ok": True, "binding": existing, "rebind": "idempotent"}), 200
-        # Repair token or migration context overrides first-binding-wins
-        if not has_repair_token and not is_migration_context:
-            return jsonify({
-                "ok": False,
-                "error": "binding_already_exists",
-                "detail": "This address is already bound to a different signing key.",
-                "bound_key_address": existing.get("public_key_address"),
-            }), 409
-
-    proof = "repair_token" if has_repair_token else ("legacy_to_canonical_migration" if is_migration_context else "legacy_auth_secret")
-    store["bindings"][address] = {
-        "address": address,
-        "credential_lookup_address": credential_lookup_address,
-        "public_key": public_key,
-        "public_key_address": public_key_address,
-        "bound_at": datetime.utcnow().isoformat(timespec="seconds") + "Z",
-        "proof": proof,
-    }
-    save_json(WALLET_V1_PUBLIC_KEY_BINDINGS_FILE, store)
-    return jsonify({"ok": True, "binding": store["bindings"][address]}), 200
+@app.route("/api/v1/wallet/authorization/challenge", methods=["POST"])
+def api_v1_wallet_authorization_challenge():
+    """Issue a durable one-use Wallet V1 proof-of-possession challenge."""
+    import wallet_v1_handlers
+    wallet_v1_handlers.WALLET_V1_PUBLIC_KEY_BINDINGS_FILE = Path(WALLET_V1_PUBLIC_KEY_BINDINGS_FILE)
+    return wallet_v1_handlers.handle_wallet_authorization_challenge(request)
 
 
 @app.route("/api/wallet/v1/key-binding/register", methods=["POST"])
@@ -49342,12 +49429,11 @@ def api_wallet_v1_key_binding_register():
     if not canonical_v1_address or not public_key:
         return jsonify({"ok": False, "error": "missing_fields"}), 400
 
-    # Check repair token
-    token_ok = _check_repair_token(request)
-    if token_ok is None:
-        return jsonify({"ok": False, "error": "repair_token_required"}), 401
-    if token_ok is False:
-        return jsonify({"ok": False, "error": "invalid_repair_token"}), 403
+    # Check repair token.  Empty configuration is an operational failure, not
+    # an authorization bypass.
+    token_ok, token_error, token_status = _repair_token_error(request)
+    if not token_ok:
+        return jsonify({"ok": False, "error": token_error}), token_status
 
     # Validate address format and derive address from public key
     try:
@@ -49355,17 +49441,31 @@ def api_wallet_v1_key_binding_register():
         if not validate_thronos_address(canonical_v1_address):
             return jsonify({"ok": False, "error": "invalid_address"}), 400
         public_key_address = derive_thronos_address(public_key)
+        supplied_key_address = (data.get("new_key_address") or "").strip().upper()
+        if not supplied_key_address:
+            return jsonify({"ok": False, "error": "new_key_address_required"}), 400
+        if supplied_key_address != public_key_address.upper():
+            return jsonify({"ok": False, "error": "new_key_address_mismatch", "derived_address": public_key_address}), 400
     except ValueError as ve:
         return jsonify({"ok": False, "error": "invalid_public_key", "detail": str(ve)}), 400
 
-    # If ownership_verification_id provided, validate it
-    if ownership_verification_id:
-        session = _ownership_verification_sessions.get(ownership_verification_id)
-        if not session:
-            return jsonify({"ok": False, "error": "invalid_ownership_verification_id"}), 403
-        session_addr = session.get("canonical_v1_address", "").upper()
-        if session_addr != canonical_v1_address:
-            return jsonify({"ok": False, "error": "ownership_address_mismatch"}), 403
+    if not ownership_verification_id:
+        return jsonify({"ok": False, "error": "ownership_verification_id_required"}), 400
+    pop_challenge_id = (data.get("pop_challenge_id") or "").strip()
+    pop_signature = (data.get("pop_signature") or data.get("proof_of_possession") or "").strip()
+    if not pop_challenge_id or not pop_signature:
+        return jsonify({"ok": False, "error": "proof_of_possession_required"}), 400
+    from wallet_v1_authorization import WalletV1AuthorizationError, WalletV1AuthorizationStore, validate_challenge_proof
+    auth_store = WalletV1AuthorizationStore.from_environment(WALLET_V1_PUBLIC_KEY_BINDINGS_FILE)
+    session = auth_store.get_session(ownership_verification_id)
+    if not session or session.get("canonical_v1_address", "").upper() != canonical_v1_address:
+        return jsonify({"ok": False, "error": "invalid_ownership_verification_id"}), 403
+    if session.get("challenge_id") != pop_challenge_id:
+        return jsonify({"ok": False, "error": "proof_challenge_mismatch"}), 403
+    try:
+        _challenge, proof_hash = validate_challenge_proof(auth_store, pop_challenge_id, canonical_v1_address, public_key, pop_signature, supplied_key_address)
+    except WalletV1AuthorizationError as auth_err:
+        return jsonify({"ok": False, "error": auth_err.code}), auth_err.status
 
     store = load_json(WALLET_V1_PUBLIC_KEY_BINDINGS_FILE, {"bindings": {}})
     if not isinstance(store, dict):
@@ -49377,7 +49477,12 @@ def api_wallet_v1_key_binding_register():
         existing_pub = (existing.get("public_key") or "").strip().lower()
         if existing_pub and existing_pub == public_key.strip().lower():
             return jsonify({"ok": True, "binding": existing, "rebind": "idempotent"}), 200
-        # Repair token overrides first-binding-wins
+        return jsonify({
+            "ok": False,
+            "error": "binding_already_exists",
+            "detail": "This address is already bound to a different signing key.",
+            "bound_key_address": existing.get("public_key_address"),
+        }), 409
 
     binding = {
         "address": canonical_v1_address,
@@ -49385,15 +49490,23 @@ def api_wallet_v1_key_binding_register():
         "public_key": public_key,
         "public_key_address": public_key_address,
         "bound_at": datetime.utcnow().isoformat(timespec="seconds") + "Z",
-        "proof": "rekey_ceremony",
-        "ownership_verification_id": ownership_verification_id or None,
+        "proof": "proof_of_possession",
+        "proof_hash": proof_hash,
+        "ownership_verification_id": ownership_verification_id,
     }
-    store["bindings"][canonical_v1_address] = binding
+    try:
+        persisted, _replay = auth_store.register_binding(canonical_v1_address, binding)
+    except WalletV1AuthorizationError as auth_err:
+        return jsonify({"ok": False, "error": auth_err.code}), auth_err.status
+    store["bindings"][canonical_v1_address] = {**binding, **persisted}
     save_json(WALLET_V1_PUBLIC_KEY_BINDINGS_FILE, store)
+    try:
+        auth_store.consume_session(ownership_verification_id, canonical_v1_address)
+    except WalletV1AuthorizationError as auth_err:
+        return jsonify({"ok": False, "error": auth_err.code}), auth_err.status
 
     # Consume ownership verification session (one-use)
-    if ownership_verification_id and ownership_verification_id in _ownership_verification_sessions:
-        del _ownership_verification_sessions[ownership_verification_id]
+    _ownership_verification_sessions.pop(ownership_verification_id, None)
 
     return jsonify({"ok": True, "binding": binding}), 200
 

@@ -315,22 +315,23 @@ def verify_publickey_matches_address(signed_tx: Dict[str, Any]) -> Tuple[bool, s
             data_dir = os.environ.get('DATA_DIR', os.path.join(base_dir, 'data'))
             bindings_file = os.path.join(data_dir, 'wallet_v1_public_key_bindings.json')
 
-            if os.path.exists(bindings_file):
+            from wallet_v1_authorization import WalletV1AuthorizationStore
+            binding = WalletV1AuthorizationStore.from_environment(bindings_file).get_binding(from_address)
+            if not binding and os.path.exists(bindings_file):
                 with open(bindings_file, 'r') as f:
                     store = json.load(f)
-
                 binding = (store or {}).get('bindings', {}).get(from_address)
-                if binding:
-                    bound_pubkey = (binding.get('public_key') or '').strip().lower()
-                    if bound_pubkey == public_key_hex.strip().lower():
-                        bound_key_address = binding.get('public_key_address', '')
-                        if not bound_key_address or derived_address == bound_key_address:
-                            return True, ""
-                        return (
-                            False,
-                            f"binding_address_mismatch:expected_{bound_key_address}_got_{derived_address}",
-                        )
-                    return False, "binding_key_mismatch:no_matching_binding"
+            if binding:
+                bound_pubkey = (binding.get('public_key') or '').strip().lower()
+                if bound_pubkey == public_key_hex.strip().lower():
+                    bound_key_address = binding.get('public_key_address', '')
+                    if not bound_key_address or derived_address == bound_key_address:
+                        return True, ""
+                    return (
+                        False,
+                        f"binding_address_mismatch:expected_{bound_key_address}_got_{derived_address}",
+                    )
+                return False, "binding_key_mismatch:no_matching_binding"
         except Exception as binding_check_err:
             # Binding check failed, fall through to final error
             pass

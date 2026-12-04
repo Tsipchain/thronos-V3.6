@@ -8461,6 +8461,7 @@ async function performLegacyOwnershipVerification() {
         // Store ownership_verification_id for re-key request (memory/session only, NOT localStorage)
         window.walletV1OwnershipVerificationId = result.ownership_verification_id;
         window.walletV1OwnershipVerificationExpires = result.expires_at;
+        window.walletV1PopChallenge = result.pop_challenge || null;
 
         // Show success feedback
         alert('✓ Ownership verified!\n\nYour wallet identity is confirmed.\nYou are currently in read-only mode.\n\nNext: Generate or import a signing key to enable transactions.');
@@ -8539,6 +8540,7 @@ async function walletV1GenerateNewKey() {
 
         // Store the generated key in memory (never on disk yet)
         window.walletV1GeneratedPrivateKey = privateKey;
+        window.walletV1CurrentPrivateKey = privateKey;
         window.walletV1CurrentPublicKey = publicKey;
         window.walletV1CurrentAddress = address;
 
@@ -8673,6 +8675,10 @@ async function walletV1SubmitRekeyRequest() {
         if (!ownershipVerificationId) {
             return alert('Ownership verification ID not found. Please verify ownership first.');
         }
+        if (!window.walletV1PopChallenge || !window.walletV1CurrentPrivateKey) {
+            return alert('A fresh proof-of-possession challenge and in-memory new key are required.');
+        }
+        const proof = await walletSession.signWalletV1Proof(window.walletV1PopChallenge, window.walletV1CurrentPrivateKey);
 
         const response = await fetch('/api/wallet/v1/rekey/request', {
             method: 'POST',
@@ -8681,7 +8687,9 @@ async function walletV1SubmitRekeyRequest() {
                 canonical_v1_address: canonicalAddr,
                 ownership_verification_id: ownershipVerificationId,
                 new_public_key: publicKey,
-                new_key_address: signerAddress
+                new_key_address: signerAddress,
+                pop_challenge_id: window.walletV1PopChallenge.challenge_id,
+                pop_signature: proof.signature
             })
         });
 
@@ -8816,6 +8824,11 @@ async function walletV1ConfirmAndEncryptKey() {
 
         const bindHeaders = { 'Content-Type': 'application/json', 'X-Wallet-V1-Repair-Token': repairToken };
         const ownershipVerificationId = window.walletV1OwnershipVerificationId || '';
+        if (!ownershipVerificationId || !window.walletV1PopChallenge) {
+            localStorage.removeItem('wallet_v1_encrypted_priv');
+            return alert('Ownership verification and a fresh proof-of-possession challenge are required.');
+        }
+        const proof = await walletSession.signWalletV1Proof(window.walletV1PopChallenge, privateKey);
 
         const response = await fetch('/api/wallet/v1/key-binding/register', {
             method: 'POST',
@@ -8824,7 +8837,10 @@ async function walletV1ConfirmAndEncryptKey() {
                 canonical_v1_address: canonicalAddr,
                 public_key: publicKey,
                 bound_key_address: boundAddr,
-                ownership_verification_id: ownershipVerificationId || undefined
+                new_key_address: boundAddr,
+                ownership_verification_id: ownershipVerificationId,
+                pop_challenge_id: window.walletV1PopChallenge.challenge_id,
+                pop_signature: proof.signature
             })
         });
 
@@ -8863,6 +8879,7 @@ async function walletV1ConfirmAndEncryptKey() {
 function walletV1CancelKeySetup() {
     // Clear sensitive data
     delete window.walletV1GeneratedPrivateKey;
+    delete window.walletV1CurrentPrivateKey;
     delete window.walletV1CurrentPublicKey;
     delete window.walletV1CurrentAddress;
 

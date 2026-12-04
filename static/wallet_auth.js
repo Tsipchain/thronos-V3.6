@@ -98,7 +98,7 @@
                     ? window.walletSession.getPublicKey()
                     : ''
             ),
-            signTransaction: async (txCore) => {
+            signTransaction: (txCore) => (async () => {
                 if (!window.walletSession || typeof window.walletSession.signTransaction !== 'function') {
                     throw missingSigningMaterialError();
                 }
@@ -112,7 +112,7 @@
                     }
                     throw err;
                 }
-            }
+            })()
         };
     }
 
@@ -146,6 +146,8 @@
     function _clearAuthSession() {
         try {
             sessionStorage.removeItem(_SESSION_SECRET_KEY);
+            // Explicit legacy cleanup: the old key must never survive logout.
+            sessionStorage.removeItem('thr_auth_secret');
             sessionStorage.removeItem(_SESSION_ADDRESS_KEY);
             sessionStorage.removeItem(_SESSION_TS_KEY);
         } catch (_) {}

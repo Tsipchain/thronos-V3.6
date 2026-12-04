@@ -10,9 +10,9 @@ The failure signature is reproducible without a double checkpoint commit: `check
 
 The fix uses parent-assigned, distinct request IDs and a three-party barrier (two workers plus the parent). The CAS write now also includes the expected sequence and checkpoint hash in the SQL `UPDATE` predicate and checks the affected-row count inside the `BEGIN IMMEDIATE` transaction. A deliberate same-ID multiprocessing test preserves and documents the valid replay case. The distinct-ID CAS race repeats ten times per run and requires exactly one success, one `STALE_CHECKPOINT`, and one persisted checkpoint. The execution profile adds five process races each for competing outpoint reservations and the one-time signing claim, asserting one committed winner and a single durable journal transition.
 
-Linux local targeted verification: **35 passed** (including ten distinct-ID checkpoint races, the duplicate-ID replay reproduction, five reservation races and five signing-claim races); Python compilation and `git diff --check` passed. Hosted Actions run [#307](https://github.com/Tsipchain/thronos-V3.6/actions/runs/47319215527) passed on code commit `0aa5628db35099f12a36d649c8e47be5f5489988`: Windows Python 3.12 durable-authority job **64 passed**; Linux BTC/authorization job **126 passed**, Earn regressions **546 passed**, and provider lifecycle Node tests passed. The prior run #305 alone did not meet this gate because its Windows job omitted `test_btc_execution_authorization_v0545.py`.
+Linux local targeted verification: **35 passed** (including ten distinct-ID checkpoint races, the duplicate-ID replay reproduction, five reservation races and five signing-claim races); Python compilation and `git diff --check` passed. Hosted Actions run [#307](https://github.com/Tsipchain/thronos-V3.6/actions/runs/47319215527) passed on code commit `0aa5628db35099f12a36d649c8e47be5f5489988`: Windows Python 3.12 durable-authority job **64 passed**; Linux BTC/authorization job **126 passed**, Earn regressions **546 passed**, and provider lifecycle Node tests passed. Run [#308](https://github.com/Tsipchain/thronos-V3.6/actions/runs/47319774983) also passed both jobs on PR head `c841b2a7e27d2f2261c2b0344fcd1badaefde205`; its Windows job had **64 passed**, and its Linux job had **126 BTC/authorization + 546 Earn tests passed** plus the Node checks. The prior run #305 alone did not meet this gate because its Windows job omitted `test_btc_execution_authorization_v0545.py`.
 
-The Regtest execution signer remains disabled until hosted Windows and Linux CI pass on the final PR head. No signing, broadcast, merge or deployment was performed. All production financial flags remain `0`.
+The hosted Windows and Linux CI gate has passed. The Regtest execution signer remains disabled. No signing, broadcast, merge or deployment was performed. All production financial flags remain `0`.
 
 ## Scope and relationship to PR #998
 
@@ -78,7 +78,7 @@ Published Ed25519 verification vector: verified=true; signing=false; broadcast=f
 git diff --check: passed
 ```
 
-Before this addendum, GitHub Actions run [#305](https://github.com/Tsipchain/thronos-V3.6/actions/runs/47314395106) passed the Linux BTC/Earn suites and the Windows durable-authority job. Its Windows command omitted the v0.5.4.5 execution suite and therefore did not meet the new gate. Run #307 verifies the CAS, reservation and signer-claim test suites on both operating systems. Existing diagnostic fixtures and journals remain intact.
+Before this addendum, GitHub Actions run [#305](https://github.com/Tsipchain/thronos-V3.6/actions/runs/47314395106) passed the Linux BTC/Earn suites and the Windows durable-authority job. Its Windows command omitted the v0.5.4.5 execution suite and therefore did not meet the new gate. Runs #307 and #308 verify the CAS, reservation and signer-claim test suites on both operating systems. Existing diagnostic fixtures and journals remain intact.
 
 ## Financial safety state and remaining gates
 

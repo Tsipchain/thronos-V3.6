@@ -24,6 +24,50 @@ ROLE_IDENTITIES = {
     "operator": ("thronos-regtest-operator-v0547", "Thronos Regtest Operator v0.5.4.7"),
     "receipt": ("thronos-regtest-receipt-v0547", "Thronos Regtest Signer Receipt v0.5.4.7"),
 }
+V0549_AUTHORITY_FINGERPRINT = "sha256:67d60ed91cf8f74d5cc563454dcfd738db9911aec3b56718ccce43db63ba96ec"
+V0547_ROLE_FINGERPRINTS = {
+    "operator": "sha256:0c1a896e0f1fe387b13c070ad4204f25d392625952fd29f23f796f926f10b941",
+    "receipt": "sha256:2220387edc8457e92546a5b526b75161be9ed6d8f16d8fae70fa1dcf13027ec6",
+}
+ROLE_IDENTITIES_V0549 = {
+    "authority": ("thronos-regtest-authority-v0549", "Thronos Regtest Authority v0.5.4.9"),
+    "operator": ROLE_IDENTITIES["operator"],
+    "receipt": ROLE_IDENTITIES["receipt"],
+}
+PINNED_V0549_REGISTRY_SHA256 = "sha256:8b3d6f4d5e67dfb5b4a32e5fbb2831498359d9df1547facb74cff48a5225f992"
+PINNED_V0549_MANIFEST_SHA256 = "sha256:71edf7334116542fe0beefed37dd4f8d1cc31772e0b1cd313dabb82b44faa4d4"
+PINNED_V0549_ARCHIVE_SHA256 = "sha256:4611076f2abae7107ab5c2239741ca4dd782d7f55587c9c08f593a257d5ecb9b"
+
+
+def registry_release(registry: Mapping[str, Any]) -> str:
+    profile = registry.get("profile")
+    if profile == "thronos-regtest-public-key-registry-v0.5.4.8":
+        return "v0547"
+    if profile == "thronos-regtest-public-key-registry-v0.5.4.9":
+        return "v0549"
+    raise ContractError("REGISTRY_SCOPE_INVALID", "unsupported registry profile")
+
+
+def assert_registry_role_pins(registry: Mapping[str, Any], release: str) -> None:
+    rows = registry.get("keys", [])
+    by_role = {row.get("role"): row for row in rows if isinstance(row, Mapping)}
+    if len(rows) != 3 or set(by_role) != ROLES:
+        raise ContractError("REGISTRY_KEYS_INCOMPLETE", "registry must contain exactly the authority, operator and receipt roles")
+    expected = ROLE_IDENTITIES if release == "v0547" else ROLE_IDENTITIES_V0549
+    for role, (key_id, identity) in expected.items():
+        row = by_role[role]
+        if row.get("key_id") != key_id or row.get("identity") != identity:
+            raise ContractError("REGISTRY_IDENTITY_PIN_MISMATCH", f"{release} {role} key ID or identity differs from the release pin")
+        if row.get("algorithm") != "Ed25519" or row.get("network") != "regtest" or row.get("status") != "active":
+            raise ContractError("REGISTRY_KEY_SCOPE_INVALID", f"{release} {role} key is not active Ed25519 Regtest")
+        if row.get("fingerprint") != key_fingerprint(row.get("public_key", "")):
+            raise ContractError("REGISTRY_FINGERPRINT_MISMATCH", f"{release} {role} public-key fingerprint is invalid")
+    if release == "v0549":
+        if by_role["authority"].get("fingerprint") != V0549_AUTHORITY_FINGERPRINT:
+            raise ContractError("AUTHORITY_ROTATION_FINGERPRINT_MISMATCH", "new Authority key differs from the out-of-band v0549 fingerprint")
+        for role, fingerprint in V0547_ROLE_FINGERPRINTS.items():
+            if by_role[role].get("fingerprint") != fingerprint:
+                raise ContractError("PRESERVED_ROLE_IDENTITY_MISMATCH", f"v0549 must preserve the v0547 {role} public key")
 
 
 def key_fingerprint(public_key_b64: str) -> str:
@@ -35,7 +79,7 @@ def key_fingerprint(public_key_b64: str) -> str:
 
 
 def normalize_registry(manifest: Mapping[str, Any]) -> dict[str, Any]:
-    """Normalize a public-only v0547 manifest into the strict v0548 shape.
+    """Normalize a public-only role manifest into the strict registry shape.
 
     The accepted form is intentionally explicit, preventing an ambiguous
     import from silently assigning a key to a different role.
@@ -97,8 +141,10 @@ def normalize_registry(manifest: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
-def import_public_registry_zip(zip_path: str | Path) -> dict[str, Any]:
-    """Verify the v0547 SHA256 CSV manifest and import public keys only."""
+def import_public_registry_zip(zip_path: str | Path, *, release: str = "v0547") -> dict[str, Any]:
+    """Verify a public-only three-key ZIP and normalize it for a pinned release."""
+    if release not in {"v0547", "v0549"}:
+        raise ContractError("REGISTRY_RELEASE_UNSUPPORTED", "only pinned v0547 history and v0549 current release are supported")
     expected_names = {"authority.b64", "operator.b64", "receipt.b64", "registry-manifest.csv"}
     try:
         with zipfile.ZipFile(zip_path) as archive:
@@ -135,7 +181,8 @@ def import_public_registry_zip(zip_path: str | Path) -> dict[str, Any]:
                     raise ContractError("PUBLIC_KEY_ENCODING_INVALID", f"public key encoding invalid for {name}") from exc
                 if len(public) != 32 or base64.urlsafe_b64encode(public).decode("ascii").rstrip("=") != encoded:
                     raise ContractError("PUBLIC_KEY_ENCODING_INVALID", f"public key must be canonical Ed25519 base64url in {name}")
-                key_id, identity = ROLE_IDENTITIES[role]
+                identities = ROLE_IDENTITIES if release == "v0547" else ROLE_IDENTITIES_V0549
+                key_id, identity = identities[role]
                 public_b64 = base64.urlsafe_b64encode(public).decode("ascii").rstrip("=")
                 records.append({"role": role, "key_id": key_id, "identity": identity,
                     "algorithm": "Ed25519", "network": "regtest", "public_key": public_b64,
@@ -145,32 +192,60 @@ def import_public_registry_zip(zip_path: str | Path) -> dict[str, Any]:
         raise
     except Exception as exc:
         raise ContractError("REGISTRY_ARCHIVE_INVALID", "public registry ZIP could not be verified") from exc
-    return {"profile": "thronos-regtest-public-key-registry-v0.5.4.8", "schema_version": 1,
-            "network": "regtest", "source_manifest_sha256": "sha256:" + hashlib.sha256(manifest_bytes).hexdigest(),
-            "source_archive_sha256": "sha256:" + hashlib.sha256(Path(zip_path).read_bytes()).hexdigest(),
-            "keys": sorted(records, key=lambda row: row["role"])}
+    profile_version = "0.5.4.8" if release == "v0547" else "0.5.4.9"
+    registry = {"profile": f"thronos-regtest-public-key-registry-v{profile_version}", "schema_version": 1,
+                "network": "regtest", "source_manifest_sha256": "sha256:" + hashlib.sha256(manifest_bytes).hexdigest(),
+                "source_archive_sha256": "sha256:" + hashlib.sha256(Path(zip_path).read_bytes()).hexdigest(),
+                "keys": sorted(records, key=lambda row: row["role"])}
+    assert_registry_role_pins(registry, release)
+    return registry
 
 
 def load_pinned_registry(registry_path: str | Path, pin_path: str | Path) -> dict[str, Any]:
     registry_bytes = Path(registry_path).read_bytes()
     pin = strict_json(Path(pin_path).read_bytes())
-    actual = "sha256:" + hashlib.sha256(canonical_json(strict_json(registry_bytes))).hexdigest()
-    if pin.get("registry_sha256") != actual or actual != PINNED_REGISTRY_SHA256:
-        raise ContractError("REGISTRY_PIN_MISMATCH", "registry differs from the installed trusted pin")
     registry = strict_json(registry_bytes)
-    if registry.get("profile") != "thronos-regtest-public-key-registry-v0.5.4.8" or registry.get("network") != "regtest":
+    release = registry_release(registry)
+    if release == "v0547":
+        pinned_registry, pinned_manifest, pinned_archive = PINNED_REGISTRY_SHA256, PINNED_MANIFEST_SHA256, PINNED_ARCHIVE_SHA256
+        expected_profile = "thronos-regtest-registry-pin-v0.5.4.8"
+    else:
+        pinned_registry, pinned_manifest, pinned_archive = PINNED_V0549_REGISTRY_SHA256, PINNED_V0549_MANIFEST_SHA256, PINNED_V0549_ARCHIVE_SHA256
+        expected_profile = "thronos-regtest-registry-pin-v0.5.4.9"
+        if not all((pinned_registry, pinned_manifest, pinned_archive)):
+            raise ContractError("REGISTRY_RELEASE_NOT_PINNED", "v0549 release hashes have not been pinned from the verified public archive")
+    actual = "sha256:" + hashlib.sha256(canonical_json(registry)).hexdigest()
+    if pin.get("profile") != expected_profile or pin.get("registry_sha256") != actual or actual != pinned_registry:
+        raise ContractError("REGISTRY_PIN_MISMATCH", "registry differs from the installed trusted pin")
+    expected_registry_profile = "thronos-regtest-public-key-registry-v0.5.4.8" if release == "v0547" else "thronos-regtest-public-key-registry-v0.5.4.9"
+    if registry.get("profile") != expected_registry_profile or registry.get("network") != "regtest":
         raise ContractError("REGISTRY_SCOPE_INVALID", "unsupported registry profile")
-    if (registry.get("source_manifest_sha256") != PINNED_MANIFEST_SHA256
+    if release == "v0547" and (registry.get("source_manifest_sha256") != PINNED_MANIFEST_SHA256
             or registry.get("source_archive_sha256") != PINNED_ARCHIVE_SHA256
             or pin.get("source_manifest_sha256") != PINNED_MANIFEST_SHA256
             or pin.get("source_archive_sha256") != PINNED_ARCHIVE_SHA256):
         raise ContractError("REGISTRY_SOURCE_PIN_MISMATCH", "registry source files differ from package-pinned v0547 evidence")
-    roles = {row.get("role") for row in registry.get("keys", [])}
-    if roles != ROLES or len(registry.get("keys", [])) != 3:
-        raise ContractError("REGISTRY_KEYS_INCOMPLETE", "registry must contain exactly the three pinned roles")
-    for row in registry["keys"]:
-        if row.get("fingerprint") != key_fingerprint(row.get("public_key", "")):
-            raise ContractError("REGISTRY_FINGERPRINT_MISMATCH", "registry key fingerprint mismatch")
+    if release == "v0549" and (registry.get("source_manifest_sha256") != pinned_manifest
+                               or registry.get("source_archive_sha256") != pinned_archive
+                               or pin.get("source_manifest_sha256") != pinned_manifest
+                               or pin.get("source_archive_sha256") != pinned_archive):
+        raise ContractError("REGISTRY_SOURCE_PIN_MISMATCH", "registry source files differ from package-pinned v0549 evidence")
+    assert_registry_role_pins(registry, release)
+    return registry
+
+
+def load_current_pinned_registry(registry_path: str | Path, pin_path: str | Path) -> dict[str, Any]:
+    registry = load_pinned_registry(registry_path, pin_path)
+    if registry_release(registry) != "v0549":
+        raise ContractError("REGISTRY_DOWNGRADE_REJECTED", "v0547 registry is historical-only after Authority epoch rotation")
+    return registry
+
+
+def load_historical_pinned_registry(registry_path: str | Path, pin_path: str | Path) -> dict[str, Any]:
+    """Load only the immutable v0547 registry for historical signature audits."""
+    registry = load_pinned_registry(registry_path, pin_path)
+    if registry_release(registry) != "v0547":
+        raise ContractError("HISTORICAL_REGISTRY_SCOPE_INVALID", "audit history requires the original pinned v0547 registry")
     return registry
 
 

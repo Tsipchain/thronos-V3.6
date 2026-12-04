@@ -16,7 +16,7 @@ from .bitcoin import BROADCAST_METHODS, SIGNER_METHODS, CoreRpc, verify_core_dec
 from .journal import DurableJournal
 from .protocol import (approve_intent, issue_grant, make_receipt, make_settlement_event, txid_from_raw,
                        verify_bundle, verify_settlement_event, verify_signed_receipt)
-from .registry import assert_private_matches, key_for_role, load_pinned_registry
+from .registry import assert_private_matches, key_for_role, load_current_pinned_registry, load_pinned_registry
 from .security import ContractError, DOMAINS, digest_bytes, digest_object, iso, parse_time, strict_json
 from .witness import CheckpointWitness, HttpsWitnessClient
 
@@ -40,7 +40,9 @@ def private_key_for_role(path: str | Path, registry: Mapping[str, Any], role: st
 
 
 def make_registry(config: Mapping[str, Any]) -> dict[str, Any]:
-    return load_pinned_registry(config["registry_file"], config["registry_pin_file"])
+    # Current v0.5.4.9 execution paths must never accept the retired v0547
+    # authority, even when an old config file is accidentally reused.
+    return load_current_pinned_registry(config["registry_file"], config["registry_pin_file"])
 
 
 def make_witness(config: Mapping[str, Any]) -> CheckpointWitness:

@@ -261,8 +261,9 @@ def encode_varint(value: int) -> bytes:
     return b"\xff" + value.to_bytes(8, "little")
 
 
-def verify_signed_receipt(receipt: Mapping[str, Any], registry: Mapping[str, Any], bundle: Mapping[str, Any]) -> None:
-    key = key_for_role(registry, "receipt")
+def verify_signed_receipt(receipt: Mapping[str, Any], registry: Mapping[str, Any], bundle: Mapping[str, Any], *, historical: bool = False) -> None:
+    key_time = parse_time(receipt["issued_at"]) if historical else None
+    key = key_for_role(registry, "receipt", key_time)
     fields = {k: v for k, v in receipt.items() if k not in {"receipt_hash", "signature"}}
     verify_object(key["public_key"], DOMAINS["receipt"], fields, receipt["receipt_hash"], receipt["signature"])
     if receipt["grant_hash"] != bundle["grant"]["grant_hash"] or receipt["signed_txid"] != bundle["intent"]["unsigned_txid"]:
@@ -300,8 +301,9 @@ def make_settlement_event(bundle: Mapping[str, Any], receipt: Mapping[str, Any],
     return {**fields, "event_hash": h, "signature": b64u(authority_key.sign(DOMAINS["event"] + h.encode("ascii")))}
 
 
-def verify_settlement_event(event: Mapping[str, Any], registry: Mapping[str, Any]) -> None:
-    authority = key_for_role(registry, "authority")
+def verify_settlement_event(event: Mapping[str, Any], registry: Mapping[str, Any], *, historical: bool = False) -> None:
+    key_time = parse_time(event["observed_at"]) if historical else None
+    authority = key_for_role(registry, "authority", key_time)
     if event.get("profile") != "thronos-regtest-settlement-event-v0.5.4.8" or event.get("network") != "regtest":
         raise ContractError("SETTLEMENT_PROFILE_INVALID", "unsupported event profile or network")
     if event.get("authority_key_id") != authority["key_id"] or event.get("authority_identity") != authority["identity"]:

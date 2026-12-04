@@ -10,8 +10,10 @@ import sys
 from pathlib import Path
 
 from .journal import DurableJournal
-from .registry import ROLE_IDENTITIES, assert_private_matches, import_public_registry_zip, key_for_role, load_pinned_registry
-from .security import ContractError, canonical_json, strict_json
+from .registry import (ROLE_IDENTITIES, assert_private_matches, import_public_registry_zip, key_for_role,
+                       load_current_pinned_registry, load_historical_pinned_registry, load_pinned_registry,
+                       registry_release)
+from .security import ContractError, canonical_json, strict_json, utc_now
 from .workflow import (broadcast_transaction, create_operator_approval, import_events, issue_authority_bundle,
                        load_json, make_journal, make_registry, make_witness, private_key_for_role,
                        reconcile_transaction, recover_signing, sign_psbt, write_json_atomic)
@@ -41,15 +43,17 @@ def _role_key(config, registry, role, path_key):
 
 
 def command_registry_import(args) -> None:
-    registry = import_public_registry_zip(args.zip)
+    release = args.release
+    registry = import_public_registry_zip(args.zip, release=release)
     destination = Path(args.out_dir); destination.mkdir(parents=True, exist_ok=True)
     registry_path = destination / "trusted-regtest-registry.json"
     pin_path = destination / "trusted-regtest-registry.pin.json"
     registry_hash = "sha256:" + hashlib.sha256(canonical_json(registry)).hexdigest()
     write_json_atomic(registry_path, registry)
-    write_json_atomic(pin_path, {"profile": "thronos-regtest-registry-pin-v0.5.4.8", "registry_sha256": registry_hash,
+    profile_version = "0.5.4.8" if release == "v0547" else "0.5.4.9"
+    write_json_atomic(pin_path, {"profile": f"thronos-regtest-registry-pin-v{profile_version}", "registry_sha256": registry_hash,
         "source_manifest_sha256": registry["source_manifest_sha256"], "source_archive_sha256": registry["source_archive_sha256"],
-        "pinned_at": "2026-12-04T00:00:00Z"})
+        "pinned_at": utc_now().isoformat().replace("+00:00", "Z")})
     # Verify the just-written pair before reporting it.
     load_pinned_registry(registry_path, pin_path)
     print(json.dumps({"status": "verified", "registry": str(registry_path), "pin": str(pin_path),
@@ -60,7 +64,10 @@ def command_registry_import(args) -> None:
 
 def command_registry_list(args) -> None:
     registry = load_pinned_registry(args.registry, args.pin)
-    print(json.dumps({"verified": True, "network": registry["network"], "keys": [
+    release = registry_release(registry)
+    print(json.dumps({"verified": True, "release": release,
+        "purpose": "active_authorization" if release == "v0549" else "historical_signature_audit_only",
+        "network": registry["network"], "keys": [
         {"role": row["role"], "key_id": row["key_id"], "identity": row["identity"], "fingerprint": row["fingerprint"], "not_after": row["not_after"]}
         for row in registry["keys"]]}, indent=2))
 
@@ -103,6 +110,8 @@ def command_authority_issue(args) -> None:
 
 
 def command_witness_init(args) -> None:
+    if args.epoch != 1:
+        raise ContractError("WITNESS_BOOTSTRAP_EPOCH_FORBIDDEN", "only epoch 1 may be initialized; epoch advances require a signed one-time rotation certificate")
     genesis = build_genesis(args.authority_id, args.epoch)
     witness = SQLiteWitness(args.database, genesis=genesis, initialize=True)
     print(json.dumps({"status": "initialized", "checkpoint": witness.read()}, indent=2))
@@ -175,16 +184,143 @@ def command_import_events(args) -> None:
 def command_verify_bundle(args) -> None:
     from .protocol import verify_bundle
     from .security import utc_now
-    registry = load_pinned_registry(args.registry, args.pin); bundle = load_json(args.bundle)
+    registry = load_current_pinned_registry(args.registry, args.pin); bundle = load_json(args.bundle)
     intent = verify_bundle(bundle, registry, now=utc_now(), expected_executor_id=args.executor_id, expected_fence=args.fence)
     print(json.dumps({"verified": True, "network": "regtest", "authorization_ref": intent["authorization_ref"], "txid": intent["unsigned_txid"], "grant_hash": bundle["grant"]["grant_hash"]}, indent=2))
+
+
+def command_revoke_authorization(args) -> None:
+    _check_flags()
+    config = load_json(args.config); witness = make_witness(config); journal = make_journal(config, witness)
+    phrase = f"REVOKE REGTEST {args.authorization_ref}"
+    try:
+        if _type_confirmation(f"This permanently revokes an unclaimed grant. Type exactly '{phrase}': ") != phrase:
+            raise ContractError("REVOCATION_CONFIRMATION_MISMATCH", "explicit revocation confirmation did not match")
+        result = journal.revoke(args.authorization_ref, reason=args.reason, request_id=args.request_id)
+        print(json.dumps(result, indent=2))
+    finally:
+        journal.close()
+
+
+def command_rotation_quiescence(args) -> None:
+    _check_flags()
+    from .rotation import create_quiescence_attestation
+    old_registry = load_historical_pinned_registry(args.registry, args.pin)
+    config = load_json(args.config); witness = make_witness(config); journal = make_journal(config, witness, recovery_only=True)
+    try:
+        receipt_key = _role_key(config, old_registry, "receipt", "receipt_private_key_file")
+        attestation = create_quiescence_attestation(journal, old_registry, receipt_key,
+                                                    rotation_id=args.rotation_id, now=utc_now())
+        write_json_atomic(args.output, attestation)
+        print(json.dumps({"status": "quiescent", "rotation_id": args.rotation_id,
+                          "checkpoint_hash": attestation["checkpoint_hash"], "pending_count": 0,
+                          "output": args.output}, indent=2))
+    finally:
+        journal.close()
+
+
+def command_rotation_certify(args) -> None:
+    _check_flags()
+    from .rotation import create_rotation_certificate, verify_rotation_certificate
+    config = load_json(args.config)
+    new_registry = load_current_pinned_registry(config["registry_file"], config["registry_pin_file"])
+    old_registry = load_historical_pinned_registry(args.old_registry, args.old_pin)
+    witness = SQLiteWitness(args.witness_database)
+    checkpoint = witness.read()
+    quiescence = load_json(args.quiescence)
+    new_authority = key_for_role(new_registry, "authority", utc_now())
+    phrase = f"ROTATE REGTEST AUTHORITY {new_authority['fingerprint']} EPOCH 2 {args.rotation_id}"
+    if _type_confirmation(f"This creates a forward-only authority rotation. Type exactly '{phrase}': ") != phrase:
+        raise ContractError("ROTATION_CONFIRMATION_MISMATCH", "typed rotation confirmation did not match pinned Authority fingerprint and epoch")
+    operator_key = _role_key(config, new_registry, "operator", "operator_private_key_file")
+    authority_key = _role_key(config, new_registry, "authority", "authority_private_key_file")
+    certificate = create_rotation_certificate(old_registry, new_registry, checkpoint, quiescence,
+                                              operator_key, authority_key, rotation_id=args.rotation_id,
+                                              now=utc_now())
+    verify_rotation_certificate(certificate, old_registry, new_registry)
+    write_json_atomic(args.output, certificate)
+    print(json.dumps({"status": "certified", "rotation_id": args.rotation_id,
+                      "certificate_hash": certificate["certificate_hash"], "from_epoch": 1,
+                      "to_epoch": 2, "authority_key_id": certificate["new_authority_key_id"],
+                      "authority_fingerprint": certificate["new_authority_fingerprint"],
+                      "output": args.output}, indent=2))
+
+
+def command_rotation_witness(args) -> None:
+    _check_flags()
+    from .rotation import verify_rotation_certificate
+    certificate = load_json(args.certificate)
+    old_registry = load_historical_pinned_registry(args.old_registry, args.old_pin)
+    new_registry = load_current_pinned_registry(args.new_registry, args.new_pin)
+    verify_rotation_certificate(certificate, old_registry, new_registry)
+    witness = SQLiteWitness(args.database)
+    checkpoint = witness.rotate_epoch(certificate, old_registry, new_registry)
+    print(json.dumps({"status": "witness_rotated", "rotation_id": certificate["rotation_id"],
+                      "checkpoint": checkpoint}, indent=2))
+
+
+def command_rotation_journal(args) -> None:
+    _check_flags()
+    from .rotation import create_migration_attestation, verify_rotation_certificate
+    config = load_json(args.config); certificate = load_json(args.certificate)
+    old_registry = load_historical_pinned_registry(args.old_registry, args.old_pin)
+    new_registry = load_current_pinned_registry(config["registry_file"], config["registry_pin_file"])
+    verify_rotation_certificate(certificate, old_registry, new_registry)
+    receipt_key = _role_key(config, new_registry, "receipt", "receipt_private_key_file")
+    witness = make_witness(config)
+    journal = make_journal(config, witness, recovery_only=True)
+    try:
+        result = journal.apply_authority_rotation(certificate, old_registry, new_registry)
+    finally:
+        journal.close()
+    active = make_journal(config, witness)
+    try:
+        checkpoint = active.assert_synchronized()
+    finally:
+        active.close()
+    attestation = create_migration_attestation(certificate, old_registry, new_registry, checkpoint, receipt_key, now=utc_now())
+    write_json_atomic(args.proof_out, attestation)
+    print(json.dumps({**result, "synchronized_checkpoint": checkpoint,
+                      "migration_attestation_hash": attestation["attestation_hash"],
+                      "proof_file": args.proof_out}, indent=2))
+
+
+def command_verify_rotation_migration(args) -> None:
+    from .rotation import verify_migration_attestation
+    old_registry = load_historical_pinned_registry(args.old_registry, args.old_pin)
+    new_registry = load_current_pinned_registry(args.new_registry, args.new_pin)
+    certificate = load_json(args.certificate)
+    attestation = load_json(args.attestation)
+    target = verify_migration_attestation(attestation, certificate, old_registry, new_registry)
+    if args.witness_database:
+        witness = SQLiteWitness(args.witness_database)
+    else:
+        config = load_json(args.config)
+        witness = make_witness(config)
+    observed = witness.read()
+    if observed != target:
+        raise ContractError("ROTATION_WITNESS_MIGRATION_MISMATCH", "independent witness is not at the attested epoch-2 checkpoint")
+    print(json.dumps({"verified": True, "executable": False, "epoch": target["epoch"],
+                      "rotation_id": certificate["rotation_id"], "checkpoint_hash": target["checkpoint_hash"],
+                      "attestation_hash": attestation["attestation_hash"]}, indent=2))
+
+
+def command_verify_retired(args) -> None:
+    from .rotation import verify_retired_evidence_for_audit
+    old_registry = load_historical_pinned_registry(args.registry, args.pin)
+    bundle, receipt = load_json(args.bundle), load_json(args.receipt)
+    events = load_json(args.events) if args.events else []
+    if not isinstance(events, list):
+        raise ContractError("HISTORICAL_EVENTS_INVALID", "historical events input must be a JSON array")
+    result = verify_retired_evidence_for_audit(bundle, receipt, events, old_registry)
+    print(json.dumps(result, indent=2))
 
 
 def parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="thronos-regtest", description="Bound local Regtest settlement integration; no backend RPC or production execution")
     sub = p.add_subparsers(dest="command", required=True)
-    q = sub.add_parser("registry-import", help="verify public-only v0547 ZIP manifest and pin fingerprints")
-    q.add_argument("--zip", required=True); q.add_argument("--out-dir", required=True); q.set_defaults(func=command_registry_import)
+    q = sub.add_parser("registry-import", help="verify public-only registry archive and release pins")
+    q.add_argument("--zip", required=True); q.add_argument("--out-dir", required=True); q.add_argument("--release", choices=("v0547", "v0549"), default="v0549"); q.set_defaults(func=command_registry_import)
     q = sub.add_parser("registry-verify", help="verify installed public key pins")
     q.add_argument("--registry", required=True); q.add_argument("--pin", required=True); q.set_defaults(func=command_registry_list)
     q = sub.add_parser("check-keys", help="verify encrypted local Ed25519 key correspondence")
@@ -213,6 +349,22 @@ def parser() -> argparse.ArgumentParser:
     q.add_argument("--config", required=True); q.add_argument("--outbox", required=True); q.set_defaults(func=command_import_events)
     q = sub.add_parser("verify-bundle", help="verify pinned signatures and transaction binding")
     q.add_argument("--registry", required=True); q.add_argument("--pin", required=True); q.add_argument("--bundle", required=True); q.add_argument("--executor-id"); q.add_argument("--fence", type=int); q.set_defaults(func=command_verify_bundle)
+    q = sub.add_parser("revoke-authorization", help="explicitly revoke an unclaimed v0548 grant before rotation")
+    q.add_argument("--config", required=True); q.add_argument("--authorization-ref", required=True); q.add_argument("--reason", required=True); q.add_argument("--request-id", required=True); q.set_defaults(func=command_revoke_authorization)
+    q = sub.add_parser("rotation-quiescence", help="receipt-sign a synchronized zero-open-reservation checkpoint")
+    q.add_argument("--config", required=True); q.add_argument("--registry", required=True); q.add_argument("--pin", required=True); q.add_argument("--rotation-id", required=True); q.add_argument("--output", required=True); q.set_defaults(func=command_rotation_quiescence)
+    q = sub.add_parser("rotation-certify", help="operator and new Authority certify the epoch-2 transition on Windows")
+    q.add_argument("--config", required=True); q.add_argument("--witness-database", required=True); q.add_argument("--old-registry", required=True); q.add_argument("--old-pin", required=True); q.add_argument("--quiescence", required=True); q.add_argument("--rotation-id", required=True); q.add_argument("--output", required=True); q.set_defaults(func=command_rotation_certify)
+    q = sub.add_parser("rotation-witness", help="apply a verified, one-time rotation to the independent SQLite witness")
+    q.add_argument("--database", required=True); q.add_argument("--old-registry", required=True); q.add_argument("--old-pin", required=True); q.add_argument("--new-registry", required=True); q.add_argument("--new-pin", required=True); q.add_argument("--certificate", required=True); q.set_defaults(func=command_rotation_witness)
+    q = sub.add_parser("rotation-journal", help="recoverably migrate the existing Debian journal after witness commit")
+    q.add_argument("--config", required=True); q.add_argument("--old-registry", required=True); q.add_argument("--old-pin", required=True); q.add_argument("--certificate", required=True); q.add_argument("--proof-out", required=True); q.set_defaults(func=command_rotation_journal)
+    q = sub.add_parser("verify-rotation-migration", help="independently verify the signed epoch-2 receipt and witness checkpoint")
+    q.add_argument("--old-registry", required=True); q.add_argument("--old-pin", required=True); q.add_argument("--new-registry", required=True); q.add_argument("--new-pin", required=True); q.add_argument("--certificate", required=True); q.add_argument("--attestation", required=True)
+    witness_group = q.add_mutually_exclusive_group(required=True); witness_group.add_argument("--witness-database"); witness_group.add_argument("--config")
+    q.set_defaults(func=command_verify_rotation_migration)
+    q = sub.add_parser("verify-retired-evidence", help="verify old grants, receipts and events for audit only")
+    q.add_argument("--registry", required=True); q.add_argument("--pin", required=True); q.add_argument("--bundle", required=True); q.add_argument("--receipt", required=True); q.add_argument("--events"); q.set_defaults(func=command_verify_retired)
     return p
 
 

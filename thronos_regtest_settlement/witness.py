@@ -65,11 +65,14 @@ class SQLiteWitness:
         self.db.execute("PRAGMA synchronous=FULL")
         self.db.execute("PRAGMA busy_timeout=15000")
         self.db.execute("CREATE TABLE IF NOT EXISTS witness_state (id INTEGER PRIMARY KEY CHECK(id=1), profile TEXT NOT NULL, authority_id TEXT NOT NULL, epoch INTEGER NOT NULL, sequence INTEGER NOT NULL, checkpoint_hash TEXT NOT NULL, previous_checkpoint_hash TEXT NOT NULL, payload_json TEXT NOT NULL)")
+        self.db.execute("CREATE TABLE IF NOT EXISTS authority_rotations (rotation_id TEXT PRIMARY KEY, certificate_hash TEXT NOT NULL UNIQUE, from_epoch INTEGER NOT NULL UNIQUE, to_epoch INTEGER NOT NULL UNIQUE, previous_checkpoint_hash TEXT NOT NULL, checkpoint_hash TEXT NOT NULL UNIQUE, certificate_json TEXT NOT NULL)")
         row = self.db.execute("SELECT * FROM witness_state WHERE id=1").fetchone()
         if row is None:
             if not initialize or genesis is None:
                 raise ContractError("WITNESS_NOT_INITIALIZED", "witness requires explicit offline genesis initialization")
             payload = dict(genesis)
+            if payload != build_genesis(payload.get("authority_id", "")):
+                raise ContractError("WITNESS_GENESIS_INVALID", "witness bootstrap must use the exact epoch-1 genesis checkpoint")
             self.db.execute("INSERT INTO witness_state VALUES(1,?,?,?,?,?,?,?)", (
                 WITNESS_PROFILE, payload["authority_id"], payload["epoch"], payload["sequence"],
                 payload["checkpoint_hash"], payload["previous_checkpoint_hash"], json.dumps(payload, sort_keys=True, separators=(",", ":"))))
@@ -108,8 +111,56 @@ class SQLiteWitness:
                 self.db.execute("ROLLBACK")
                 raise
 
+    def rotate_epoch(self, certificate: Mapping[str, Any], old_registry: Mapping[str, Any],
+                     new_registry: Mapping[str, Any]) -> dict[str, Any]:
+        """Apply the one signed epoch transition; the old CAS path cannot change epoch."""
+        from .rotation import rotation_checkpoint, verify_rotation_certificate
+        verify_rotation_certificate(certificate, old_registry, new_registry)
+        with self.lock:
+            self.db.execute("BEGIN IMMEDIATE")
+            try:
+                current = self.read()
+                prior = dict(certificate["from_checkpoint"])
+                target = rotation_checkpoint(prior, certificate)
+                replay = self.db.execute("SELECT * FROM authority_rotations WHERE rotation_id=? OR certificate_hash=?",
+                                         (certificate["rotation_id"], certificate["certificate_hash"])).fetchone()
+                if current == target and replay:
+                    if (replay["rotation_id"] != certificate["rotation_id"]
+                            or replay["certificate_hash"] != certificate["certificate_hash"]
+                            or replay["checkpoint_hash"] != target["checkpoint_hash"]):
+                        raise ContractError("ROTATION_REPLAY_CONFLICT", "a different rotation already consumed this epoch")
+                    self.db.execute("COMMIT")
+                    return target
+                if current != prior:
+                    raise ContractError("ROTATION_CHECKPOINT_STALE", "witness is not at the exact checkpoint signed by the rotation certificate")
+                collision = self.db.execute("SELECT 1 FROM authority_rotations WHERE from_epoch=? OR to_epoch=?",
+                                            (certificate["from_epoch"], certificate["to_epoch"])).fetchone()
+                if collision:
+                    raise ContractError("ROTATION_EPOCH_REPLAYED", "authority epoch transition was already consumed")
+                if target["epoch"] != current["epoch"] + 1 or target["sequence"] != current["sequence"] + 1:
+                    raise ContractError("ROTATION_EPOCH_INVALID", "rotation must advance epoch and checkpoint sequence exactly once")
+                encoded = json.dumps(target, sort_keys=True, separators=(",", ":"))
+                cursor = self.db.execute(
+                    "UPDATE witness_state SET epoch=?,sequence=?,checkpoint_hash=?,previous_checkpoint_hash=?,payload_json=? "
+                    "WHERE id=1 AND authority_id=? AND epoch=? AND sequence=? AND checkpoint_hash=?",
+                    (target["epoch"], target["sequence"], target["checkpoint_hash"], target["previous_checkpoint_hash"], encoded,
+                     current["authority_id"], current["epoch"], current["sequence"], current["checkpoint_hash"]))
+                if cursor.rowcount != 1:
+                    raise ContractError("WITNESS_CAS_STALE", "rotation checkpoint compare-and-swap lost")
+                self.db.execute("INSERT INTO authority_rotations VALUES(?,?,?,?,?,?,?)", (
+                    certificate["rotation_id"], certificate["certificate_hash"], certificate["from_epoch"], certificate["to_epoch"],
+                    current["checkpoint_hash"], target["checkpoint_hash"],
+                    json.dumps(dict(certificate), sort_keys=True, separators=(",", ":"))))
+                self.db.execute("COMMIT")
+                return target
+            except Exception:
+                self.db.execute("ROLLBACK")
+                raise
+
 
 def build_genesis(authority_id: str, epoch: int = 1) -> dict[str, Any]:
+    if epoch != 1:
+        raise ContractError("WITNESS_BOOTSTRAP_EPOCH_FORBIDDEN", "only epoch 1 may be initialized; later epochs require a signed rotation certificate")
     previous = "sha256:" + "0" * 64
     body = {"profile": WITNESS_PROFILE, "authority_id": authority_id, "epoch": epoch,
             "sequence": 0, "previous_checkpoint_hash": previous, "checkpoint_hash": previous,

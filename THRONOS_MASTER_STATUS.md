@@ -143,3 +143,42 @@ All production financial flags remain `0`: `EARN_BTC_EXTERNAL_CASHOUT_ENABLED`, 
 The hosted Windows/Linux CI gate must pass before any local signer enablement. Local operators must install the trusted registry, verify private/public correspondence on their respective hosts, provision mutually authenticated witness TLS in separate administrative/backup domains, and independently reverify both Bitcoin Core nodes, the exact tip, UTXO, reserve, and prepared PSBT. The real Regtest workflow still requires a human operator's explicit approval and typed signer/broadcast confirmations. This task does not perform those actions.
 
 BTC Pledge, Bridge deposits, Bridge withdrawals, Earn BTC Cashout, and System Wallet settlement remain separate production release tracks. Each needs its own reserve and accounting domain, independent attestations/witnessing, recovery/reorg policy, security and operations review, staged limits, and explicit production approval. See `docs/THRONOS_REGTEST_SETTLEMENT_SIGNER_V0_5_4_8.md` for the release-specific gates. All remain **NO-GO**.
+
+## v0.5.4.9 controlled Regtest Authority rotation — Draft PR #1002 extension
+
+Updated: 2026-12-04 (UTC)
+
+This change extends the existing Draft PR #1002 branch and keeps its v0.5.4.8 execution backend, diagnostic fixtures, and journals. PRs #997–#1001 remain unchanged. The two installed v0.5.4.8 runtimes were not accessed or modified by Codex.
+
+### Verified public registry
+
+The attached public-only v0549 archive contained exactly three Ed25519 public keys and `registry-manifest.csv`; the manifest SHA256 entries match the included key files. No private/encrypted key or passphrase was read. The new Authority key is pinned under the distinct ID `thronos-regtest-authority-v0549` at `sha256:67d60ed91cf8f74d5cc563454dcfd738db9911aec3b56718ccce43db63ba96ec`. The Operator and Receipt IDs and fingerprints are unchanged.
+
+| Registry evidence | SHA256 |
+| --- | --- |
+| Normalized v0549 registry | `sha256:8b3d6f4d5e67dfb5b4a32e5fbb2831498359d9df1547facb74cff48a5225f992` |
+| Source manifest | `sha256:71edf7334116542fe0beefed37dd4f8d1cc31772e0b1cd313dabb82b44faa4d4` |
+| Source public-only ZIP | `sha256:4611076f2abae7107ab5c2239741ca4dd782d7f55587c9c08f593a257d5ecb9b` |
+
+The v0547 registry remains pinned for historical verification only. Current CLI execution config loading requires v0549, journal reservation enforces the registry/epoch pairing, and retired grants cannot be reserved or executed. Historical grants, receipts and events retain a separate audit-only verifier which explicitly returns `executable: false`.
+
+### Rotation and data preservation
+
+The only allowed migration is authority ID `thronos-earn-regtest-v0548`, epoch 1 to epoch 2. Epoch 2 cannot be bootstrapped. Before certification, the existing Debian signer must have no open reservation, signed, broadcast, or reconciliation work; a Receipt-signed zero-open quiescence checkpoint freezes epoch-1 execution. The Windows operator and new Authority then sign a certificate binding both pinned registries, preserved role identities, the exact source checkpoint, the quiescence evidence, and retired-grant policy. The Windows witness commits first; the existing Debian journal is migrated second with a conditional SQLite update and a durable certificate record. A Receipt-signed epoch-2 migration attestation is verified against the independent witness before launcher activation.
+
+If quiescence SQLite commits before its witness CAS or anchor replace, rerunning `rotation-quiescence` with the exact same rotation ID safely completes only the canonical zero-open checkpoint when the witness is at its exact predecessor or target. If the witness commits before the Debian migration, rerunning the exact certificate safely completes the journal migration. If migration SQLite committed but the anchor replace did not, recovery verifies the saved certificate and repairs the anchor. Any unrelated, behind, ahead, forked or conflicting checkpoint fails closed; ordinary epoch bootstrap cannot reset it. The in-place upgrade scripts reuse the installed virtual environment, stage code and public registry side-by-side, and leave the active launcher untouched until proof verification. They do not overwrite configs, encrypted keys, Bitcoin Core wallets, PSBTs, signer database contents, signed artifacts, or reserve records. Rotation changes only journal checkpoint/migration rows and the independent witness checkpoint.
+
+### Verification and artifacts
+
+Local verification: **65 passed** across the v0.5.4.8 synthetic integration suite, v0.5.4.9 rotation suite, and preserved v0545 actual-clock/concurrency and execution-authorization suites. The prior independent-process checkpoint CAS test repeats ten synchronized races; the new rotation suite repeats eight reserve/quiescence races and both quiescence crash windows. Python compilation, public-registry import/pin verification, Debian shell syntax and `git diff --check` passed. A Debian side-by-side staging smoke test verified v0549 and confirmed sentinel wallet, PSBT, journal, reserve files and the active launcher hashes stayed unchanged.
+
+Direct v0.5.4.9 bundles built locally (SHA256 is for the installer file itself, not an outer Actions archive):
+
+| Package | Size | SHA256 |
+| --- | ---: | --- |
+| Windows ZIP | 4,241,676 bytes | `60cea820325874e7280eb41d75210ce7c179a9c801656be41c80bca7fbfb9c79` |
+| Debian tar.gz | 5,583,598 bytes | `44153a5d8a9ef3aa2c3ae0591ae7d846acfbd60840938c962358826196a09cf9` |
+
+Hosted Windows and Linux CI is required for the PR update. It runs the regression suites, builds both v0549 bundles, and smoke-tests side-by-side staging with sentinel state. Hosted results and workflow artifact IDs will be recorded after the branch update completes. No v0549 private/public correspondence check was performed by Codex; that remains a local operator command on Windows and Debian using the encrypted keys.
+
+No live Regtest quiescence, key rotation, Bitcoin transaction signing, broadcast, merge, deployment, or financial flag activation was performed. The nodes, wallets, PSBT, database and reserves remain as locally configured. Production financial flags remain `0`. BTC Pledge, Bridge deposits, Bridge withdrawals, Earn BTC Cashout and System Wallet settlement remain separate **NO-GO** production tracks with distinct reserve/accounting domains and their own release gates.

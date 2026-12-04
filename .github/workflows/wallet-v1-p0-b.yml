@@ -45,6 +45,8 @@ jobs:
     timeout-minutes: 20
     env:
       WALLET_V1_REPAIR_TOKEN: ""
+      DATA_DIR: ${{ runner.temp }}/thronos-wallet-v1-data
+      EDU_DB_PATH: ${{ runner.temp }}/thronos-wallet-v1-data/l2e_edu.db
       EARN_BTC_EXTERNAL_CASHOUT_ENABLED: "0"
       EARN_BTC_AUTOMATIC_PAYOUT_ENABLED: "0"
       BTC_DEPOSIT_DELIVERY_ENABLED: "0"
@@ -55,6 +57,8 @@ jobs:
       TIMEWALL_POSTBACK_LIVE: "0"
     steps:
       - uses: actions/checkout@v4
+      - name: Prepare isolated writable runtime data directory
+        run: mkdir -p "$DATA_DIR"
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"

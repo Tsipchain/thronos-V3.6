@@ -92,3 +92,54 @@ CREDIT_ENABLED=0
 ```
 
 The non-public authority seed is not committed. Independent reserve verification, an external rollback witness, signer integration review, actual Regtest signing/broadcast evidence and financial activation remain out of scope. The extension stays Draft until review and CI complete.
+
+## v0.5.4.8 integrated settlement signer — additive Regtest package
+
+Updated: 2026-12-04 (UTC)
+
+This separate package is based on PR #1001 final verified head `5795d848843e9e580dc8783d127a4fae3e3b7cba`. The new branch is `codex/earn-v0548-integrated-settlement-20261204`; it does not change or retarget PRs #997–#1001. PR #1001's fixture and diagnostic journals remain in place. The v0.5.4.8 runtime profile adds a distinct durable execution journal because signing, broadcast, and checkpoint transitions have different retention and crash-recovery requirements from fixture diagnostics.
+
+### Public role registry
+
+The attached v0547 ZIP is pinned by archive, manifest, registry and public-key fingerprints. It contained three raw 32-byte Ed25519 public keys only; no private/encrypted key files were read. The manifest identifies role filenames but does not state legal identities or validity dates. Role labels below are package role names; the one-year validity interval is a local profile policy, not source-manifest evidence.
+
+| Role | Key ID | Pinned public-key SHA256 |
+| --- | --- | --- |
+| Authority | `thronos-regtest-authority-v0547` | `1643f22d947d2a7d9c55f2656faaa6a374f1adbda0d018b2ade31f37d21ae550` |
+| Operator | `thronos-regtest-operator-v0547` | `0c1a896e0f1fe387b13c070ad4204f25d392625952fd29f23f796f926f10b941` |
+| Signer receipt | `thronos-regtest-receipt-v0547` | `2220387edc8457e92546a5b526b75161be9ed6d8f16d8fae70fa1dcf13027ec6` |
+
+Registry JSON SHA256: `842f72c6ed0a2cddb45785a459383e6aba2be5a2730ac9881013616efe052fb4`. Source manifest SHA256: `1f335c6006e165543a202ecb338d0c49f46b47ecf4349385dd081b28964cb36e`. Source ZIP SHA256: `4978438be97cf1b03e5d35be95f4a1f69f607ab2e41e1160e5333f2235ecdb27`.
+
+### Integrated package and gates
+
+* Windows operator/authority and Debian signer CLIs share signed exact-transaction contracts and the pinned public registry. Private/public correspondence is checked locally with encrypted private keys and hidden passphrase prompts; no secret is included in source or build artifacts.
+* Explicit operator approval precedes an authority-signed grant. The grant binds the prepared PSBT and unsigned transaction digests, txid, sole outpoint, network and exact tip, destination/change scripts and amounts, fee cap, signer and reserve domain, lease, executor and fence.
+* SQLite reservation and one-time signing claim use `BEGIN IMMEDIATE`, unique constraints and sequence/hash compare-and-swap. A separate Windows mTLS witness must accept authenticated monotonic checkpoints before the signing claim or settlement transition is usable.
+* Debian verifies the exact PSBT and UTXO with its loopback Bitcoin Core 31.0 node, stages `walletprocesspsbt` output before finalization, and persists the raw signed transaction and receipt. Windows independently verifies the signed bytes, checks `testmempoolaccept`, requires a typed transaction-specific broadcast confirmation, then reconciles at six confirmations. Settlement events are signed and idempotent.
+* Crash recovery never makes a second signing attempt. Missing, stale, ahead, forked or mismatched checkpoints fail closed. Reorg evidence emits `reconciliation_required`; confirmed evidence is not silently rewritten.
+* Synthetic tests use fake Core RPC and do not contact either user's Regtest node. No real PSBT signing, transaction broadcast, merge or deployment was performed. The live Regtest workflow remains a separately gated operator procedure.
+* The offline Debian bundle can be built in CI. The ISO builder requires an operator-provided Debian ISO, independently trusted SHA256, and `xorriso`; no base ISO was supplied, so no ISO image was produced in this implementation.
+
+### Local verification and hosted CI
+
+Local verification on the task checkout: **55 passed** across the v0.5.4.8 synthetic integration suite and the preserved v0545 execution-authorization / actual-clock suites; Python compilation passed; Debian installer shell syntax passed; `git diff --check` passed; registry hash/fingerprint verification passed. This includes repeated cross-process reservation and one-time signing-claim races, synthetic sign/recovery/broadcast/reconcile flow, six-confirmation event import, expiry, revocation, replay, fencing, CAS and rollback negatives.
+
+The new workflow `.github/workflows/regtest-settlement-v0548.yml` runs the same regressions on hosted Windows and Linux, builds and smoke-installs platform offline bundles, and uploads checksum-manifested artifacts. Hosted results and artifact links will be recorded after the separate Draft PR is opened and both jobs complete. Until then hosted CI is pending; local results do not substitute for the required hosted Windows/Linux gate.
+
+All production financial flags remain `0`: `EARN_BTC_EXTERNAL_CASHOUT_ENABLED`, `EARN_BTC_AUTOMATIC_PAYOUT_ENABLED`, `BTC_DEPOSIT_DELIVERY_ENABLED`, and `CREDIT_ENABLED`. This Regtest package does not activate production flows.
+
+### Changed files
+
+* `.gitignore`; `.github/workflows/regtest-settlement-v0548.yml`; `THRONOS_MASTER_STATUS.md`.
+* `thronos_regtest_settlement/{__init__,security,registry,protocol,bitcoin,witness,journal,workflow,cli}.py`; `requirements-regtest-runtime.txt`.
+* `config/regtest-v0547/{trusted-regtest-registry.json,trusted-regtest-registry.pin.json}`; `config/regtest-v0548-intent.example.json`; `config/debian-signer-v0548.example.json`; `config/windows-operator-authority-v0548.example.json`.
+* `docs/THRONOS_REGTEST_SETTLEMENT_SIGNER_V0_5_4_8.md`; `docs/examples/thronos-regtest-v0548-verification-vectors.json`; seven `docs/schemas/thronos-regtest-*-v0.5.4.8.json` contracts.
+* `tests/test_regtest_settlement_v0548.py`.
+* `installers/build_v0548_artifacts.py`; `installers/windows/Install-ThronosRegtest.ps1`; `installers/debian/install-offline.sh`; `installers/debian/build-offline-iso.sh`.
+
+### Remaining blockers and production roadmap
+
+The hosted Windows/Linux CI gate must pass before any local signer enablement. Local operators must install the trusted registry, verify private/public correspondence on their respective hosts, provision mutually authenticated witness TLS in separate administrative/backup domains, and independently reverify both Bitcoin Core nodes, the exact tip, UTXO, reserve, and prepared PSBT. The real Regtest workflow still requires a human operator's explicit approval and typed signer/broadcast confirmations. This task does not perform those actions.
+
+BTC Pledge, Bridge deposits, Bridge withdrawals, Earn BTC Cashout, and System Wallet settlement remain separate production release tracks. Each needs its own reserve and accounting domain, independent attestations/witnessing, recovery/reorg policy, security and operations review, staged limits, and explicit production approval. See `docs/THRONOS_REGTEST_SETTLEMENT_SIGNER_V0_5_4_8.md` for the release-specific gates. All remain **NO-GO**.

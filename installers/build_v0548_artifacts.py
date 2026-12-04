@@ -1,0 +1,94 @@
+#!/usr/bin/env python3
+"""Build reproducible platform bundles; this does not build/sign/broadcast a tx."""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import shutil
+import tarfile
+import tempfile
+import zipfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+INCLUDE = [
+    Path("thronos_regtest_settlement"),
+    Path("requirements-regtest-runtime.txt"),
+    Path("installers/windows/Install-ThronosRegtest.ps1"),
+    Path("installers/debian/install-offline.sh"),
+    Path("installers/debian/build-offline-iso.sh"),
+    Path("docs/THRONOS_REGTEST_SETTLEMENT_SIGNER_V0_5_4_8.md"),
+    Path("docs/schemas/thronos-regtest-public-key-registry-v0.5.4.8.json"),
+    Path("docs/schemas/thronos-regtest-settlement-intent-v0.5.4.8.json"),
+    Path("docs/schemas/thronos-regtest-settlement-bundle-v0.5.4.8.json"),
+    Path("docs/schemas/thronos-regtest-signed-execution-receipt-v0.5.4.8.json"),
+    Path("docs/schemas/thronos-regtest-settlement-event-v0.5.4.8.json"),
+    Path("docs/schemas/thronos-regtest-checkpoint-v0.5.4.8.json"),
+    Path("docs/schemas/thronos-regtest-local-config-v0.5.4.8.json"),
+    Path("docs/examples/thronos-regtest-v0548-verification-vectors.json"),
+    Path("config/regtest-v0547/trusted-regtest-registry.json"),
+    Path("config/regtest-v0547/trusted-regtest-registry.pin.json"),
+    Path("config/regtest-v0548-intent.example.json"),
+    Path("config/debian-signer-v0548.example.json"),
+    Path("config/windows-operator-authority-v0548.example.json"),
+]
+
+
+def sha(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("platform", choices=("windows", "debian"))
+    parser.add_argument("--wheelhouse", required=True, type=Path)
+    parser.add_argument("--output-dir", required=True, type=Path)
+    parser.add_argument("--version", default="0.5.4.8")
+    args = parser.parse_args()
+    if not args.wheelhouse.is_dir():
+        raise SystemExit("wheelhouse directory is required")
+    args.output_dir.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="thronos-v0548-") as temp:
+        stage = Path(temp) / f"thronos-regtest-settlement-v{args.version}"
+        stage.mkdir()
+        for relative in INCLUDE:
+            source = ROOT / relative
+            if not source.exists():
+                raise SystemExit(f"missing bundle input: {relative}")
+            target = stage / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if source.is_dir(): shutil.copytree(source, target, dirs_exist_ok=True)
+            else: shutil.copy2(source, target)
+        shutil.copy2(ROOT / "installers/windows/Install-ThronosRegtest.ps1", stage / "Install-ThronosRegtest.ps1")
+        shutil.copytree(args.wheelhouse, stage / "wheelhouse", dirs_exist_ok=True)
+        readme = stage / "INSTALL.txt"
+        readme.write_text(
+            "THRONOS Regtest settlement signer v0.5.4.8\n"
+            "This offline package is Regtest-only. It contains public verification keys only.\n"
+            "No private key, passphrase, PSBT, signed transaction, Bitcoin Core cookie, or witness TLS key is included.\n"
+            "See docs/THRONOS_REGTEST_SETTLEMENT_SIGNER_V0_5_4_8.md.\n", encoding="utf-8")
+        manifest_lines = []
+        for file in sorted(p for p in stage.rglob("*") if p.is_file() and p.name != "bundle-manifest.sha256"):
+            manifest_lines.append(f"{sha(file)}  {file.relative_to(stage).as_posix()}")
+        (stage / "bundle-manifest.sha256").write_text("\n".join(manifest_lines) + "\n", encoding="ascii")
+        name = f"thronos-regtest-settlement-v{args.version}-{args.platform}"
+        if args.platform == "windows":
+            output = args.output_dir / (name + ".zip")
+            with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
+                for file in sorted(stage.rglob("*")):
+                    if file.is_file(): archive.write(file, (Path(name) / file.relative_to(stage)).as_posix())
+        else:
+            output = args.output_dir / (name + ".tar.gz")
+            with tarfile.open(output, "w:gz", compresslevel=9) as archive:
+                archive.add(stage, arcname=name, recursive=True)
+        (args.output_dir / (output.name + ".sha256")).write_text(f"{sha(output)}  {output.name}\n", encoding="ascii")
+    print(output)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

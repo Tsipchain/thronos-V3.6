@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://thronoschain.org/schemas/thronos-regtest-signed-execution-receipt-v0.5.4.8.json",
+  "title": "THRONOS Regtest signed execution receipt v0.5.4.8",
+  "type": "object", "additionalProperties": false,
+  "required": ["profile", "receipt_id", "grant_hash", "binding_hash", "authorization_ref", "fence_token", "signer_identity", "signer_key_id", "receipt_key_id", "network", "unsigned_txid", "signed_txid", "raw_tx_sha256", "issued_at", "event_state", "receipt_hash", "signature"],
+  "properties": {
+    "profile": {"const": "thronos-regtest-signed-execution-receipt-v0.5.4.8"}, "receipt_id": {"type": "string", "minLength": 1},
+    "grant_hash": {"$ref": "#/$defs/hash"}, "binding_hash": {"$ref": "#/$defs/hash"}, "authorization_ref": {"type": "string"}, "fence_token": {"type": "integer", "minimum": 1},
+    "signer_identity": {"type": "string"}, "signer_key_id": {"type": "string"}, "receipt_key_id": {"type": "string"}, "network": {"const": "regtest"},
+    "unsigned_txid": {"$ref": "#/$defs/hex32"}, "signed_txid": {"$ref": "#/$defs/hex32"}, "raw_tx_sha256": {"$ref": "#/$defs/hex32"},
+    "issued_at": {"type": "string", "format": "date-time"}, "event_state": {"const": "signed"}, "receipt_hash": {"$ref": "#/$defs/hash"}, "signature": {"type": "string", "minLength": 80}
+  },
+  "$defs": {"hex32": {"type": "string", "pattern": "^[0-9a-f]{64}$"}, "hash": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}}
+}

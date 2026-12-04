@@ -1,0 +1,108 @@
+name: Regtest Integrated Settlement v0.5.4.8
+
+on:
+  pull_request:
+    paths:
+      - "THRONOS_MASTER_STATUS.md"
+      - "thronos_regtest_settlement/**"
+      - "tests/test_regtest_settlement_v0548.py"
+      - "tests/fixtures/btc_execution_authorization_v0545.py"
+      - "tests/fixtures/btc_actual_clock_authorization_v1.py"
+      - "tests/test_btc_execution_authorization_v0545.py"
+      - "tests/test_btc_actual_clock_authorization_v1.py"
+      - "docs/THRONOS_REGTEST_SETTLEMENT_SIGNER_V0_5_4_8.md"
+      - "docs/schemas/thronos-regtest-*.json"
+      - "docs/examples/thronos-regtest-*.json"
+      - "config/regtest-v0547/**"
+      - "config/*v0548*.json"
+      - "installers/**"
+      - "requirements-regtest-runtime.txt"
+      - ".github/workflows/regtest-settlement-v0548.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows-regtest-settlement:
+    name: Windows Python 3.12 integration and installer
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      EARN_BTC_EXTERNAL_CASHOUT_ENABLED: "0"
+      EARN_BTC_AUTOMATIC_PAYOUT_ENABLED: "0"
+      BTC_DEPOSIT_DELIVERY_ENABLED: "0"
+      CREDIT_ENABLED: "0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install isolated test dependencies
+        run: python -m pip install --disable-pip-version-check pytest jsonschema "cryptography>=41,<51"
+      - name: Run v0.5.4.8 synthetic integration and cross-process regressions
+        run: python -m pytest tests/test_regtest_settlement_v0548.py tests/test_btc_actual_clock_authorization_v1.py tests/test_btc_execution_authorization_v0545.py -q
+      - name: Compile package and build offline Windows installer
+        shell: pwsh
+        run: |
+          python -m compileall -q thronos_regtest_settlement installers/build_v0548_artifacts.py
+          New-Item -ItemType Directory -Force .artifact-wheelhouse/win, artifacts | Out-Null
+          python -m pip download --only-binary=:all: --dest .artifact-wheelhouse/win --platform win_amd64 --python-version 312 --implementation cp --abi cp312 'cryptography>=41,<51'
+          python installers/build_v0548_artifacts.py windows --wheelhouse .artifact-wheelhouse/win --output-dir artifacts
+      - name: Install built bundle in an isolated temporary directory
+        shell: pwsh
+        run: |
+          $bundle = Join-Path $env:RUNNER_TEMP 'v0548-bundle'
+          $install = Join-Path $env:RUNNER_TEMP 'v0548-installed'
+          Expand-Archive -Path (Get-ChildItem artifacts/*.zip | Select-Object -First 1).FullName -DestinationPath $bundle
+          $root = Get-ChildItem $bundle | Select-Object -First 1
+          & (Join-Path $root.FullName 'Install-ThronosRegtest.ps1') -BundleRoot $root.FullName -InstallRoot $install
+          if ($LASTEXITCODE -ne 0) { throw 'Installer smoke test failed.' }
+          & (Join-Path $install 'thronos-regtest.cmd') --help
+          if ($LASTEXITCODE -ne 0) { throw 'Installed command smoke test failed.' }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: thronos-regtest-settlement-v0548-windows
+          path: artifacts/*
+          if-no-files-found: error
+          retention-days: 30
+
+  linux-regtest-settlement:
+    name: Linux Python 3.12 integration and offline Debian bundle
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      EARN_BTC_EXTERNAL_CASHOUT_ENABLED: "0"
+      EARN_BTC_AUTOMATIC_PAYOUT_ENABLED: "0"
+      BTC_DEPOSIT_DELIVERY_ENABLED: "0"
+      CREDIT_ENABLED: "0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install isolated test dependencies
+        run: python -m pip install --disable-pip-version-check pytest jsonschema "cryptography>=41,<51"
+      - name: Run v0.5.4.8 synthetic integration and cross-process regressions
+        run: python -m pytest tests/test_regtest_settlement_v0548.py tests/test_btc_actual_clock_authorization_v1.py tests/test_btc_execution_authorization_v0545.py -q
+      - name: Build offline Debian signer bundle
+        run: |
+          python -m compileall -q thronos_regtest_settlement installers/build_v0548_artifacts.py
+          mkdir -p .artifact-wheelhouse/debian artifacts
+          for pyver in 311 312 313; do
+            python -m pip download --disable-pip-version-check --only-binary=:all: --dest .artifact-wheelhouse/debian --platform manylinux_2_28_x86_64 --platform manylinux2014_x86_64 --python-version "$pyver" --implementation cp --abi "cp${pyver}" --abi abi3 --abi none 'cryptography>=41,<51'
+          done
+          python installers/build_v0548_artifacts.py debian --wheelhouse .artifact-wheelhouse/debian --output-dir artifacts
+      - name: Install built offline bundle in an isolated temporary directory
+        run: |
+          mkdir -p "$RUNNER_TEMP/v0548-bundle" "$RUNNER_TEMP/v0548-installed" "$RUNNER_TEMP/v0548-config"
+          tar -xzf artifacts/*.tar.gz -C "$RUNNER_TEMP/v0548-bundle"
+          bundle_root="$(find "$RUNNER_TEMP/v0548-bundle" -mindepth 1 -maxdepth 1 -type d | head -1)"
+          bash "$bundle_root/installers/debian/install-offline.sh" "$RUNNER_TEMP/v0548-installed" "$RUNNER_TEMP/v0548-config"
+          "$HOME/.local/bin/thronos-regtest" --help
+      - uses: actions/upload-artifact@v4
+        with:
+          name: thronos-regtest-settlement-v0548-debian-offline
+          path: artifacts/*
+          if-no-files-found: error
+          retention-days: 30

@@ -1,0 +1,342 @@
+"""Bound local Regtest signer and Windows watch-only broadcast operations."""
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+import os
+import secrets
+from datetime import timedelta
+from pathlib import Path
+from typing import Any, Mapping
+
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+from .bitcoin import BROADCAST_METHODS, SIGNER_METHODS, CoreRpc, verify_core_decoded_psbt, verify_core_state, verify_psbt, verify_signed_raw, verify_signed_stage
+from .journal import DurableJournal
+from .protocol import (approve_intent, issue_grant, make_receipt, make_settlement_event, txid_from_raw,
+                       verify_bundle, verify_settlement_event, verify_signed_receipt)
+from .registry import assert_private_matches, key_for_role, load_pinned_registry
+from .security import ContractError, DOMAINS, digest_bytes, digest_object, iso, parse_time, strict_json
+from .witness import CheckpointWitness, HttpsWitnessClient
+
+
+def load_json(path: str | Path) -> Any:
+    return strict_json(Path(path).read_bytes())
+
+
+def write_json_atomic(path: str | Path, value: Mapping[str, Any]) -> None:
+    target = Path(path); target.parent.mkdir(parents=True, exist_ok=True)
+    raw = json.dumps(value, ensure_ascii=False, sort_keys=True, indent=2).encode("utf-8") + b"\n"
+    DurableJournal._atomic_private_write(target, raw)
+
+
+def private_key_for_role(path: str | Path, registry: Mapping[str, Any], role: str, passphrase: bytes) -> Ed25519PrivateKey:
+    from .security import load_encrypted_private_key
+    record = key_for_role(registry, role)
+    key = load_encrypted_private_key(path, passphrase)
+    assert_private_matches(key, record)
+    return key
+
+
+def make_registry(config: Mapping[str, Any]) -> dict[str, Any]:
+    return load_pinned_registry(config["registry_file"], config["registry_pin_file"])
+
+
+def make_witness(config: Mapping[str, Any]) -> CheckpointWitness:
+    w = config["witness"]
+    return HttpsWitnessClient(w["url"], w["ca_file"], w["client_cert"], w["client_key"], w["ca_sha256"])
+
+
+def make_journal(config: Mapping[str, Any], witness: CheckpointWitness, *, bootstrap: bool = False, recovery_only: bool = False) -> DurableJournal:
+    return DurableJournal(config["journal_file"], config["signed_transaction_dir"], witness,
+                          authority_id=config["authority_id"], epoch=int(config.get("epoch", 1)), bootstrap=bootstrap, recovery_only=recovery_only)
+
+
+def make_rpc(config: Mapping[str, Any], *, wallet: str | None, broadcast: bool = False) -> CoreRpc:
+    return CoreRpc(config["bitcoin_rpc_url"], config["bitcoin_cookie_file"], wallet,
+                   BROADCAST_METHODS if broadcast else SIGNER_METHODS)
+
+
+def create_operator_approval(intent: Mapping[str, Any], operator_key: Ed25519PrivateKey,
+                             operator_record: Mapping[str, Any], *, expires_seconds: int = 180) -> dict[str, Any]:
+    from .security import utc_now
+    now = utc_now()
+    return approve_intent(intent, operator_key, operator_record, now=now, expires_at=now + timedelta(seconds=expires_seconds))
+
+
+def issue_authority_bundle(intent: Mapping[str, Any], approval: Mapping[str, Any], authority_key: Ed25519PrivateKey,
+                           authority_record: Mapping[str, Any], registry: Mapping[str, Any], *, grant_seconds: int = 120) -> dict[str, Any]:
+    from .security import utc_now, verify_object
+    operator = key_for_role(registry, "operator")
+    approval_fields = {key: approval[key] for key in ("profile", "approval_id", "decision", "operator_identity", "operator_key_id", "approved_at", "expires_at", "network", "intent_hash", "binding")}
+    verify_object(operator["public_key"], DOMAINS["approval"], approval_fields, approval["approval_hash"], approval["signature"])
+    issued = issue_grant(intent, approval, authority_key, authority_record, now=utc_now(), grant_seconds=grant_seconds)
+    bundle = {"profile": "thronos-regtest-integrated-settlement-bundle-v0.5.4.8", "schema_version": 1,
+              "network": "regtest", "intent": dict(intent), "operator_approval": issued["operator_approval"], "grant": issued["grant"]}
+    verify_bundle(bundle, registry, now=utc_now(), expected_executor_id=intent["single_executor_id"], expected_fence=intent["fence_token"])
+    return bundle
+
+
+def sign_psbt(config: Mapping[str, Any], bundle: Mapping[str, Any], psbt_path: str | Path,
+              receipt_key: Ed25519PrivateKey, registry: Mapping[str, Any], *, explicit_confirmation: str,
+              witness: CheckpointWitness) -> dict[str, Any]:
+    from .security import utc_now
+    now = utc_now()
+    intent = verify_bundle(bundle, registry, now=now, expected_executor_id=config["single_executor_id"], expected_fence=int(config["fence_token"]))
+    expected_confirmation = f"SIGN REGTEST {intent['unsigned_txid']}"
+    if explicit_confirmation != expected_confirmation:
+        raise ContractError("OPERATOR_CONFIRMATION_MISMATCH", f"type exactly: {expected_confirmation}")
+    receipt_record = key_for_role(registry, "receipt", now)
+    assert_private_matches(receipt_key, receipt_record)
+    if config.get("bitcoin_wallet") != "thronos-regtest-signer":
+        raise ContractError("SIGNER_WALLET_FORBIDDEN", "wallet signing adapter is pinned to thronos-regtest-signer")
+    psbt = Path(psbt_path).read_bytes()
+    parsed = verify_psbt(psbt, intent)
+    rpc = make_rpc(config, wallet=config["bitcoin_wallet"])
+    core_evidence = verify_core_state(rpc, intent)
+    for address_field, script_field in (("destination_address", "destination_script_hex"), ("change_address", "change_script_hex")):
+        address_info = rpc.call("getaddressinfo", intent[address_field])
+        if address_info.get("scriptPubKey") != intent[script_field]:
+            raise ContractError("CORE_ADDRESS_SCRIPT_MISMATCH", f"local Core address decoder rejected {address_field} script binding")
+    decoded = rpc.call("decodepsbt", base64.b64encode(psbt).decode("ascii"))
+    verify_core_decoded_psbt(decoded, parsed, intent)
+    journal = make_journal(config, witness)
+    try:
+        # Durable reservation and external witness CAS precede the one-time signing claim.
+        journal.reserve(bundle, registry, now=now, executor_id=config["single_executor_id"], fence=int(config["fence_token"]), request_id="reserve:" + bundle["grant"]["grant_id"])
+        claim = journal.claim_signing(intent["authorization_ref"], request_id="sign:" + bundle["grant"]["grant_id"])
+        if claim["status"] != "signing_started": raise ContractError("SIGNING_CLAIM_INVALID", "one-time signing claim was not committed")
+        # finalize=false ensures the signed PSBT is durably staged before the
+        # separate finalizepsbt call. Recovery can therefore finalize without
+        # invoking walletprocesspsbt a second time.
+        signed = rpc.call("walletprocesspsbt", base64.b64encode(psbt).decode("ascii"), True, "ALL", True, False)
+        if not isinstance(signed, dict) or not signed.get("psbt"):
+            raise ContractError("WALLET_SIGNING_FAILED", "Bitcoin Core did not return a signed PSBT")
+        try:
+            signed_psbt = base64.b64decode(signed["psbt"], validate=True)
+        except Exception as exc:
+            raise ContractError("SIGNED_PSBT_ENCODING_INVALID", "Bitcoin Core returned invalid PSBT encoding") from exc
+        verify_signed_stage(signed_psbt, intent)
+        journal.persist_signing_stage(intent["authorization_ref"], signed_psbt)
+        finalized = rpc.call("finalizepsbt", signed["psbt"], True)
+        if not finalized.get("complete") or not finalized.get("hex"):
+            raise ContractError("PSBT_FINALIZATION_INCOMPLETE", "Bitcoin Core did not completely finalize the authorized PSBT")
+        raw_tx = bytes.fromhex(finalized["hex"])
+        raw_evidence = verify_signed_raw(raw_tx, intent)
+        receipt = make_receipt(bundle, receipt_key, receipt_record, raw_tx=raw_tx, now=utc_now())
+        persisted = journal.persist_signed_transaction(intent["authorization_ref"], raw_tx, receipt, registry)
+        return {"status": "signed", "network": "regtest", "txid": raw_evidence["txid"],
+                "raw_tx_sha256": raw_evidence["raw_tx_sha256"], "receipt": receipt,
+                "artifact": persisted["artifact"], "checkpoint": persisted["checkpoint"],
+                "core_evidence": core_evidence, "signing_command_exposed_to_backend": False}
+    finally:
+        journal.close()
+
+
+def recover_signing(config: Mapping[str, Any], bundle: Mapping[str, Any], receipt_key: Ed25519PrivateKey,
+                    registry: Mapping[str, Any], *, explicit_confirmation: str,
+                    witness: CheckpointWitness) -> dict[str, Any]:
+    """Finalize an already durable signed-PSBT stage without asking Core to sign again."""
+    from .security import utc_now
+    now = utc_now()
+    intent = verify_bundle(bundle, registry, now=now, expected_executor_id=config["single_executor_id"],
+                           expected_fence=int(config["fence_token"]), allow_expired=True)
+    phrase = f"RECOVER SIGN REGTEST {intent['unsigned_txid']}"
+    if explicit_confirmation != phrase:
+        raise ContractError("RECOVERY_CONFIRMATION_MISMATCH", f"type exactly: {phrase}")
+    receipt_record = key_for_role(registry, "receipt", now); assert_private_matches(receipt_key, receipt_record)
+    if config.get("bitcoin_wallet") != "thronos-regtest-signer":
+        raise ContractError("SIGNER_WALLET_FORBIDDEN", "wallet signing adapter is pinned to thronos-regtest-signer")
+    journal = make_journal(config, witness)
+    try:
+        row = journal.get_reservation(intent["authorization_ref"])
+        if row["status"] != "signing_started":
+            raise ContractError("RECOVERY_STATE_INVALID", "only an unresolved signing_started reservation can be recovered")
+        stage = journal.read_signing_stage(intent["authorization_ref"])
+        verify_signed_stage(stage, intent)
+        rpc = make_rpc(config, wallet=config["bitcoin_wallet"])
+        finalized = rpc.call("finalizepsbt", base64.b64encode(stage).decode("ascii"), True)
+        if not finalized.get("complete") or not finalized.get("hex"):
+            raise ContractError("PSBT_FINALIZATION_INCOMPLETE", "durable signed stage cannot be finalized; do not retry signing")
+        raw_tx = bytes.fromhex(finalized["hex"]); raw_evidence = verify_signed_raw(raw_tx, intent)
+        receipt = make_receipt(bundle, receipt_key, receipt_record, raw_tx=raw_tx, now=utc_now())
+        persisted = journal.persist_signed_transaction(intent["authorization_ref"], raw_tx, receipt, registry)
+        return {"status": "recovered_without_resigning", "txid": raw_evidence["txid"],
+                "raw_tx_sha256": raw_evidence["raw_tx_sha256"], "receipt": receipt,
+                "artifact": persisted["artifact"], "checkpoint": persisted["checkpoint"]}
+    finally:
+        journal.close()
+
+
+def _read_outbox(path: str | Path) -> dict[str, Any]:
+    p = Path(path)
+    if not p.exists(): return {"profile": "thronos-regtest-event-outbox-v0.5.4.8", "events": []}
+    value = load_json(p)
+    if value.get("profile") != "thronos-regtest-event-outbox-v0.5.4.8" or not isinstance(value.get("events"), list):
+        raise ContractError("OUTBOX_INVALID", "settlement event outbox has invalid profile")
+    return value
+
+
+def _append_outbox(path: str | Path, event: Mapping[str, Any]) -> dict[str, Any]:
+    outbox = _read_outbox(path)
+    for existing in outbox["events"]:
+        if existing.get("event_id") == event.get("event_id"):
+            if existing.get("event_hash") != event.get("event_hash"):
+                raise ContractError("EVENT_REPLAY_CONFLICT", "outbox event ID conflicts with existing signed evidence")
+            return {**existing, "replayed": True}
+    outbox["events"].append(dict(event)); write_json_atomic(path, outbox)
+    return dict(event)
+
+
+def _next_event_version(outbox: Mapping[str, Any], grant_id: str) -> int:
+    versions = [int(e["event_version"]) for e in outbox["events"] if e.get("event_id", "").startswith(grant_id + ":")]
+    return max(versions, default=1) + 1  # signer receipt occupies event version 1
+
+
+def broadcast_transaction(config: Mapping[str, Any], bundle: Mapping[str, Any], receipt: Mapping[str, Any], raw_tx: bytes,
+                          authority_key: Ed25519PrivateKey, registry: Mapping[str, Any], *, explicit_confirmation: str,
+                          outbox_path: str | Path) -> dict[str, Any]:
+    from .security import utc_now
+    now = utc_now()
+    intent = verify_bundle(bundle, registry, now=now, expected_executor_id=config["single_executor_id"], expected_fence=int(config["fence_token"]))
+    verify_signed_receipt(receipt, registry, bundle)
+    raw_meta = verify_signed_raw(raw_tx, intent)
+    if receipt["raw_tx_sha256"] != raw_meta["raw_tx_sha256"]:
+        raise ContractError("RECEIPT_RAW_TX_MISMATCH", "receipt does not bind supplied signed transaction")
+    authority = key_for_role(registry, "authority", now)
+    assert_private_matches(authority_key, authority)
+    rpc = make_rpc(config, wallet=None, broadcast=True)
+    chain = rpc.call("getblockchaininfo")
+    if chain.get("chain") != "regtest": raise ContractError("CORE_NETWORK_MISMATCH", "Windows broadcaster is not on Regtest")
+    outbox = _read_outbox(outbox_path)
+    existing = [e for e in outbox["events"] if e.get("event_state") == "broadcast" and e.get("grant_hash") == bundle["grant"]["grant_hash"]]
+    if existing: return {"status": "broadcast", "txid": raw_meta["txid"], "event": existing[-1], "replayed": True}
+    already_present = False
+    try:
+        already_raw = bytes.fromhex(rpc.call("getrawtransaction", raw_meta["txid"], False))
+        if already_raw != raw_tx: raise ContractError("CHAIN_TRANSACTION_MISMATCH", "Core already has different raw bytes for the authorized txid")
+        already_present = True
+    except ContractError as exc:
+        if exc.code != "RPC_REJECTED": raise
+    if not already_present:
+        try:
+            rpc.call("getmempoolentry", raw_meta["txid"])
+            already_present = True
+        except ContractError as exc:
+            if exc.code != "RPC_REJECTED": raise
+    if not already_present:
+        accepted = rpc.call("testmempoolaccept", [raw_tx.hex()])
+        if not isinstance(accepted, list) or len(accepted) != 1 or accepted[0].get("allowed") is not True:
+            raise ContractError("MEMPOOL_POLICY_REJECTED", "Windows Bitcoin Core rejected transaction in testmempoolaccept")
+        if explicit_confirmation != f"BROADCAST REGTEST {raw_meta['txid']}":
+            raise ContractError("OPERATOR_CONFIRMATION_MISMATCH", f"type exactly: BROADCAST REGTEST {raw_meta['txid']}")
+        sent = rpc.call("sendrawtransaction", raw_tx.hex())
+        if sent != raw_meta["txid"]: raise ContractError("BROADCAST_TXID_MISMATCH", "Bitcoin Core returned a different txid")
+        rpc.call("getmempoolentry", raw_meta["txid"])
+    version = _next_event_version(outbox, bundle["grant"]["grant_id"])
+    event = make_settlement_event(bundle, receipt, authority_key, authority, state="broadcast", version=version,
+                                  now=now, txid=raw_meta["txid"], raw_tx_sha256=raw_meta["raw_tx_sha256"])
+    stored = _append_outbox(outbox_path, event)
+    return {"status": "broadcast", "txid": raw_meta["txid"], "event": stored, "already_in_mempool": already_present}
+
+
+def reconcile_transaction(config: Mapping[str, Any], bundle: Mapping[str, Any], receipt: Mapping[str, Any], raw_tx: bytes,
+                          authority_key: Ed25519PrivateKey, registry: Mapping[str, Any], *, outbox_path: str | Path) -> dict[str, Any]:
+    from .security import utc_now
+    now = utc_now(); intent = verify_bundle(bundle, registry, now=now,
+        expected_executor_id=config["single_executor_id"], expected_fence=int(config["fence_token"]), allow_expired=True)
+    verify_signed_receipt(receipt, registry, bundle); evidence = verify_signed_raw(raw_tx, intent)
+    authority = key_for_role(registry, "authority", now); assert_private_matches(authority_key, authority)
+    rpc = make_rpc(config, wallet=None, broadcast=True); chain = rpc.call("getblockchaininfo")
+    if chain.get("chain") != "regtest": raise ContractError("CORE_NETWORK_MISMATCH", "Windows reconciler is not on Regtest")
+    outbox = _read_outbox(outbox_path)
+    try:
+        returned_raw = bytes.fromhex(rpc.call("getrawtransaction", evidence["txid"], False))
+    except ContractError as exc:
+        if exc.code == "RPC_REJECTED":
+            previous = [e for e in outbox["events"] if e.get("grant_hash") == bundle["grant"]["grant_hash"]
+                        and e.get("event_state") in {"broadcast", "confirmed"}]
+            if not previous: return {"status": "not_observed", "txid": evidence["txid"]}
+            tip = rpc.call("getblockchaininfo")
+            prior_reconciliation = [e for e in outbox["events"] if e.get("grant_hash") == bundle["grant"]["grant_hash"]
+                                    and e.get("event_state") == "reconciliation_required"]
+            if prior_reconciliation:
+                last = max(prior_reconciliation, key=lambda row: row["event_version"])
+                if last.get("block_hash") is None and last.get("confirmations") == 0 and last.get("tip_hash") == tip["bestblockhash"] and last.get("tip_height") == int(tip["blocks"]):
+                    return {"status": "reconciliation_required", "event": last, "replayed": True}
+            event = make_settlement_event(bundle, receipt, authority_key, authority, state="reconciliation_required",
+                version=_next_event_version(outbox, bundle["grant"]["grant_id"]), now=now,
+                txid=evidence["txid"], raw_tx_sha256=evidence["raw_tx_sha256"], tip_hash=tip["bestblockhash"], tip_height=int(tip["blocks"]))
+            stored = _append_outbox(outbox_path, event)
+            return {"status": "reconciliation_required", "event": stored, "replayed": False}
+        raise
+    if returned_raw != raw_tx: raise ContractError("CHAIN_TRANSACTION_MISMATCH", "observed transaction bytes differ from durable signed artifact")
+    verbose = rpc.call("getrawtransaction", evidence["txid"], True)
+    if verbose.get("txid") != evidence["txid"]: raise ContractError("CHAIN_TXID_MISMATCH", "Core verbose transaction txid differs")
+    confirmations = int(verbose.get("confirmations", 0))
+    prior_confirmed = [e for e in outbox["events"] if e.get("event_state") == "confirmed" and e.get("grant_hash") == bundle["grant"]["grant_hash"]]
+    if prior_confirmed:
+        prior = prior_confirmed[-1]
+        if confirmations >= 6 and verbose.get("blockhash") == prior.get("block_hash"):
+            return {"status": "confirmed", "confirmations": confirmations, "event": prior, "replayed": True}
+        tip = rpc.call("getblockchaininfo")
+        prior_reconciliation = [e for e in outbox["events"] if e.get("grant_hash") == bundle["grant"]["grant_hash"]
+                                and e.get("event_state") == "reconciliation_required"]
+        if prior_reconciliation:
+            last = max(prior_reconciliation, key=lambda row: row["event_version"])
+            if (last.get("block_hash") == verbose.get("blockhash")
+                    and last.get("confirmations") == confirmations
+                    and last.get("tip_hash") == tip["bestblockhash"]
+                    and last.get("tip_height") == int(tip["blocks"])):
+                return {"status": "reconciliation_required", "confirmations": confirmations, "event": last, "replayed": True}
+        event = make_settlement_event(bundle, receipt, authority_key, authority, state="reconciliation_required",
+            version=_next_event_version(outbox, bundle["grant"]["grant_id"]), now=now,
+            txid=evidence["txid"], raw_tx_sha256=evidence["raw_tx_sha256"],
+            block_hash=verbose.get("blockhash"), block_height=int(verbose["height"]) if verbose.get("height") is not None else None,
+            confirmations=confirmations, tip_hash=tip["bestblockhash"], tip_height=int(tip["blocks"]))
+        stored = _append_outbox(outbox_path, event)
+        return {"status": "reconciliation_required", "confirmations": confirmations, "event": stored, "replayed": False}
+    if confirmations < 6:
+        state = "broadcast"
+        existing = [e for e in outbox["events"] if e.get("event_state") == "broadcast" and e.get("grant_hash") == bundle["grant"]["grant_hash"]]
+        latest_reconciliation = max((e["event_version"] for e in outbox["events"] if e.get("event_state") == "reconciliation_required" and e.get("grant_hash") == bundle["grant"]["grant_hash"]), default=0)
+        latest_broadcast = max((e["event_version"] for e in existing), default=0)
+        if existing and latest_reconciliation <= latest_broadcast:
+            return {"status": "broadcast", "confirmations": confirmations, "event": existing[-1], "replayed": True}
+        version = _next_event_version(outbox, bundle["grant"]["grant_id"])
+        event = make_settlement_event(bundle, receipt, authority_key, authority, state=state,
+            version=version, now=now, txid=evidence["txid"], raw_tx_sha256=evidence["raw_tx_sha256"])
+    else:
+        block_hash = verbose.get("blockhash")
+        if not block_hash: raise ContractError("BLOCK_EVIDENCE_MISSING", "confirmed transaction lacks block hash")
+        header = rpc.call("getblockheader", block_hash)
+        tip = rpc.call("getblockchaininfo")
+        height = int(header["height"]); tip_height = int(tip["blocks"])
+        if height + confirmations - 1 != tip_height: raise ContractError("CONFIRMATION_EVIDENCE_INVALID", "Core block/confirmation evidence is inconsistent")
+        existing_broadcast = [e for e in outbox["events"] if e.get("event_state") == "broadcast" and e.get("grant_hash") == bundle["grant"]["grant_hash"]]
+        if not existing_broadcast:
+            broadcast_event = make_settlement_event(bundle, receipt, authority_key, authority, state="broadcast",
+                version=_next_event_version(outbox, bundle["grant"]["grant_id"]), now=now,
+                txid=evidence["txid"], raw_tx_sha256=evidence["raw_tx_sha256"])
+            _append_outbox(outbox_path, broadcast_event)
+            outbox = _read_outbox(outbox_path)
+        event = make_settlement_event(bundle, receipt, authority_key, authority, state="confirmed",
+            version=_next_event_version(outbox, bundle["grant"]["grant_id"]), now=now, txid=evidence["txid"],
+            raw_tx_sha256=evidence["raw_tx_sha256"], block_hash=block_hash, block_height=height,
+            confirmations=confirmations, tip_hash=tip["bestblockhash"], tip_height=tip_height)
+    stored = _append_outbox(outbox_path, event)
+    return {"status": event["event_state"], "confirmations": confirmations, "event": stored, "replayed": False}
+
+
+def import_events(config: Mapping[str, Any], outbox_path: str | Path, registry: Mapping[str, Any], witness: CheckpointWitness) -> list[dict[str, Any]]:
+    outbox = _read_outbox(outbox_path); journal = make_journal(config, witness)
+    results = []
+    try:
+        for event in outbox["events"]:
+            reservation = journal.get_reservation(event["authorization_ref"])
+            result = journal.append_event(event, registry)
+            results.append(result)
+    finally:
+        journal.close()
+    return results

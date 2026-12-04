@@ -1,0 +1,32 @@
+{
+  "profile": "thronos-regtest-independent-verification-vectors-v0.5.4.8",
+  "signature_vector": {
+    "algorithm": "Ed25519",
+    "domain": "thronos/v0548/vector\n",
+    "fields": {"authority_id": "vector-authority", "network": "regtest", "sequence": 7},
+    "hash": "sha256:4df5450f5a0b2fceef369a4d267a1780d7636570e58e0128d417cc5a75d94a0e",
+    "public_key": "A6EHv_POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg",
+    "signature": "RBTFwEKBYs6lmxMXvzVMzAyumIHDTAOaJUJH7cniswf0_o2xSqrX4MFBnCGHbZshhaKFgkD1Acb7-gA4qjS5Ag"
+  },
+  "checkpoint_vector": {
+    "domain": "thronos/regtest-settlement-journal-checkpoint/v0.5.4.8\n",
+    "sequence_0": {
+      "profile": "thronos-independent-regtest-rollback-witness-v0.5.4.8",
+      "authority_id": "vector-authority", "epoch": 1, "sequence": 0,
+      "previous_checkpoint_hash": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+      "checkpoint_hash": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+      "event_id": "genesis", "journal_hash": "sha256:0000000000000000000000000000000000000000000000000000000000000000000",
+      "status": "initialized"
+    },
+    "sequence_1_fields": {
+      "profile": "thronos-independent-regtest-rollback-witness-v0.5.4.8",
+      "authority_id": "vector-authority", "epoch": 1, "sequence": 1,
+      "previous_checkpoint_hash": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+      "event_id": "reserve:vector-1",
+      "journal_hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "status": "reserved"
+    },
+    "sequence_1_checkpoint_hash": "sha256:7945cb666a79affd9077c680bd0077b26052de8a20f2851ba54232f3aef460cd"
+  },
+  "warning": "All values are public deterministic test vectors; they are not provisioned authority keys, approvals, receipts, or execution grants."
+}

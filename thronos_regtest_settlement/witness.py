@@ -1,0 +1,155 @@
+"""Mutually authenticated monotonic checkpoint witness for the Windows host."""
+from __future__ import annotations
+
+import hashlib
+import json
+import ssl
+import sqlite3
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any, Mapping, Protocol
+from urllib.error import URLError
+from urllib.request import Request, urlopen
+
+from .security import ContractError, JOURNAL_CHECKPOINT_DOMAIN, canonical_json, digest_object, strict_json
+
+WITNESS_PROFILE = "thronos-independent-regtest-rollback-witness-v0.5.4.8"
+
+
+class CheckpointWitness(Protocol):
+    def read(self) -> dict[str, Any]: ...
+    def compare_and_set(self, expected: Mapping[str, Any], new_checkpoint: Mapping[str, Any]) -> dict[str, Any]: ...
+
+
+class HttpsWitnessClient:
+    def __init__(self, base_url: str, ca_file: str | Path, client_cert: str | Path, client_key: str | Path, ca_sha256: str):
+        if not base_url.startswith("https://") or "@" in base_url or "?" in base_url or "#" in base_url:
+            raise ContractError("WITNESS_URL_INVALID", "rollback witness requires a plain HTTPS URL without embedded credentials")
+        actual = hashlib.sha256(Path(ca_file).read_bytes()).hexdigest()
+        if actual != ca_sha256:
+            raise ContractError("WITNESS_CA_PIN_MISMATCH", "witness CA certificate differs from its pinned SHA256")
+        context = ssl.create_default_context(cafile=str(ca_file))
+        context.load_cert_chain(certfile=str(client_cert), keyfile=str(client_key))
+        context.minimum_version = ssl.TLSVersion.TLSv1_2
+        self.base_url, self.context = base_url.rstrip("/"), context
+
+    def _call(self, path: str, payload: Mapping[str, Any] | None = None) -> dict[str, Any]:
+        body = None if payload is None else canonical_json(dict(payload))
+        req = Request(self.base_url + path, data=body, headers={"Content-Type": "application/json"} if body else {}, method="GET" if body is None else "POST")
+        try:
+            with urlopen(req, context=self.context, timeout=5) as response:
+                result = strict_json(response.read())
+        except (URLError, TimeoutError, OSError) as exc:
+            raise ContractError("WITNESS_UNAVAILABLE", f"independent rollback witness unavailable ({type(exc).__name__})") from exc
+        if not isinstance(result, dict) or result.get("ok") is not True:
+            raise ContractError("WITNESS_REJECTED", "independent witness rejected checkpoint operation")
+        return result
+
+    def read(self) -> dict[str, Any]:
+        return self._call("/v1/checkpoint")["checkpoint"]
+
+    def compare_and_set(self, expected: Mapping[str, Any], new_checkpoint: Mapping[str, Any]) -> dict[str, Any]:
+        return self._call("/v1/checkpoint", {"expected": dict(expected), "checkpoint": dict(new_checkpoint)})["checkpoint"]
+
+
+class SQLiteWitness:
+    """Independent-host service implementation. Callers must deploy on Windows separately."""
+    def __init__(self, path: str | Path, *, genesis: Mapping[str, Any] | None = None, initialize: bool = False):
+        self.path = Path(path)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.lock = threading.RLock()
+        self.db = sqlite3.connect(str(self.path), timeout=15, isolation_level=None, check_same_thread=False)
+        self.db.row_factory = sqlite3.Row
+        self.db.execute("PRAGMA journal_mode=WAL")
+        self.db.execute("PRAGMA synchronous=FULL")
+        self.db.execute("PRAGMA busy_timeout=15000")
+        self.db.execute("CREATE TABLE IF NOT EXISTS witness_state (id INTEGER PRIMARY KEY CHECK(id=1), profile TEXT NOT NULL, authority_id TEXT NOT NULL, epoch INTEGER NOT NULL, sequence INTEGER NOT NULL, checkpoint_hash TEXT NOT NULL, previous_checkpoint_hash TEXT NOT NULL, payload_json TEXT NOT NULL)")
+        row = self.db.execute("SELECT * FROM witness_state WHERE id=1").fetchone()
+        if row is None:
+            if not initialize or genesis is None:
+                raise ContractError("WITNESS_NOT_INITIALIZED", "witness requires explicit offline genesis initialization")
+            payload = dict(genesis)
+            self.db.execute("INSERT INTO witness_state VALUES(1,?,?,?,?,?,?,?)", (
+                WITNESS_PROFILE, payload["authority_id"], payload["epoch"], payload["sequence"],
+                payload["checkpoint_hash"], payload["previous_checkpoint_hash"], json.dumps(payload, sort_keys=True, separators=(",", ":"))))
+
+    def read(self) -> dict[str, Any]:
+        with self.lock:
+            row = self.db.execute("SELECT payload_json FROM witness_state WHERE id=1").fetchone()
+            if not row:
+                raise ContractError("WITNESS_NOT_INITIALIZED", "witness checkpoint is missing")
+            return json.loads(row[0])
+
+    def compare_and_set(self, expected: Mapping[str, Any], new_checkpoint: Mapping[str, Any]) -> dict[str, Any]:
+        with self.lock:
+            self.db.execute("BEGIN IMMEDIATE")
+            try:
+                current = self.read()
+                if current != dict(expected):
+                    raise ContractError("WITNESS_CAS_STALE", "witness checkpoint compare-and-set failed")
+                if new_checkpoint.get("authority_id") != current.get("authority_id") or new_checkpoint.get("epoch") != current.get("epoch"):
+                    raise ContractError("WITNESS_IDENTITY_MISMATCH", "witness identity/epoch cannot be changed")
+                if new_checkpoint.get("sequence") != current.get("sequence", -1) + 1 or new_checkpoint.get("previous_checkpoint_hash") != current.get("checkpoint_hash"):
+                    raise ContractError("WITNESS_SEQUENCE_INVALID", "witness sequence must advance by exactly one")
+                if new_checkpoint.get("profile") != WITNESS_PROFILE or not new_checkpoint.get("event_id") or not new_checkpoint.get("journal_hash") or not new_checkpoint.get("status"):
+                    raise ContractError("WITNESS_PAYLOAD_INVALID", "checkpoint profile, event, journal hash and status are required")
+                hash_fields = {key: value for key, value in new_checkpoint.items() if key != "checkpoint_hash"}
+                if digest_object(JOURNAL_CHECKPOINT_DOMAIN, hash_fields) != new_checkpoint.get("checkpoint_hash"):
+                    raise ContractError("WITNESS_HASH_INVALID", "checkpoint hash does not match canonical checkpoint payload")
+                encoded = json.dumps(dict(new_checkpoint), sort_keys=True, separators=(",", ":"))
+                self.db.execute("UPDATE witness_state SET sequence=?,checkpoint_hash=?,previous_checkpoint_hash=?,payload_json=? WHERE id=1 AND sequence=? AND checkpoint_hash=?",
+                    (new_checkpoint["sequence"], new_checkpoint["checkpoint_hash"], new_checkpoint["previous_checkpoint_hash"], encoded, current["sequence"], current["checkpoint_hash"]))
+                if self.db.execute("SELECT changes()").fetchone()[0] != 1:
+                    raise ContractError("WITNESS_CAS_STALE", "witness checkpoint compare-and-set lost")
+                self.db.execute("COMMIT")
+                return dict(new_checkpoint)
+            except Exception:
+                self.db.execute("ROLLBACK")
+                raise
+
+
+def build_genesis(authority_id: str, epoch: int = 1) -> dict[str, Any]:
+    previous = "sha256:" + "0" * 64
+    body = {"profile": WITNESS_PROFILE, "authority_id": authority_id, "epoch": epoch,
+            "sequence": 0, "previous_checkpoint_hash": previous, "checkpoint_hash": previous,
+            "event_id": "genesis", "journal_hash": previous, "status": "initialized"}
+    return body
+
+
+def serve_witness(database: str, host: str, port: int, cert: str, key: str, client_ca: str, expected_client_cn: str = "thronos-regtest-signer") -> None:
+    store = SQLiteWitness(database)
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, fmt: str, *args: Any) -> None:
+            # Only operation codes; do not log payloads or client certificate data.
+            print("witness", self.command, self.path, self.address_string())
+        def _write(self, status: int, payload: Mapping[str, Any]) -> None:
+            data = canonical_json(dict(payload)); self.send_response(status)
+            self.send_header("Content-Type", "application/json"); self.send_header("Content-Length", str(len(data))); self.end_headers(); self.wfile.write(data)
+        def _authorized_client(self) -> bool:
+            cert_info = self.connection.getpeercert()
+            common_names = [value for group in cert_info.get("subject", ()) for name, value in group if name == "commonName"]
+            return expected_client_cn in common_names
+        def do_GET(self) -> None:
+            if not self._authorized_client(): self._write(403, {"ok": False, "code": "CLIENT_IDENTITY_INVALID"}); return
+            if self.path != "/v1/checkpoint": self._write(404, {"ok": False}); return
+            self._write(200, {"ok": True, "checkpoint": store.read()})
+        def do_POST(self) -> None:
+            if not self._authorized_client(): self._write(403, {"ok": False, "code": "CLIENT_IDENTITY_INVALID"}); return
+            if self.path != "/v1/checkpoint": self._write(404, {"ok": False}); return
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+                if size <= 0 or size > 65536: raise ContractError("REQUEST_SIZE_INVALID", "checkpoint body size invalid")
+                payload = strict_json(self.rfile.read(size))
+                checkpoint = store.compare_and_set(payload["expected"], payload["checkpoint"])
+                self._write(200, {"ok": True, "checkpoint": checkpoint})
+            except ContractError as exc:
+                self._write(409, {"ok": False, "code": exc.code})
+            except Exception:
+                self._write(400, {"ok": False, "code": "INVALID_REQUEST"})
+    server = ThreadingHTTPServer((host, port), Handler)
+    tls = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
+    tls.load_cert_chain(certfile=cert, keyfile=key); tls.load_verify_locations(cafile=client_ca); tls.verify_mode = ssl.CERT_REQUIRED
+    tls.minimum_version = ssl.TLSVersion.TLSv1_2
+    server.socket = tls.wrap_socket(server.socket, server_side=True)
+    server.serve_forever()

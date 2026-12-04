@@ -1,0 +1,45 @@
+{
+  "keys": [
+    {
+      "algorithm": "Ed25519",
+      "fingerprint": "sha256:1643f22d947d2a7d9c55f2656faaa6a374f1adbda0d018b2ade31f37d21ae550",
+      "identity": "Thronos Regtest Authority v0.5.4.7",
+      "key_id": "thronos-regtest-authority-v0547",
+      "network": "regtest",
+      "not_after": "2027-12-04T00:00:00Z",
+      "not_before": "2026-12-04T00:00:00Z",
+      "public_key": "XiBZhhnpyNBXNEN0917sD5E9aRvDA6Uh8YH4CO28YcY",
+      "role": "authority",
+      "status": "active"
+    },
+    {
+      "algorithm": "Ed25519",
+      "fingerprint": "sha256:0c1a896e0f1fe387b13c070ad4204f25d392625952fd29f23f796f926f10b941",
+      "identity": "Thronos Regtest Operator v0.5.4.7",
+      "key_id": "thronos-regtest-operator-v0547",
+      "network": "regtest",
+      "not_after": "2027-12-04T00:00:00Z",
+      "not_before": "2026-12-04T00:00:00Z",
+      "public_key": "oJDV4wznIh43oYMt6upWpOO5pD2rUgnTXbm8s6SHK9k",
+      "role": "operator",
+      "status": "active"
+    },
+    {
+      "algorithm": "Ed25519",
+      "fingerprint": "sha256:2220387edc8457e92546a5b526b75161be9ed6d8f16d8fae70fa1dcf13027ec6",
+      "identity": "Thronos Regtest Signer Receipt v0.5.4.7",
+      "key_id": "thronos-regtest-receipt-v0547",
+      "network": "regtest",
+      "not_after": "2027-12-04T00:00:00Z",
+      "not_before": "2026-12-04T00:00:00Z",
+      "public_key": "j54fB-D8-7V9PqGqkhY9UCh-V0WVXzwiqltMFofI26I",
+      "role": "receipt",
+      "status": "active"
+    }
+  ],
+  "network": "regtest",
+  "profile": "thronos-regtest-public-key-registry-v0.5.4.8",
+  "schema_version": 1,
+  "source_archive_sha256": "sha256:4978438be97cf1b03e5d35be95f4a1f69f607ab2e41e1160e5333f2235ecdb27",
+  "source_manifest_sha256": "sha256:1f335c6006e165543a202ecb338d0c49f46b47ecf4349385dd081b28964cb36e"
+}

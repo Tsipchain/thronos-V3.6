@@ -6,11 +6,11 @@ Updated: 2026-12-04 (UTC)
 
 At PR #1000 head `1da71512aa29e3849814e425efd3ac9e25982d84`, hosted Windows Server 2025 / Python 3.12 job `144933955856` in run `47301517347` reported `1 failed, 38 passed`: `test_independent_process_concurrency_has_one_checkpoint_winner` counted two successful responses.
 
-The failure signature is reproducible without a double checkpoint commit: `checkpoint_cas` intentionally returns its cached success for an identical `request_id` and payload. Two independent processes using the same request ID therefore both receive success while the SQLite journal contains one checkpoint. The old test minted IDs using `time.time_ns()` and did not coordinate or report workers' IDs, so the failing Windows log cannot establish whether that exact pair collided. This is a test attribution/synchronization defect exposed by replay semantics; no authority double-commit has been reproduced.
+The failure signature is reproducible without a double checkpoint commit: `checkpoint_cas` intentionally returns its cached success for an identical `request_id` and payload. Two independent processes using the same request ID therefore both receive success while the SQLite journal contains one checkpoint. The old test minted IDs using `time.time_ns()` and did not coordinate or report workers' IDs, so the failed Windows log cannot establish whether that exact pair collided. The reproducer confirms a test attribution/synchronization defect: success responses are not equivalent to distinct CAS commits when request IDs can replay. No authority double-commit has been reproduced.
 
 The fix uses parent-assigned, distinct request IDs and a three-party barrier (two workers plus the parent). The CAS write now also includes the expected sequence and checkpoint hash in the SQL `UPDATE` predicate and checks the affected-row count inside the `BEGIN IMMEDIATE` transaction. A deliberate same-ID multiprocessing test preserves and documents the valid replay case. The distinct-ID CAS race repeats ten times per run and requires exactly one success, one `STALE_CHECKPOINT`, and one persisted checkpoint. The execution profile adds five process races each for competing outpoint reservations and the one-time signing claim, asserting one committed winner and a single durable journal transition.
 
-Linux local targeted verification: **35 passed** (including ten distinct-ID checkpoint races, the duplicate-ID replay reproduction, five reservation races and five signing-claim races); Python compilation and `git diff --check` passed. Hosted Windows and Linux verification for this fix is pending. The prior run #305 is not sufficient for this gate: its Windows job did not include `test_btc_execution_authorization_v0545.py`.
+Linux local targeted verification: **35 passed** (including ten distinct-ID checkpoint races, the duplicate-ID replay reproduction, five reservation races and five signing-claim races); Python compilation and `git diff --check` passed. Hosted Actions run [#307](https://github.com/Tsipchain/thronos-V3.6/actions/runs/47319215527) passed on code commit `0aa5628db35099f12a36d649c8e47be5f5489988`: Windows Python 3.12 durable-authority job **64 passed**; Linux BTC/authorization job **126 passed**, Earn regressions **546 passed**, and provider lifecycle Node tests passed. The prior run #305 alone did not meet this gate because its Windows job omitted `test_btc_execution_authorization_v0545.py`.
 
 The Regtest execution signer remains disabled until hosted Windows and Linux CI pass on the final PR head. No signing, broadcast, merge or deployment was performed. All production financial flags remain `0`.
 
@@ -22,7 +22,8 @@ The Regtest execution signer remains disabled until hosted Windows and Linux CI 
 * Profile: `earn-btc-regtest-execution-authorization-v0.5.4.5`.
 * This is additive fixture and contract work. It leaves the existing backend, diagnostic services, journals, payout engine and Bitcoin observer in place.
 * Separate Draft PR: [#1001](https://github.com/Tsipchain/thronos-V3.6/pull/1001), based on the PR #998 head branch so its diff contains only this extension.
-* Code-bearing commit after upload correction: `d4a5c4d66b4efc3b200cd51a2fe1813da609e2bc`.
+* Code-bearing authorization commit after upload correction: `d4a5c4d66b4efc3b200cd51a2fe1813da609e2bc`.
+* Concurrency/CAS correction commit: `0aa5628db35099f12a36d649c8e47be5f5489988` (hosted run #307 passed).
 
 ## Bound Regtest transaction
 
@@ -77,7 +78,7 @@ Published Ed25519 verification vector: verified=true; signing=false; broadcast=f
 git diff --check: passed
 ```
 
-Before this addendum, GitHub Actions run [#305](https://github.com/Tsipchain/thronos-V3.6/actions/runs/47314395106) passed the Linux BTC/Earn suites and the Windows durable-authority job. Its Windows command omitted the v0.5.4.5 execution suite and therefore does not meet the new gate. Existing diagnostic fixtures and journals remain intact. Hosted CI for this addendum is pending.
+Before this addendum, GitHub Actions run [#305](https://github.com/Tsipchain/thronos-V3.6/actions/runs/47314395106) passed the Linux BTC/Earn suites and the Windows durable-authority job. Its Windows command omitted the v0.5.4.5 execution suite and therefore did not meet the new gate. Run #307 verifies the CAS, reservation and signer-claim test suites on both operating systems. Existing diagnostic fixtures and journals remain intact.
 
 ## Financial safety state and remaining gates
 

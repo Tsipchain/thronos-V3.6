@@ -2,37 +2,6 @@ name: Wallet V1 P0-B Authorization Hardening (isolated CI)
 
 on:
   pull_request:
-    paths:
-      - "server.py"
-      - "wallet_v1_authorization.py"
-      - "wallet_v1_activation.py"
-      - "wallet_v1_blueprint.py"
-      - "wallet_v1_handlers.py"
-      - "wallet_v1_production_final.py"
-      - "static/wallet_auth.js"
-      - "static/wallet_session.js"
-      - "public/static/wallet_auth.js"
-      - "public/static/wallet_session.js"
-      - "templates/base.html"
-      - "tests/test_wallet_v1_authorization_hardening.py"
-      - "tests/test_wallet_v1_activation_check.py"
-      - "tests/test_wallet_v1_runtime_registration.py"
-      - "tests/test_wallet_v1_frontend_auth_guards.py"
-      - "tests/test_wallet_v1_state_recovery.py"
-      - "tests/test_wallet_v1_centralized_signing.py"
-      - "tests/test_wallet_v1_public_key_normalization.py"
-      - "tests/test_wallet_v1_backend_system_guards.py"
-      - "tests/test_wallet_v1_migration.py"
-      - "tests/test_earn_wallet_link.py"
-      - "tests/test_btc_pledge_credit_boundary.py"
-      - "tests/test_btc_pledge_watcher_retry.py"
-      - "tests/test_btc_observer.py"
-      - "tests/test_btc_deposit_outbox.py"
-      - "tests/test_btc_bridge_withdrawal_safety.py"
-      - "tests/test_earn_btc_cashout.py"
-      - "docs/WALLET_V1_P0_B_AUTHORIZATION_HARDENING.md"
-      - "THRONOS_MASTER_STATUS.md"
-      - ".github/workflows/wallet-v1-p0-b.yml"
   workflow_dispatch:
 
 permissions:

@@ -8,6 +8,7 @@ Status: draft PR, review only; no merge or deployment.
 - Parent review head: `de8ca3294c280fef0ebd2bac8423f261a343c7d7` (P0-A PR #999).
 - Working branch: `codex/p0-b-wallet-v1-hardening-20261204`.
 - Implementation review HEAD: `a7372bd051b0ae35e6fb1f908dc15a81c13371a0`.
+- Current workflow review head: `b2054c9e85161b0f140dfdfaf950a807e3ed8b99`.
 - Draft PR: [#1000](https://github.com/Tsipchain/thronos-V3.6/pull/1000).
 - P0-A PR #999 remains separate and still targets the Earn development branch, not `main`.
 - Core PR #997 and Earn PR #998 remain separate.
@@ -43,7 +44,11 @@ failed. Those unrelated legacy failures are not hidden or weakened by this
 PR and remain a review blocker before merge. The P0-B workflow currently runs
 the bounded Linux Python 3.12 gate; Windows coverage remains dependent on the
 repository's existing Windows authority workflow and a runner-compatible job.
-The P0-B Actions run is pending at the time of this status snapshot.
+The first P0-B Actions run failed because the monolith's default `/app/data`
+path is not writable on the hosted runner; the same suite passed locally with
+an isolated writable data directory. Commit `b2054c9e85161b0f140dfdfaf950a807e3ed8b99`
+sets `DATA_DIR` and `EDU_DB_PATH` to runner-temporary storage. A new bounded
+Actions run is pending after this status update.
 
 ### Remaining P0-B blockers
 
@@ -93,28 +98,3 @@ Status: draft PR, review only; no merge or deployment.
 - Working branch: `codex/p0-a-canonical-pledge-credit-hardening-20261203`.
 - Draft review PR: [#999](https://github.com/Tsipchain/thronos-V3.6/pull/999).
 - Local verification commit: `577b51dc142417cafa103c9975cd36c00ac68e36`.
-- GitHub review head: `15b5a3d89bf618b50ad512f9c180226640bb28a5`.
-- Reported production build: `c4364b4` — source/build parity is not verified.
-- Financial execution remains disabled.
-
-## Related PRs
-
-- [Core PR #997](https://github.com/Tsipchain/thronos-V3.6/pull/997): BTC node-agent/observer recovery. This P0-A diff intentionally does not modify its files.
-- Earn PR #998: existing Earn BTC payout line. This P0-A branch is kept separate and targets that development line for review without merging either PR.
-- This PR: canonical BTC pledge credit boundary and historical audit.
-
-## Exact files modified
-
-- `services/btc_pledge_credit.py` — transactional canonical outpoint credit store.
-- `btc_pledge_watcher.py` — explicit 200/201 contracts, vout-aware observation and compatibility read-only mode.
-- `server.py` — fail-closed canonical endpoint and SQLite-authoritative projection.
-- `tools/audit_btc_pledge_duplicates.py` — read-only historical duplicate/ambiguity audit.
-- `tests/test_btc_pledge_credit_boundary.py` — boundary, crash, concurrency, route and audit tests.
-- `docs/BTC_PLEDGE_CREDIT_HARDENING.md` — contract, migration and rollback procedure.
-- `.github/workflows/btc-pledge-retry-tests.yml` — CI coverage for the hardened boundary.
-
-## Verification
-
-Dependencies were installed from `requirements.txt` and `requirements-dev.txt` in the isolated development environment.
-
-- New P0-A + watcher suite: `26 passed`.

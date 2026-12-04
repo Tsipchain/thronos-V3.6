@@ -9,7 +9,8 @@ Updated: 2026-12-04 (UTC)
 * Extension branch: `codex/earn-regtest-auth-v0545-20261204`.
 * Profile: `earn-btc-regtest-execution-authorization-v0.5.4.5`.
 * This is additive fixture and contract work. It leaves the existing backend, diagnostic services, journals, payout engine and Bitcoin observer in place.
-* A separate Draft PR will target the PR #998 head branch so its diff contains only this extension.
+* Separate Draft PR: [#1001](https://github.com/Tsipchain/thronos-V3.6/pull/1001), based on the PR #998 head branch so its diff contains only this extension.
+* Implementation commit when opened: `1252a43512224cfd7cac6d0c5c9b7fa5cb986aa6`.
 
 ## Bound Regtest transaction
 
@@ -63,7 +64,7 @@ Published Ed25519 verification vector: verified=true; signing=false; broadcast=f
 git diff --check: passed
 ```
 
-GitHub CI is pending creation of the separate Draft PR. Existing diagnostic and authorization suites were run alongside the new fixture tests. No deployment, merge, Bitcoin signing, broadcast or settlement was performed.
+GitHub Actions run #304 failed during Python collection because the first remote upload of the new fixture contained null bytes. The local source is clean; this update replaces the remote blob and reruns the PR checks. Existing diagnostic and authorization suites passed locally alongside the new fixture tests. No deployment, merge, Bitcoin signing, broadcast or settlement was performed.
 
 ## Financial safety state and remaining gates
 

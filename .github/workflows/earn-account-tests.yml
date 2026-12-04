@@ -88,7 +88,6 @@ on:
       - "docs/schemas/earn-btc-settlement-event-v0.5.4.5-regtest.json"
       - "docs/examples/earn-btc-execution-authorization-v0.5.4.5-regtest.json"
       - "docs/examples/earn-btc-execution-authorization-v0.5.4.5-vectors.json"
-      - "THRONOS_MASTER_STATUS.md"
       - "requirements-dev.txt"
       - ".github/workflows/earn-account-tests.yml"
 

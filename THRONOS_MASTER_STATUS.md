@@ -8,7 +8,7 @@ Status: draft PR, review only; no merge or deployment.
 - Parent review head: `de8ca3294c280fef0ebd2bac8423f261a343c7d7` (P0-A PR #999).
 - Working branch: `codex/p0-b-wallet-v1-hardening-20261204`.
 - Implementation review HEAD: `a7372bd051b0ae35e6fb1f908dc15a81c13371a0`.
-- Current workflow review head: `b2054c9e85161b0f140dfdfaf950a807e3ed8b99`.
+- Current review/status head: `e84709d710c439e018461e9fad47889e9fa41214`.
 - Draft PR: [#1000](https://github.com/Tsipchain/thronos-V3.6/pull/1000).
 - P0-A PR #999 remains separate and still targets the Earn development branch, not `main`.
 - Core PR #997 and Earn PR #998 remain separate.
@@ -44,11 +44,15 @@ failed. Those unrelated legacy failures are not hidden or weakened by this
 PR and remain a review blocker before merge. The P0-B workflow currently runs
 the bounded Linux Python 3.12 gate; Windows coverage remains dependent on the
 repository's existing Windows authority workflow and a runner-compatible job.
-The first P0-B Actions run failed because the monolith's default `/app/data`
-path is not writable on the hosted runner; the same suite passed locally with
-an isolated writable data directory. Commit `b2054c9e85161b0f140dfdfaf950a807e3ed8b99`
-sets `DATA_DIR` and `EDU_DB_PATH` to runner-temporary storage. A new bounded
-Actions run is pending after this status update.
+The first P0-B Actions run ([run #3](https://github.com/Tsipchain/thronos-V3.6/actions/runs/47299373475))
+failed before exercising the security assertions because the monolith's default
+`/app/data` path is not writable on the hosted runner. Commit
+`b2054c9e85161b0f140dfdfaf950a807e3ed8b99` sets `DATA_DIR` and `EDU_DB_PATH`
+to runner-temporary storage, and the same corrected CI-style command passed
+locally with 456 tests. GitHub did not materialize a replacement P0-B check on
+the later PR synchronization because this draft's custom workflow is not yet
+present on its base branch; the hosted check remains an infrastructure gate,
+not evidence of a security-test failure.
 
 ### Remaining P0-B blockers
 
@@ -98,3 +102,14 @@ Status: draft PR, review only; no merge or deployment.
 - Working branch: `codex/p0-a-canonical-pledge-credit-hardening-20261203`.
 - Draft review PR: [#999](https://github.com/Tsipchain/thronos-V3.6/pull/999).
 - Local verification commit: `577b51dc142417cafa103c9975cd36c00ac68e36`.
+- GitHub review head: `15b5a3d89bf618b50ad512f9c180226640bb28a5`.
+- Reported production build: `c4364b4` — source/build parity is not verified.
+- Financial execution remains disabled.
+
+## Related PRs
+
+- [Core PR #997](https://github.com/Tsipchain/thronos-V3.6/pull/997): BTC node-agent/observer recovery. This P0-A diff intentionally does not modify its files.
+- Earn PR #998: existing Earn BTC payout line. This P0-A branch is kept separate and targets that development line for review without merging either PR.
+- This PR: canonical BTC pledge credit boundary and historical audit.
+
+## Exact files modified

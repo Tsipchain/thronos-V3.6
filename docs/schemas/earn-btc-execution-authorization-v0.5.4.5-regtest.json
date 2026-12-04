@@ -1,0 +1,120 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://thronoschain.org/schemas/earn-btc-execution-authorization-v0.5.4.5-regtest.json",
+  "title": "Thronos Earn BTC Regtest execution authorization v0.5.4.5",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["profile", "schema_version", "network", "authority_id", "authority_key", "operator_key", "signer_key", "fixture_only", "production_authority", "operator_approval", "reserve_evidence", "execution_grant", "binding"],
+  "properties": {
+    "profile": {"const": "earn-btc-regtest-execution-authorization-v0.5.4.5"},
+    "schema_version": {"const": 1},
+    "network": {"const": "regtest"},
+    "authority_id": {"type": "string", "minLength": 1},
+    "authority_key": {"$ref": "#/$defs/authorityKey"},
+    "operator_key": {"$ref": "#/$defs/authorityKey"},
+    "signer_key": {"$ref": "#/$defs/authorityKey"},
+    "fixture_only": {"const": true},
+    "production_authority": {"const": false},
+    "operator_approval": {"$ref": "#/$defs/operatorApproval"},
+    "reserve_evidence": {"$ref": "#/$defs/reserveEvidence"},
+    "execution_grant": {"$ref": "#/$defs/executionGrant"},
+    "binding": {"$ref": "#/$defs/binding"}
+  },
+  "$defs": {
+    "hash": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+    "hex64": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "hex": {"type": "string", "pattern": "^[0-9a-f]+$"},
+    "timestamp": {"type": "string", "format": "date-time"},
+    "base64url": {"type": "string", "pattern": "^[A-Za-z0-9_-]+$"},
+    "utxo": {
+      "type": "object", "additionalProperties": false, "required": ["txid", "vout"],
+      "properties": {"txid": {"$ref": "#/$defs/hex64"}, "vout": {"type": "integer", "minimum": 0}}
+    },
+    "authorityKey": {
+      "type": "object", "additionalProperties": false,
+      "required": ["key_id", "algorithm", "public_key", "environment", "not_before", "not_after", "status"],
+      "properties": {
+        "key_id": {"type": "string", "minLength": 1}, "algorithm": {"const": "Ed25519"},
+        "public_key": {"$ref": "#/$defs/base64url"}, "environment": {"const": "regtest"},
+        "not_before": {"$ref": "#/$defs/timestamp"}, "not_after": {"$ref": "#/$defs/timestamp"},
+        "status": {"const": "active"}
+      }
+    },
+    "operatorApproval": {
+      "type": "object", "additionalProperties": false,
+      "required": ["approval_id", "operator_id", "operator_key_id", "cashout_id", "authorization_ref", "network", "decision", "approved_at", "expires_at", "prepared_psbt_sha256", "unsigned_transaction_sha256", "unsigned_txid", "input_outpoint", "input_amount_sat", "input_confirmations", "destination_address", "destination_script_hex", "change_address", "change_script_hex", "payout_sat", "change_amount_sat", "fee_sat", "max_fee_sat", "fee_policy_id", "reserve_domain", "reserve_evidence_hash", "reserve_snapshot_hash", "engine_id", "single_executor_id", "signer_identity", "signer_key_id", "lease_id", "fence_token", "approval_hash", "approval_signature"],
+      "properties": {
+        "approval_id": {"type": "string", "minLength": 1}, "operator_id": {"type": "string", "minLength": 1},
+        "operator_key_id": {"type": "string", "minLength": 1},
+        "cashout_id": {"type": "string", "minLength": 1}, "authorization_ref": {"type": "string", "minLength": 1},
+        "network": {"const": "regtest"}, "decision": {"const": "approved"},
+        "approved_at": {"$ref": "#/$defs/timestamp"}, "expires_at": {"$ref": "#/$defs/timestamp"},
+        "prepared_psbt_sha256": {"$ref": "#/$defs/hash"}, "unsigned_transaction_sha256": {"$ref": "#/$defs/hash"}, "unsigned_txid": {"$ref": "#/$defs/hex64"},
+        "input_outpoint": {"$ref": "#/$defs/utxo"}, "input_amount_sat": {"type": "integer", "minimum": 1},
+        "input_confirmations": {"type": "integer", "minimum": 6},
+        "destination_address": {"type": "string", "pattern": "^bcrt1[0-9a-z]+$"}, "destination_script_hex": {"$ref": "#/$defs/hex"},
+        "change_address": {"type": "string", "pattern": "^bcrt1[0-9a-z]+$"}, "change_script_hex": {"$ref": "#/$defs/hex"},
+        "payout_sat": {"type": "integer", "minimum": 1}, "change_amount_sat": {"type": "integer", "minimum": 0},
+        "fee_sat": {"type": "integer", "minimum": 0}, "max_fee_sat": {"type": "integer", "minimum": 0},
+        "fee_policy_id": {"type": "string", "minLength": 1}, "reserve_domain": {"type": "string", "minLength": 1},
+        "reserve_evidence_hash": {"$ref": "#/$defs/hash"}, "reserve_snapshot_hash": {"$ref": "#/$defs/hash"},
+        "engine_id": {"type": "string", "minLength": 1}, "single_executor_id": {"type": "string", "minLength": 1},
+        "signer_identity": {"type": "string", "minLength": 1}, "signer_key_id": {"type": "string", "minLength": 1},
+        "lease_id": {"type": "string", "minLength": 1}, "fence_token": {"type": "integer", "minimum": 1},
+        "approval_hash": {"$ref": "#/$defs/hash"}, "approval_signature": {"$ref": "#/$defs/base64url"}
+      }
+    },
+    "reserveEvidence": {
+      "type": "object", "additionalProperties": false,
+      "required": ["network", "reserve_domain", "tip_height", "tip_hash", "confirmed_reserve_sat", "required_reserve_sat", "max_fee_buffer_sat", "protected_earn_reserve_sat", "protected_earn_reserve_delta_sat", "observed_at", "valid_until", "source", "fixture_only", "independent_verification", "reserve_snapshot_hash", "evidence_hash"],
+      "properties": {
+        "network": {"const": "regtest"}, "reserve_domain": {"type": "string", "minLength": 1},
+        "tip_height": {"type": "integer", "minimum": 0}, "tip_hash": {"$ref": "#/$defs/hex64"},
+        "confirmed_reserve_sat": {"type": "integer", "minimum": 0}, "required_reserve_sat": {"type": "integer", "minimum": 1},
+        "max_fee_buffer_sat": {"type": "integer", "minimum": 0}, "observed_at": {"$ref": "#/$defs/timestamp"},
+        "protected_earn_reserve_sat": {"type": "integer", "minimum": 0}, "protected_earn_reserve_delta_sat": {"const": 0},
+        "valid_until": {"$ref": "#/$defs/timestamp"}, "source": {"type": "string", "minLength": 1},
+        "fixture_only": {"const": true}, "independent_verification": {"const": false},
+        "reserve_snapshot_hash": {"$ref": "#/$defs/hash"}, "evidence_hash": {"$ref": "#/$defs/hash"}
+      }
+    },
+    "grantFields": {
+      "type": "object", "additionalProperties": false,
+      "required": ["authorization_ref", "authority_id", "authority_key_id", "binding_hash", "cashout_id", "change_amount_sat", "change_script_hex", "change_address", "destination_script_hex", "engine_id", "expires_at", "fence_token", "fee_policy_id", "fee_sat", "grant_id", "grant_profile", "grant_hash", "grant_signature", "input_amount_sat", "input_confirmations", "input_outpoint", "issued_at", "lease_expires_at", "lease_id", "max_fee_sat", "network", "operator_approval_hash", "payout_sat", "prepared_psbt_sha256", "reserve_domain", "reserve_evidence_hash", "reserve_snapshot_hash", "signature_algorithm", "signer_identity", "signer_key_id", "single_executor_id", "terms_hash", "unsigned_transaction_sha256", "unsigned_txid"],
+      "properties": {
+        "authorization_ref": {"type": "string", "minLength": 1}, "authority_id": {"type": "string", "minLength": 1},
+        "authority_key_id": {"type": "string", "minLength": 1}, "binding_hash": {"$ref": "#/$defs/hash"},
+        "cashout_id": {"type": "string", "minLength": 1}, "change_amount_sat": {"type": "integer", "minimum": 0},
+        "change_script_hex": {"$ref": "#/$defs/hex"}, "change_address": {"type": "string", "pattern": "^bcrt1[0-9a-z]+$"},
+        "destination_script_hex": {"$ref": "#/$defs/hex"},
+        "engine_id": {"type": "string", "minLength": 1}, "expires_at": {"$ref": "#/$defs/timestamp"},
+        "fence_token": {"type": "integer", "minimum": 1}, "fee_policy_id": {"type": "string", "minLength": 1},
+        "fee_sat": {"type": "integer", "minimum": 0}, "grant_id": {"type": "string", "minLength": 1}, "grant_hash": {"$ref": "#/$defs/hash"}, "grant_signature": {"$ref": "#/$defs/base64url"},
+        "grant_profile": {"const": "earn-btc-regtest-execution-authorization-v0.5.4.5"},
+        "input_amount_sat": {"type": "integer", "minimum": 1}, "input_confirmations": {"type": "integer", "minimum": 6}, "input_outpoint": {"$ref": "#/$defs/utxo"},
+        "issued_at": {"$ref": "#/$defs/timestamp"}, "lease_expires_at": {"$ref": "#/$defs/timestamp"},
+        "lease_id": {"type": "string", "minLength": 1}, "max_fee_sat": {"type": "integer", "minimum": 0},
+        "network": {"const": "regtest"}, "operator_approval_hash": {"$ref": "#/$defs/hash"},
+        "payout_sat": {"type": "integer", "minimum": 1}, "prepared_psbt_sha256": {"$ref": "#/$defs/hash"},
+        "reserve_domain": {"type": "string", "minLength": 1}, "reserve_evidence_hash": {"$ref": "#/$defs/hash"},
+        "reserve_snapshot_hash": {"$ref": "#/$defs/hash"}, "signature_algorithm": {"const": "Ed25519"},
+        "signer_identity": {"type": "string", "minLength": 1}, "signer_key_id": {"type": "string", "minLength": 1},
+        "single_executor_id": {"type": "string", "minLength": 1}, "terms_hash": {"$ref": "#/$defs/hash"},
+        "unsigned_transaction_sha256": {"$ref": "#/$defs/hash"}, "unsigned_txid": {"$ref": "#/$defs/hex64"}
+      }
+    },
+    "executionGrant": {"$ref": "#/$defs/grantFields"},
+    "binding": {
+      "type": "object", "additionalProperties": false,
+      "required": ["binding_version", "cashout_id", "authorization_ref", "network", "destination_address", "destination_script_hex", "change_address", "change_script_hex", "payout_sat", "input_amount_sat", "input_confirmations", "change_amount_sat", "fee_sat", "max_fee_sat", "fee_policy_id", "prepared_psbt_sha256", "unsigned_transaction_sha256", "unsigned_txid", "input_outpoint", "signer_identity", "signer_key_id", "reserve_domain", "lease_id", "fence_token", "engine_id", "single_executor_id", "reserve_evidence_hash", "reserve_snapshot_hash", "terms_hash", "operator_approval_hash", "grant_expires_at", "lease_expires_at", "grant_hash", "binding_hash"],
+      "properties": {
+        "binding_version": {"const": 1}, "cashout_id": {"type": "string", "minLength": 1}, "authorization_ref": {"type": "string", "minLength": 1}, "network": {"const": "regtest"},
+        "destination_address": {"type": "string", "pattern": "^bcrt1[0-9a-z]+$"}, "destination_script_hex": {"$ref": "#/$defs/hex"}, "change_address": {"type": "string", "pattern": "^bcrt1[0-9a-z]+$"}, "change_script_hex": {"$ref": "#/$defs/hex"},
+        "payout_sat": {"type": "integer", "minimum": 1}, "input_amount_sat": {"type": "integer", "minimum": 1}, "input_confirmations": {"type": "integer", "minimum": 6}, "change_amount_sat": {"type": "integer", "minimum": 0}, "fee_sat": {"type": "integer", "minimum": 0}, "max_fee_sat": {"type": "integer", "minimum": 0}, "fee_policy_id": {"type": "string", "minLength": 1},
+        "prepared_psbt_sha256": {"$ref": "#/$defs/hash"}, "unsigned_transaction_sha256": {"$ref": "#/$defs/hash"}, "unsigned_txid": {"$ref": "#/$defs/hex64"}, "input_outpoint": {"$ref": "#/$defs/utxo"},
+        "signer_identity": {"type": "string", "minLength": 1}, "signer_key_id": {"type": "string", "minLength": 1}, "reserve_domain": {"type": "string", "minLength": 1}, "lease_id": {"type": "string", "minLength": 1}, "fence_token": {"type": "integer", "minimum": 1}, "engine_id": {"type": "string", "minLength": 1}, "single_executor_id": {"type": "string", "minLength": 1},
+        "reserve_evidence_hash": {"$ref": "#/$defs/hash"}, "reserve_snapshot_hash": {"$ref": "#/$defs/hash"}, "terms_hash": {"$ref": "#/$defs/hash"}, "operator_approval_hash": {"$ref": "#/$defs/hash"}, "grant_expires_at": {"$ref": "#/$defs/timestamp"}, "lease_expires_at": {"$ref": "#/$defs/timestamp"}, "grant_hash": {"$ref": "#/$defs/hash"}, "binding_hash": {"$ref": "#/$defs/hash"}
+      }
+    }
+  }
+}

@@ -1,0 +1,22 @@
+{
+  "authority_id": "thronos-earn-regtest-v0548",
+  "epoch": 2,
+  "single_executor_id": "executor-debian-regtest-signer-v0548",
+  "fence_token": 1,
+  "registry_file": "C:\\thronos\\registry-v0549\\trusted-regtest-registry.json",
+  "registry_pin_file": "C:\\thronos\\registry-v0549\\trusted-regtest-registry.pin.json",
+  "operator_private_key_file": "C:\\thronos\\keys\\operator-ed25519-encrypted.pem",
+  "authority_private_key_file": "C:\\thronos\\keys\\authority-v0549-ed25519-encrypted.pem",
+  "bitcoin_rpc_url": "http://127.0.0.1:18443",
+  "bitcoin_cookie_file": "C:\\BitcoinData\\regtest\\.cookie",
+  "bitcoin_wallet": "thronos-debian-watch",
+  "signed_transaction_dir": "C:\\thronos\\regtest-v0548\\signed",
+  "witness": {
+    "url": "https://windows-regtest-witness.local:9443",
+    "ca_file": "C:\\thronos\\witness\\witness-ca.pem",
+    "ca_sha256": "REPLACE_WITH_PINNED_CA_PEM_SHA256",
+    "client_cert": "C:\\thronos\\witness\\windows-client.pem",
+    "client_key": "C:\\thronos\\witness\\windows-client-key.pem"
+  },
+  "witness_database": "C:\\thronos\\witness\\witness.sqlite3"
+}

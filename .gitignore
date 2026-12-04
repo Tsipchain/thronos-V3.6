@@ -41,6 +41,7 @@ node_modules/
 !config/regtest-v0547/*.json
 !config/*v0548*.json
 !config/windows-operator-authority-v0548.example.json
+!config/windows-operator-authority-v0549.example.json
 **/vehicle_key.json
 **/private_key*.json
 .env

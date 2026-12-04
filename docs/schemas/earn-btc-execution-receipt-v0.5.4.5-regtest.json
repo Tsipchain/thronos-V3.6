@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://thronoschain.org/schemas/earn-btc-execution-receipt-v0.5.4.5-regtest.json",
+  "title": "Thronos Earn BTC Regtest execution receipt v0.5.4.5",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["authority_id", "authority_key_id", "authorization_ref", "binding_hash", "cashout_id", "event_id", "event_state", "expires_at", "fence_token", "grant_hash", "issued_at", "network", "receipt_id", "receipt_profile", "receipt_signer_key_id", "signer_identity", "signer_key_id", "signature_algorithm", "single_executor_id", "terms_hash", "txid", "raw_tx_sha256", "receipt_hash", "receipt_signature"],
+  "properties": {
+    "authority_id": {"type": "string", "minLength": 1},
+    "authority_key_id": {"type": "string", "minLength": 1},
+    "authorization_ref": {"type": "string", "minLength": 1},
+    "binding_hash": {"$ref": "#/$defs/hash"},
+    "cashout_id": {"type": "string", "minLength": 1},
+    "event_id": {"type": "string", "minLength": 1},
+    "event_state": {"const": "execution_receipt"},
+    "expires_at": {"$ref": "#/$defs/timestamp"},
+    "fence_token": {"type": "integer", "minimum": 1},
+    "grant_hash": {"$ref": "#/$defs/hash"},
+    "issued_at": {"$ref": "#/$defs/timestamp"},
+    "network": {"const": "regtest"},
+    "receipt_id": {"type": "string", "minLength": 1},
+    "receipt_profile": {"const": "earn-btc-regtest-execution-receipt-v0.5.4.5"},
+    "signer_identity": {"type": "string", "minLength": 1},
+    "signature_algorithm": {"const": "Ed25519"},
+    "single_executor_id": {"type": "string", "minLength": 1},
+    "terms_hash": {"$ref": "#/$defs/hash"},
+    "receipt_signer_key_id": {"type": "string", "minLength": 1},
+    "signer_key_id": {"type": "string", "minLength": 1},
+    "txid": {"$ref": "#/$defs/hex64"},
+    "raw_tx_sha256": {"$ref": "#/$defs/hash"},
+    "receipt_hash": {"$ref": "#/$defs/hash"},
+    "receipt_signature": {"$ref": "#/$defs/base64url"}
+  },
+  "$defs": {
+    "hash": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+    "hex64": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "timestamp": {"type": "string", "format": "date-time"},
+    "base64url": {"type": "string", "pattern": "^[A-Za-z0-9_-]+$"}
+  }
+}

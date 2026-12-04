@@ -1,0 +1,52 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://thronoschain.org/schemas/earn-btc-settlement-event-v0.5.4.5-regtest.json",
+  "title": "Thronos Earn BTC Regtest settlement event v0.5.4.5",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["authority_id", "authority_key_id", "authorization_ref", "binding_hash", "cashout_id", "event_id", "event_state", "event_version", "fence_token", "grant_hash", "network", "receipt_id", "settlement_profile", "signer_identity", "signature_algorithm", "single_executor_id", "txid", "raw_tx_sha256", "observed_at", "block_hash", "block_height", "confirmations", "observed_tip_hash", "observed_tip_height", "event_hash", "event_signature"],
+  "properties": {
+    "authority_id": {"type": "string", "minLength": 1},
+    "authority_key_id": {"type": "string", "minLength": 1},
+    "authorization_ref": {"type": "string", "minLength": 1},
+    "binding_hash": {"$ref": "#/$defs/hash"},
+    "cashout_id": {"type": "string", "minLength": 1},
+    "event_id": {"type": "string", "minLength": 1},
+    "event_state": {"enum": ["broadcast", "confirmed", "reconciliation_required"]},
+    "event_version": {"type": "integer", "minimum": 1},
+    "fence_token": {"type": "integer", "minimum": 1},
+    "grant_hash": {"$ref": "#/$defs/hash"},
+    "network": {"const": "regtest"},
+    "receipt_id": {"type": "string", "minLength": 1},
+    "settlement_profile": {"const": "earn-btc-regtest-settlement-event-v0.5.4.5"},
+    "signer_identity": {"type": "string", "minLength": 1},
+    "signature_algorithm": {"const": "Ed25519"},
+    "single_executor_id": {"type": "string", "minLength": 1},
+    "txid": {"oneOf": [{"const": ""}, {"$ref": "#/$defs/hex64"}]},
+    "raw_tx_sha256": {"oneOf": [{"const": ""}, {"$ref": "#/$defs/hash"}]},
+    "observed_at": {"$ref": "#/$defs/timestamp"},
+    "block_hash": {"oneOf": [{"const": ""}, {"$ref": "#/$defs/hex64"}]},
+    "block_height": {"type": "integer", "minimum": 0},
+    "confirmations": {"type": "integer", "minimum": 0},
+    "observed_tip_hash": {"oneOf": [{"const": ""}, {"$ref": "#/$defs/hex64"}]},
+    "observed_tip_height": {"type": "integer", "minimum": 0},
+    "event_hash": {"$ref": "#/$defs/hash"},
+    "event_signature": {"$ref": "#/$defs/base64url"}
+  },
+  "$defs": {
+    "hash": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+    "hex64": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "timestamp": {"type": "string", "format": "date-time"},
+    "base64url": {"type": "string", "pattern": "^[A-Za-z0-9_-]+$"}
+  },
+  "allOf": [
+    {
+      "if": {"properties": {"event_state": {"enum": ["broadcast", "confirmed"]}}, "required": ["event_state"]},
+      "then": {"properties": {"txid": {"$ref": "#/$defs/hex64"}, "raw_tx_sha256": {"$ref": "#/$defs/hash"}}}
+    },
+    {
+      "if": {"properties": {"event_state": {"const": "confirmed"}}, "required": ["event_state"]},
+      "then": {"properties": {"block_hash": {"$ref": "#/$defs/hex64"}, "block_height": {"type": "integer", "minimum": 1}, "confirmations": {"type": "integer", "minimum": 1}, "observed_tip_hash": {"$ref": "#/$defs/hex64"}, "observed_tip_height": {"type": "integer", "minimum": 1}}}
+    }
+  ]
+}

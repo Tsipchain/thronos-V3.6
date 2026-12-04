@@ -6,7 +6,6 @@ import copy
 import base64
 import json
 import multiprocessing
-import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -218,44 +217,102 @@ def test_checkpoint_rollback_and_stale_authorization_are_rejected(tmp_path: Path
     store.close()
 
 
-def _cas_worker(database: str, binding_hash: str, expected_hash: str, queue) -> None:
+def _cas_worker(database: str, binding_hash: str, expected_hash: str, request_id: str, barrier, queue) -> None:
     try:
         store = ActualClockAuthorizationStore(database, clock=DeterministicUtcClock.at(VECTOR_TIME))
         try:
-            result = store.checkpoint_cas(binding_hash, expected_sequence=0, expected_checkpoint_hash=expected_hash, request_id="cas-worker-" + str(time.time_ns()))
-            queue.put(("ok", result["sequence"]))
+            barrier.wait(timeout=20)
+            result = store.checkpoint_cas(binding_hash, expected_sequence=0, expected_checkpoint_hash=expected_hash, request_id=request_id)
+            queue.put(("ok", request_id, result["sequence"]))
         finally:
             store.close()
     except ActualAuthorizationError as exc:
-        queue.put(("error", exc.code))
+        queue.put(("error", request_id, exc.code))
     except Exception as exc:  # pragma: no cover - process diagnostics
-        queue.put(("worker_error", type(exc).__name__, str(exc)))
+        queue.put(("worker_error", request_id, type(exc).__name__, str(exc)))
 
 
 def test_independent_process_concurrency_has_one_checkpoint_winner(tmp_path: Path):
-    database = tmp_path / "actual-concurrent.sqlite3"
+    context = multiprocessing.get_context("spawn")
+    for iteration in range(10):
+        database = tmp_path / f"actual-concurrent-{iteration}.sqlite3"
+        clock = DeterministicUtcClock.at(VECTOR_TIME)
+        store = ActualClockAuthorizationStore(database, bootstrap=True, clock=clock)
+        bundle = make_bundle(clock=clock)
+        store.register(bundle, f"register-concurrent-{iteration}")
+        expected_hash = store.contract()["checkpoint_hash"]
+        store.close()
+
+        queue = context.Queue()
+        barrier = context.Barrier(3)
+        request_ids = [f"cas-worker-{iteration}-{worker}" for worker in range(2)]
+        processes = [
+            context.Process(
+                target=_cas_worker,
+                args=(str(database), bundle["binding"]["binding_hash"], expected_hash, request_ids[worker], barrier, queue),
+            )
+            for worker in range(2)
+        ]
+        try:
+            for process in processes:
+                process.start()
+            barrier.wait(timeout=20)
+            results = [queue.get(timeout=30) for _ in processes]
+            for process in processes:
+                process.join(timeout=30)
+            assert all(process.exitcode == 0 for process in processes), results
+            assert sum(result[0] == "ok" for result in results) == 1, results
+            assert sum(result[0] == "error" and result[2] == "STALE_CHECKPOINT" for result in results) == 1, results
+            persisted = ActualClockAuthorizationStore(database, clock=clock)
+            try:
+                assert persisted.contract()["checkpoint_sequence"] == 1
+                assert persisted.db.execute("SELECT COUNT(*) FROM checkpoints").fetchone()[0] == 1
+            finally:
+                persisted.close()
+        finally:
+            for process in processes:
+                if process.is_alive():
+                    process.terminate()
+                process.join(timeout=10)
+            queue.close()
+            queue.join_thread()
+
+
+def test_identical_request_id_replay_returns_two_successes_but_commits_once(tmp_path: Path):
+    database = tmp_path / "actual-replay-concurrent.sqlite3"
     clock = DeterministicUtcClock.at(VECTOR_TIME)
     store = ActualClockAuthorizationStore(database, bootstrap=True, clock=clock)
     bundle = make_bundle(clock=clock)
-    store.register(bundle, "register-concurrent-0001")
+    store.register(bundle, "register-replay-concurrent-0001")
     expected_hash = store.contract()["checkpoint_hash"]
     store.close()
 
     context = multiprocessing.get_context("spawn")
     queue = context.Queue()
-    processes = [context.Process(target=_cas_worker, args=(str(database), bundle["binding"]["binding_hash"], expected_hash, queue)) for _ in range(2)]
+    barrier = context.Barrier(3)
+    duplicate_request_id = "cas-worker-deliberate-idempotent-replay"
+    processes = [
+        context.Process(
+            target=_cas_worker,
+            args=(str(database), bundle["binding"]["binding_hash"], expected_hash, duplicate_request_id, barrier, queue),
+        )
+        for _ in range(2)
+    ]
     try:
         for process in processes:
             process.start()
-        results = [queue.get(timeout=15) for _ in processes]
+        barrier.wait(timeout=20)
+        results = [queue.get(timeout=30) for _ in processes]
         for process in processes:
-            process.join(timeout=15)
-        assert all(process.exitcode == 0 for process in processes)
-        assert sum(result[0] == "ok" for result in results) == 1
-        assert sum(result == ("error", "STALE_CHECKPOINT") for result in results) == 1
+            process.join(timeout=30)
+        assert all(process.exitcode == 0 for process in processes), results
+        assert sum(result[0] == "ok" for result in results) == 2, results
+        assert {result[2] for result in results if result[0] == "ok"} == {1}
         persisted = ActualClockAuthorizationStore(database, clock=clock)
         try:
             assert persisted.contract()["checkpoint_sequence"] == 1
+            assert persisted.db.execute("SELECT COUNT(*) FROM checkpoints").fetchone()[0] == 1
+            assert persisted.db.execute("SELECT COUNT(*) FROM requests WHERE operation='checkpoint_cas'").fetchone()[0] == 1
         finally:
             persisted.close()
     finally:

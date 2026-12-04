@@ -31,6 +31,9 @@ node_modules/
 !docs/schemas/earn-btc-actual-clock-authorization-v1-regtest.json
 !docs/examples/earn-btc-actual-clock-authorization-v1-regtest.json
 !docs/examples/earn-btc-actual-clock-authorization-v1-vectors.json
+!docs/schemas/earn-btc-execution-authorization-v0.5.4.5-regtest.json
+!docs/examples/earn-btc-execution-authorization-v0.5.4.5-regtest.json
+!docs/examples/earn-btc-execution-authorization-v0.5.4.5-vectors.json
 **/vehicle_key.json
 **/private_key*.json
 .env

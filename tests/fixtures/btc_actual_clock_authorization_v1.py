@@ -637,7 +637,14 @@ class ActualClockAuthorizationStore:
                 checkpoint = {"authority_id": ACTUAL_AUTHORITY_ID, "epoch": state["epoch"], "sequence": next_sequence, "previous_checkpoint_hash": state["checkpoint_hash"], "binding_hash": binding_hash, "prepared_tx_sha256": binding["prepared_tx_sha256"], "current_fence": binding["current_fence"], "single_executor_id": binding["single_executor_id"]}
                 new_hash = _hash_fields(CHECKPOINT_DOMAIN, checkpoint)
                 response = {"profile": ACTUAL_CLOCK_PROFILE, "authority_id": ACTUAL_AUTHORITY_ID, "epoch": state["epoch"], "sequence": next_sequence, "checkpoint_hash": new_hash, "binding_hash": binding_hash, "fixture_only": True}
-                self.db.execute("UPDATE authority_state SET checkpoint_sequence=?, checkpoint_hash=?, updated_at=? WHERE id=1", (next_sequence, new_hash, self.clock.now_iso()))
+                updated = self.db.execute(
+                    """UPDATE authority_state
+                       SET checkpoint_sequence=?, checkpoint_hash=?, updated_at=?
+                       WHERE id=1 AND checkpoint_sequence=? AND checkpoint_hash=?""",
+                    (next_sequence, new_hash, self.clock.now_iso(), expected_sequence, expected_checkpoint_hash),
+                )
+                if updated.rowcount != 1:
+                    raise ActualAuthorizationError("STALE_CHECKPOINT", "checkpoint compare-and-swap lost its atomic update")
                 self.db.execute("INSERT INTO checkpoints VALUES(?,?,?,?,?,?)", (next_sequence, new_hash, binding_hash, canonical_json_v1(checkpoint).decode(), request_id, self.clock.now_iso()))
                 self.db.execute("INSERT INTO requests VALUES(?,?,?,?,?)", (request_id, "checkpoint_cas", self._request_hash(payload), canonical_json_v1(response).decode(), self.clock.now_iso()))
                 self.db.execute("COMMIT")

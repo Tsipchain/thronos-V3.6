@@ -8,7 +8,7 @@ Status: draft PR, review only; no merge or deployment.
 - Parent review head: `de8ca3294c280fef0ebd2bac8423f261a343c7d7` (P0-A PR #999).
 - Working branch: `codex/p0-b-wallet-v1-hardening-20261204`.
 - Implementation review HEAD: `a7372bd051b0ae35e6fb1f908dc15a81c13371a0`.
-- Current review/status head: `bd54cc87ce1e54742ed11824331e57ec35aa6aa3`.
+- Current review/status head: `0a149c49e562eacd75a5531e6a891ece51b063e3`.
 - Draft PR: [#1000](https://github.com/Tsipchain/thronos-V3.6/pull/1000).
 - P0-A PR #999 remains separate and still targets the Earn development branch, not `main`.
 - Core PR #997 and Earn PR #998 remain separate.

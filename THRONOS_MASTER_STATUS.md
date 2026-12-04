@@ -7,7 +7,8 @@ Status: draft PR, review only; no merge or deployment.
 
 - Parent review head: `de8ca3294c280fef0ebd2bac8423f261a343c7d7` (P0-A PR #999).
 - Working branch: `codex/p0-b-wallet-v1-hardening-20261204`.
-- Current local review HEAD: `a5c125cd5d679a7c28e82bf599d75c05a34e5ab9`.
+- Implementation review HEAD: `a7372bd051b0ae35e6fb1f908dc15a81c13371a0`.
+- Draft PR: [#1000](https://github.com/Tsipchain/thronos-V3.6/pull/1000).
 - P0-A PR #999 remains separate and still targets the Earn development branch, not `main`.
 - Core PR #997 and Earn PR #998 remain separate.
 - All financial execution flags remain `0`.
@@ -42,6 +43,7 @@ failed. Those unrelated legacy failures are not hidden or weakened by this
 PR and remain a review blocker before merge. The P0-B workflow currently runs
 the bounded Linux Python 3.12 gate; Windows coverage remains dependent on the
 repository's existing Windows authority workflow and a runner-compatible job.
+The P0-B Actions run is pending at the time of this status snapshot.
 
 ### Remaining P0-B blockers
 
@@ -116,41 +118,3 @@ Status: draft PR, review only; no merge or deployment.
 Dependencies were installed from `requirements.txt` and `requirements-dev.txt` in the isolated development environment.
 
 - New P0-A + watcher suite: `26 passed`.
-- Existing BTC observer/outbox, bridge-safety, wallet migration/runtime and Earn cashout suite: `92 passed`.
-- The separate `tests/test_wallet_v1_activation_check.py` baseline currently has five unrelated failures because the current module does not expose the test's expected `activation.server_module` attribute; this PR does not alter that Wallet V1 surface.
-- Full existing wallet admission test file `tests/test_wallet_v1_migration.py`: passed in the 92-test regression run.
-- CI: [P0-A run #14](https://github.com/Tsipchain/thronos-V3.6/actions/runs/47190114172), [Earn regression #289](https://github.com/Tsipchain/thronos-V3.6/actions/runs/47190114273), and [cross-chain wallet check #221](https://github.com/Tsipchain/thronos-V3.6/actions/runs/47190114130) all passed.
-
-Commands:
-
-```bash
-python -m pytest -q tests/test_btc_pledge_credit_boundary.py tests/test_btc_pledge_watcher_retry.py
-python -m pytest -q tests/test_btc_observer.py tests/test_btc_deposit_outbox.py tests/test_btc_pledge_watcher_retry.py tests/test_btc_pledge_credit_boundary.py tests/test_btc_bridge_withdrawal_safety.py tests/test_wallet_v1_activation_check.py tests/test_wallet_v1_runtime_registration.py tests/test_wallet_v1_migration.py
-```
-
-## Immediate mitigation
-
-Keep `BTC_PLEDGE_CANONICAL_CREDIT_ENABLED=0`, `BTC_PLEDGE_CANONICAL_OBSERVER_ENABLED=0`, `BTC_DEPOSIT_DELIVERY_ENABLED=0`, `CREDIT_ENABLED=0`, `EARN_BTC_EXTERNAL_CASHOUT_ENABLED=0` and `EARN_BTC_AUTOMATIC_PAYOUT_ENABLED=0`. Stop the legacy watcher if any production process can reach the old endpoint. Do not manually credit or reverse a historical balance.
-
-## Remaining blockers
-
-- Historical records without `vout`/genesis need manual identity review.
-- PR #997 observer delivery and reconciliation state must be merged/reviewed independently before enabling this boundary.
-- Persistent Railway volume and source/build parity for `c4364b4` must be verified.
-- The five Wallet V1 activation test failures require a separate baseline repair; they are not changed here.
-- No production credit, Bridge reserve, Earn reserve or payout authorization is enabled.
-
-## Windows / Debian integration requirements
-
-- Windows BTC node/observer must retain its existing SQLite backups and never expose RPC/ZMQ publicly.
-- Debian restricted signer and mTLS service are not modified or required for pledge credit; no private key crosses this boundary.
-- When observer delivery is ready, set the legacy watcher to compatibility read-only mode and verify canonical outpoint events before any staged enablement.
-
-## Separate urgent P0 work items
-
-1. **Wallet V1 re-key authorization** — close repair-token/open-default behavior, require proof-of-possession and enforce new-key/derived-address binding server-side; do not let admin tools replace user signing keys without authorization.
-2. **Synthetic Bridge deposit addresses** — replace/audit legacy synthetic `bc1q`-style identifiers and prove real chain-derived ownership before accepting them as Bridge deposits or reserves.
-
-## Next bounded task
-
-Review the read-only historical audit output against the real pledge/chain data, then reconcile PR #997's canonical observer delivery with this credit boundary. Only after both reviews should a regtest/staging flag-on test be considered.

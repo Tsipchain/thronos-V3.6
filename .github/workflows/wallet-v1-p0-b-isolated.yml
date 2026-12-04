@@ -1,0 +1,90 @@
+name: Wallet V1 P0-B Authorization Hardening (isolated CI)
+
+on:
+  pull_request:
+    paths:
+      - "server.py"
+      - "wallet_v1_authorization.py"
+      - "wallet_v1_activation.py"
+      - "wallet_v1_blueprint.py"
+      - "wallet_v1_handlers.py"
+      - "wallet_v1_production_final.py"
+      - "static/wallet_auth.js"
+      - "static/wallet_session.js"
+      - "public/static/wallet_auth.js"
+      - "public/static/wallet_session.js"
+      - "templates/base.html"
+      - "tests/test_wallet_v1_authorization_hardening.py"
+      - "tests/test_wallet_v1_activation_check.py"
+      - "tests/test_wallet_v1_runtime_registration.py"
+      - "tests/test_wallet_v1_frontend_auth_guards.py"
+      - "tests/test_wallet_v1_state_recovery.py"
+      - "tests/test_wallet_v1_centralized_signing.py"
+      - "tests/test_wallet_v1_public_key_normalization.py"
+      - "tests/test_wallet_v1_backend_system_guards.py"
+      - "tests/test_wallet_v1_migration.py"
+      - "tests/test_earn_wallet_link.py"
+      - "tests/test_btc_pledge_credit_boundary.py"
+      - "tests/test_btc_pledge_watcher_retry.py"
+      - "tests/test_btc_observer.py"
+      - "tests/test_btc_deposit_outbox.py"
+      - "tests/test_btc_bridge_withdrawal_safety.py"
+      - "tests/test_earn_btc_cashout.py"
+      - "docs/WALLET_V1_P0_B_AUTHORIZATION_HARDENING.md"
+      - "THRONOS_MASTER_STATUS.md"
+      - ".github/workflows/wallet-v1-p0-b.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  wallet-v1-p0-b:
+    name: Wallet V1 P0-B bounded security suite
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      WALLET_V1_REPAIR_TOKEN: ""
+      DATA_DIR: ${{ runner.temp }}/thronos-wallet-v1-data
+      EDU_DB_PATH: ${{ runner.temp }}/thronos-wallet-v1-data/l2e_edu.db
+      EARN_BTC_EXTERNAL_CASHOUT_ENABLED: "0"
+      EARN_BTC_AUTOMATIC_PAYOUT_ENABLED: "0"
+      BTC_DEPOSIT_DELIVERY_ENABLED: "0"
+      CREDIT_ENABLED: "0"
+      CPX_POSTBACK_LIVE: "0"
+      BITCOTASKS_ENABLED: "0"
+      TIMEWALL_ENABLED: "0"
+      TIMEWALL_POSTBACK_LIVE: "0"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prepare isolated writable runtime data directory
+        run: mkdir -p "$DATA_DIR"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install repository test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install --disable-pip-version-check -r requirements.txt
+          python -m pip install --disable-pip-version-check -r requirements-dev.txt
+      - name: Compile changed Python modules
+        run: python -m py_compile server.py wallet_v1_authorization.py wallet_v1_activation.py wallet_v1_blueprint.py wallet_v1_handlers.py wallet_v1_production_final.py
+      - name: Run Wallet V1 authorization and regression suite
+        run: >-
+          python -m pytest -q
+          tests/test_wallet_v1_authorization_hardening.py
+          tests/test_wallet_v1_activation_check.py
+          tests/test_wallet_v1_runtime_registration.py
+          tests/test_wallet_v1_frontend_auth_guards.py
+          tests/test_wallet_v1_state_recovery.py
+          tests/test_wallet_v1_centralized_signing.py
+          tests/test_wallet_v1_public_key_normalization.py
+          tests/test_wallet_v1_backend_system_guards.py
+          tests/test_wallet_v1_migration.py
+          tests/test_earn_wallet_link.py
+          tests/test_btc_pledge_credit_boundary.py
+          tests/test_btc_pledge_watcher_retry.py
+          tests/test_btc_observer.py
+          tests/test_btc_deposit_outbox.py
+          tests/test_btc_bridge_withdrawal_safety.py
+          tests/test_earn_btc_cashout.py

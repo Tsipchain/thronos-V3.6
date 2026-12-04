@@ -221,6 +221,25 @@ def test_quiescence_recovers_both_witness_and_anchor_crash_windows(tmp_path, mon
     journal2.close()
 
 
+def test_quiescence_does_not_replace_an_already_current_anchor(tmp_path, monkeypatch):
+    old, _, old_keys, _ = _synthetic_pair(monkeypatch)
+    witness, journal = _new_journal(tmp_path)
+    writes = []
+    write_anchor = journal._write_anchor
+
+    def counted_write(checkpoint):
+        writes.append(dict(checkpoint))
+        write_anchor(checkpoint)
+
+    monkeypatch.setattr(journal, "_write_anchor", counted_write)
+    create_quiescence_attestation(journal, old, old_keys["receipt"],
+                                  rotation_id="rotation-no-redundant-anchor-replace", now=utc_now())
+    assert len(writes) == 1
+    assert writes[0]["status"] == "rotation_quiesced"
+    assert witness.read() == journal.checkpoint()
+    journal.close()
+
+
 def test_rotation_requires_zero_pending_and_revocation_freezes_replays(tmp_path, monkeypatch):
     old, new, old_keys, new_keys = _synthetic_pair(monkeypatch)
     witness, journal = _new_journal(tmp_path)

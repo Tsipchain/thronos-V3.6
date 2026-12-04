@@ -132,6 +132,19 @@ class DurableJournal:
         self._validate_local()
         return local
 
+    def _ensure_local_anchor(self) -> dict[str, Any]:
+        """Validate the normal fast path; replace an anchor only after an exact witness match."""
+        local, remote = self.checkpoint(), self.witness.read()
+        if remote != local:
+            raise ContractError("INDEPENDENT_CHECKPOINT_DIVERGENCE", "cannot validate or repair anchor from a mismatched witness")
+        try:
+            self._validate_local()
+        except ContractError as exc:
+            if exc.code not in {"LOCAL_ANCHOR_MISSING_OR_INVALID", "LOCAL_ROLLBACK_OR_CRASH_DIVERGENCE"}:
+                raise
+            return self.recover_local_anchor()
+        return local
+
     def close(self) -> None:
         self.db.close()
 
@@ -192,8 +205,7 @@ class DurableJournal:
                 if not self._recover_quiescence_checkpoint(local, remote, rotation_id):
                     raise ContractError("INDEPENDENT_CHECKPOINT_DIVERGENCE", "journal and witness differ outside the recoverable quiescence commit")
             else:
-                # The independently witnessed database is authoritative for repairing only the local anchor.
-                self.recover_local_anchor()
+                self._ensure_local_anchor()
             self.db.execute("BEGIN IMMEDIATE")
             try:
                 current = self.checkpoint()
@@ -214,9 +226,9 @@ class DurableJournal:
                             # the witness may have committed just before a transport timeout.
                             if self.witness.read() != current:
                                 raise
-                            self.recover_local_anchor()
+                            self._ensure_local_anchor()
                     else:
-                        self.recover_local_anchor()
+                        self._ensure_local_anchor()
                     return current
                 if current["epoch"] != 1:
                     raise ContractError("ROTATION_SOURCE_EPOCH_INVALID", "only authority epoch 1 may be quiesced")

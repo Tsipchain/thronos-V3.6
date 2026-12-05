@@ -73,6 +73,14 @@ def _local_checkpoint(db: sqlite3.Connection) -> tuple[dict[str, Any], int]:
         "event_id": state["event_id"], "journal_hash": state["journal_hash"],
         "status": state["status"],
     }
+    tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if "genesis_identity" in tables:
+        identity = db.execute("SELECT genesis_profile,genesis_id,authority_domain_id,registry_sha256,bootstrap_authorization_hash FROM genesis_identity WHERE id=1").fetchone()
+        if identity is None:
+            raise ContractError("RECOVERY_GENESIS_IDENTITY_MISSING", "fresh genesis identity record is absent")
+        checkpoint.update(dict(zip(("genesis_profile", "genesis_id", "authority_domain_id", "registry_sha256", "bootstrap_authorization_hash"), identity)))
+        if checkpoint["authority_id"] != checkpoint["authority_domain_id"] or checkpoint["epoch"] != 1:
+            raise ContractError("RECOVERY_GENESIS_DOMAIN_INVALID", "fresh genesis marker does not match the durable authority identity")
     checkpoint_row = db.execute("SELECT * FROM checkpoints WHERE sequence=?", (checkpoint["sequence"],)).fetchone()
     if checkpoint_row is None or checkpoint_row["checkpoint_hash"] != checkpoint["checkpoint_hash"]:
         raise ContractError("RECOVERY_CHECKPOINT_ROW_MISMATCH", "journal checkpoint row does not match the state table")
@@ -110,6 +118,7 @@ def inspect_recovery_state(journal_path: str | Path, artifact_dir: str | Path, w
     if not local_present and not artifact_present and witness_uninitialized:
         return {"state": "verified_never_initialized", "recovery_allowed": False,
                 "checkpoint": None, "open_reservations": 0,
+                "witness_state": "uninitialized",
                 "candidate_for_fresh_genesis": True, "executable": False,
                 "proof": "journal, anchor, WAL/SHM and signed artifact directory absent; independent witness explicitly uninitialized"}
     if not journal.is_file():
@@ -125,6 +134,7 @@ def inspect_recovery_state(journal_path: str | Path, artifact_dir: str | Path, w
             db.close()
         anchor_value = json.loads(anchor.read_text(encoding="utf-8"))
         expected_anchor = {key: checkpoint[key] for key in ("authority_id", "epoch", "sequence", "checkpoint_hash", "previous_checkpoint_hash")}
+        expected_anchor.update({key: checkpoint[key] for key in ("authority_domain_id", "genesis_profile", "genesis_id", "registry_sha256", "bootstrap_authorization_hash") if key in checkpoint})
         if anchor_value != expected_anchor:
             raise ContractError("RECOVERY_LOCAL_ANCHOR_MISMATCH", "local anchor differs from journal checkpoint")
         if witness_uninitialized or dict(remote) != checkpoint:

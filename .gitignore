@@ -42,6 +42,7 @@ node_modules/
 !config/*v0548*.json
 !config/windows-operator-authority-v0548.example.json
 !config/windows-operator-authority-v0549.example.json
+!config/windows-operator-authority-v0550-fresh.example.json
 **/vehicle_key.json
 **/private_key*.json
 .env

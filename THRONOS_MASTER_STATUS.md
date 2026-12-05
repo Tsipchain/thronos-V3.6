@@ -248,3 +248,27 @@ A bounded source audit was performed without changing unrelated modules or PR br
 Production direction is tracked: integrate Pythia as monitoring/oracle/intent coordinator; deterministically evaluate payout policy outside the model; evolve D3lfoi into governance/security oversight; separate authorization, Bitcoin signing, broadcast, and independent witness verification; administer independent signer/quorum nodes; use OS/hardware-protected headless credentials; add restart recovery, rotation, revocation, per-domain limits, circuit breakers, replay defense, and independently verifiable oracle evidence. Human approval remains for governance changes, unusual transactions, and emergency recovery.
 
 BTC Pledge, Bridge deposits, Bridge withdrawals, Earn BTC Cashout, and System Wallet settlement remain separate **NO-GO** release tracks. Keep service-specific reserves/accounting isolated and all production financial flags at `0`. No mainnet execution, financial flag activation, Bitcoin signing/broadcast, merge, or deployment was performed.
+
+## v0.5.5.0 P0 fresh-genesis runtime compatibility — PR #1002 extension
+
+Updated: 2026-12-05 (UTC)
+
+### Bootstrap contract
+
+The P0 fix adds a separately authorized epoch-1 Regtest domain, `thronos-earn-regtest-v0550-fresh`. Fresh genesis is accepted only with the package-pinned v0550 registry, a dual-signed short-lived Operator/Authority bootstrap approval, exact `verified_never_initialized` Debian preflight, and a still-empty Windows witness. The bootstrap binds the unique genesis ID, authority domain, registry digest, role IDs/fingerprints, state evidence, expiry and authorization hash. It commits that identity to both witness and signer journal and every subsequent checkpoint. The first journal transition consumes one exact witness CAS to `journal_bound`.
+
+Historical `thronos-earn-regtest-v0548` epoch 1 remains pinned to v0547; v0550 at epoch 1 cannot be treated as its continuation. The existing v0548 epoch-2 path still requires v0550 and its recovery/rotation contract. Retired registry keys cannot authorize new execution. Fresh approval and grant signatures use v0.5.5.0-specific cryptographic domains and the bundle carries the fresh profile. Expired, replayed, substituted, cross-domain, altered-anchor, witness-divergent and rollback states fail closed. No check was removed to accommodate fresh genesis.
+
+The local evidence supplied for the physical hosts reports Windows and Debian v0550 installed, all three existing key correspondences verified, TLS 1.3 mTLS verified, Windows witness empty with zero rotations, Debian `verified_never_initialized`, zero open reservations, and no genesis/signing/broadcast. This implementation preserves the Authority `sha256:67d60ed9…ba96ec`, Operator `sha256:a8b2b219…e6478a`, and Receipt `sha256:2220387e…27ec6` fingerprints. It requires no new key provisioning or wallet recreation and stages the candidate side by side.
+
+The explicit bootstrap procedure and scripts are in `docs/THRONOS_REGTEST_FRESH_GENESIS_V0_5_5_0.md`, `installers/windows/Initialize-ThronosRegtestFreshGenesis-v0550.ps1`, and the Debian preflight/initialization scripts. Windows verifies the typed registry-digest phrase and empty local witness before signing; Debian verifies the exact signed genesis and absent journal paths before its one-time journal bind. Any initialized or ambiguous state follows the independent recovery-anchor stop and cannot use fresh-genesis signatures as continuity proof.
+
+### Verification and headless milestone
+
+The new synthetic integration suite exercises fresh bootstrap approval, reservation, fake-Core signing, receipt, broadcast, six-confirmation reconciliation, idempotent event import, restart, exact crash recovery, replay, independent witness rollback detection, local anchor tampering, registry substitution, expiry, and historical/fresh cross-domain rejection. It also confirms fresh approval/grant signatures fail verification under the historical v0548 signature domains.
+
+Local final-source verification: **84 passed** across the fresh-genesis suite, v0550 recovery, v0549 rotation, v0548 integration, and preserved v0545 execution-authorization/concurrency suites. Python compilation and Debian script syntax checks passed. Hosted Windows PowerShell 5.1, Linux packaging/staging, and Earn regression CI are pending for the P0 head. The existing all-flags-off workflow settings are retained.
+
+The v0.5.6.0 headless-service milestone is documented in `docs/THRONOS_HEADLESS_SETTLEMENT_SIGNER_MILESTONE_V0_5_6_0.md`. It audits and reuses Pythia/Pytheia, D3lfoi, quorum and governance modules before extending them; separates AI intent coordination from deterministic policy and transaction authorization; and specifies independently administered OS/hardware-protected signer services, revocation, limits, circuit breakers, replay defense and restart recovery. Pythia oracle output, simplified BLS verification, deterministic quorum key derivation, automatic plaintext quorum signing, and D3lfoi URL-secret authentication remain blocked from financial use pending remediation.
+
+No local bootstrap, live Regtest signing, Bitcoin broadcast, mainnet execution, financial flag activation, merge or deployment was performed. BTC Pledge, Bridge deposits, Bridge withdrawals, Earn BTC Cashout and System Wallet settlement remain separate NO-GO release tracks with distinct reserve and accounting domains.

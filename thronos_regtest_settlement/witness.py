@@ -71,6 +71,7 @@ class SQLiteWitness:
         self.db.execute("PRAGMA busy_timeout=15000")
         self.db.execute("CREATE TABLE IF NOT EXISTS witness_state (id INTEGER PRIMARY KEY CHECK(id=1), profile TEXT NOT NULL, authority_id TEXT NOT NULL, epoch INTEGER NOT NULL, sequence INTEGER NOT NULL, checkpoint_hash TEXT NOT NULL, previous_checkpoint_hash TEXT NOT NULL, payload_json TEXT NOT NULL)")
         self.db.execute("CREATE TABLE IF NOT EXISTS authority_rotations (rotation_id TEXT PRIMARY KEY, certificate_hash TEXT NOT NULL UNIQUE, from_epoch INTEGER NOT NULL UNIQUE, to_epoch INTEGER NOT NULL UNIQUE, previous_checkpoint_hash TEXT NOT NULL, checkpoint_hash TEXT NOT NULL UNIQUE, certificate_json TEXT NOT NULL)")
+        self.db.execute("CREATE TABLE IF NOT EXISTS genesis_authorizations (bootstrap_id TEXT PRIMARY KEY, authorization_hash TEXT NOT NULL UNIQUE, authority_id TEXT NOT NULL, epoch INTEGER NOT NULL, registry_sha256 TEXT NOT NULL, checkpoint_hash TEXT NOT NULL UNIQUE, authorization_json TEXT NOT NULL)")
         row = self.db.execute("SELECT * FROM witness_state WHERE id=1").fetchone()
         if row is None and initialize:
             if genesis is None:
@@ -98,10 +99,19 @@ class SQLiteWitness:
                     raise ContractError("WITNESS_CAS_STALE", "witness checkpoint compare-and-set failed")
                 if new_checkpoint.get("authority_id") != current.get("authority_id") or new_checkpoint.get("epoch") != current.get("epoch"):
                     raise ContractError("WITNESS_IDENTITY_MISMATCH", "witness identity/epoch cannot be changed")
+                immutable_genesis_fields = ("authority_domain_id", "genesis_profile", "genesis_id", "registry_sha256", "bootstrap_authorization_hash")
+                for field in immutable_genesis_fields:
+                    if new_checkpoint.get(field) != current.get(field):
+                        raise ContractError("WITNESS_GENESIS_BINDING_CHANGED", "checkpoint cannot change its authorized genesis domain or registry")
                 if new_checkpoint.get("sequence") != current.get("sequence", -1) + 1 or new_checkpoint.get("previous_checkpoint_hash") != current.get("checkpoint_hash"):
                     raise ContractError("WITNESS_SEQUENCE_INVALID", "witness sequence must advance by exactly one")
                 if new_checkpoint.get("profile") != WITNESS_PROFILE or not new_checkpoint.get("event_id") or not new_checkpoint.get("journal_hash") or not new_checkpoint.get("status"):
                     raise ContractError("WITNESS_PAYLOAD_INVALID", "checkpoint profile, event, journal hash and status are required")
+                if current.get("genesis_profile") == "thronos-regtest-v0550-fresh-genesis-v1" and current.get("status") == "initialized":
+                    from .bootstrap import fresh_journal_bound_checkpoint
+                    expected_bind = fresh_journal_bound_checkpoint(current)
+                    if dict(new_checkpoint) != expected_bind:
+                        raise ContractError("FRESH_GENESIS_BINDING_REQUIRED", "first v0550 fresh-genesis transition must atomically consume the one-time journal-binding checkpoint")
                 hash_fields = {key: value for key, value in new_checkpoint.items() if key != "checkpoint_hash"}
                 if digest_object(JOURNAL_CHECKPOINT_DOMAIN, hash_fields) != new_checkpoint.get("checkpoint_hash"):
                     raise ContractError("WITNESS_HASH_INVALID", "checkpoint hash does not match canonical checkpoint payload")
@@ -112,6 +122,38 @@ class SQLiteWitness:
                     raise ContractError("WITNESS_CAS_STALE", "witness checkpoint compare-and-set lost")
                 self.db.execute("COMMIT")
                 return dict(new_checkpoint)
+            except Exception:
+                self.db.execute("ROLLBACK")
+                raise
+
+    def initialize_fresh_genesis(self, authorization: Mapping[str, Any], registry: Mapping[str, Any], *, now) -> dict[str, Any]:
+        """Consume a dual-signed bootstrap only on an empty v0550 witness database."""
+        from .bootstrap import fresh_genesis_checkpoint, verify_fresh_genesis_authorization
+        with self.lock:
+            self.db.execute("BEGIN IMMEDIATE")
+            try:
+                if self.db.execute("SELECT 1 FROM witness_state WHERE id=1").fetchone():
+                    raise ContractError("WITNESS_ALREADY_INITIALIZED", "fresh genesis cannot replace any initialized witness")
+                if self.db.execute("SELECT 1 FROM authority_rotations LIMIT 1").fetchone():
+                    raise ContractError("FRESH_GENESIS_NOT_EMPTY", "rotation history exists; fresh genesis is forbidden")
+                if self.db.execute("SELECT 1 FROM genesis_authorizations LIMIT 1").fetchone():
+                    raise ContractError("FRESH_GENESIS_AUTHORIZATION_REPLAYED", "bootstrap authorization was already consumed")
+                tables = {row[0] for row in self.db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+                unknown = tables - {"witness_state", "authority_rotations", "genesis_authorizations", "sqlite_sequence"}
+                if unknown:
+                    raise ContractError("FRESH_GENESIS_STATE_NOT_EMPTY", "witness contains unrecognized durable tables")
+                verified = verify_fresh_genesis_authorization(authorization, registry, now=now)
+                genesis = fresh_genesis_checkpoint(authorization, registry, now=now)
+                self.db.execute("INSERT INTO witness_state VALUES(1,?,?,?,?,?,?,?)", (
+                    WITNESS_PROFILE, genesis["authority_id"], genesis["epoch"], genesis["sequence"],
+                    genesis["checkpoint_hash"], genesis["previous_checkpoint_hash"],
+                    json.dumps(genesis, sort_keys=True, separators=(",", ":"))))
+                self.db.execute("INSERT INTO genesis_authorizations VALUES(?,?,?,?,?,?,?)", (
+                    verified["bootstrap_id"], verified["authorization_hash"], verified["authority_id"],
+                    verified["epoch"], verified["registry_sha256"], genesis["checkpoint_hash"],
+                    json.dumps(dict(authorization), sort_keys=True, separators=(",", ":"))))
+                self.db.execute("COMMIT")
+                return genesis
             except Exception:
                 self.db.execute("ROLLBACK")
                 raise
@@ -166,6 +208,8 @@ class SQLiteWitness:
 def build_genesis(authority_id: str, epoch: int = 1) -> dict[str, Any]:
     if epoch != 1:
         raise ContractError("WITNESS_BOOTSTRAP_EPOCH_FORBIDDEN", "only epoch 1 may be initialized; later epochs require a signed rotation certificate")
+    if authority_id == "thronos-earn-regtest-v0550-fresh":
+        raise ContractError("FRESH_GENESIS_AUTHORIZATION_REQUIRED", "v0550 fresh genesis requires the dual-signed bootstrap ceremony")
     previous = "sha256:" + "0" * 64
     body = {"profile": WITNESS_PROFILE, "authority_id": authority_id, "epoch": epoch,
             "sequence": 0, "previous_checkpoint_hash": previous, "checkpoint_hash": previous,

@@ -18,6 +18,8 @@ from .workflow import (broadcast_transaction, create_operator_approval, import_e
                        load_json, make_journal, make_registry, make_witness, private_key_for_role,
                        reconcile_transaction, recover_signing, sign_psbt, write_json_atomic)
 from .witness import SQLiteWitness, build_genesis, serve_witness
+from .bootstrap import (FRESH_AUTHORITY_ID, create_fresh_genesis_authorization,
+                        fresh_genesis_checkpoint, verify_fresh_genesis_authorization)
 
 
 def _check_flags() -> None:
@@ -92,7 +94,10 @@ def command_operator_approve(args) -> None:
     supplied = _type_confirmation(f"Review destination {intent['destination_address']} / change {intent['change_address']} / fee {intent['fee_sat']} sat. Type exactly '{phrase}': ")
     if supplied != phrase: raise ContractError("OPERATOR_CONFIRMATION_MISMATCH", "explicit operator approval did not match exact transaction summary")
     key = _role_key(config, registry, "operator", "operator_private_key_file")
-    approval = create_operator_approval(intent, key, key_for_role(registry, "operator"), expires_seconds=args.expires_seconds)
+    fresh_domain = config.get("authority_id") == FRESH_AUTHORITY_ID
+    registry_hash = "sha256:" + hashlib.sha256(canonical_json(registry)).hexdigest() if fresh_domain else None
+    approval = create_operator_approval(intent, key, key_for_role(registry, "operator"), expires_seconds=args.expires_seconds,
+        authority_domain_id=FRESH_AUTHORITY_ID if fresh_domain else None, registry_sha256=registry_hash)
     write_json_atomic(args.output, approval)
     print(json.dumps({"status": "approved", "approval_id": approval["approval_id"], "approval_hash": approval["approval_hash"], "expires_at": approval["expires_at"], "output": args.output}, indent=2))
 
@@ -104,7 +109,8 @@ def command_authority_issue(args) -> None:
     if _type_confirmation(f"Authority grant is bound to the exact approved PSBT/transaction. Type '{phrase}': ") != phrase:
         raise ContractError("AUTHORITY_CONFIRMATION_MISMATCH", "grant issuance confirmation did not match")
     key = _role_key(config, registry, "authority", "authority_private_key_file")
-    bundle = issue_authority_bundle(intent, approval, key, key_for_role(registry, "authority"), registry, grant_seconds=args.grant_seconds)
+    bundle = issue_authority_bundle(intent, approval, key, key_for_role(registry, "authority"), registry,
+        grant_seconds=args.grant_seconds, authority_domain_id=FRESH_AUTHORITY_ID if config.get("authority_id") == FRESH_AUTHORITY_ID else None)
     write_json_atomic(args.output, bundle)
     print(json.dumps({"status": "issued", "grant_id": bundle["grant"]["grant_id"], "grant_hash": bundle["grant"]["grant_hash"], "expires_at": bundle["grant"]["expires_at"], "output": args.output}, indent=2))
 
@@ -115,6 +121,100 @@ def command_witness_init(args) -> None:
     genesis = build_genesis(args.authority_id, args.epoch)
     witness = SQLiteWitness(args.database, genesis=genesis, initialize=True)
     print(json.dumps({"status": "initialized", "checkpoint": witness.read()}, indent=2))
+
+
+def _fresh_config(config, *, local_witness=False):
+    if config.get("authority_id") != FRESH_AUTHORITY_ID or int(config.get("epoch", 1)) != 1:
+        raise ContractError("FRESH_GENESIS_CONFIG_INVALID", "bootstrap config must name the v0550 fresh authority ID at epoch 1")
+    if local_witness and not config.get("witness_database"):
+        raise ContractError("WITNESS_DATABASE_PATH_MISSING", "bootstrap config must pin the local Windows witness database path")
+
+
+def _assert_witness_never_initialized(witness):
+    try:
+        witness.read()
+    except ContractError as exc:
+        if exc.code != "WITNESS_NOT_INITIALIZED":
+            raise
+    else:
+        raise ContractError("FRESH_GENESIS_STATE_NOT_EMPTY", "independent witness already has a checkpoint")
+    if witness.db.execute("SELECT 1 FROM authority_rotations LIMIT 1").fetchone():
+        raise ContractError("FRESH_GENESIS_STATE_NOT_EMPTY", "witness contains authority rotation history")
+    if witness.db.execute("SELECT 1 FROM genesis_authorizations LIMIT 1").fetchone():
+        raise ContractError("FRESH_GENESIS_AUTHORIZATION_REPLAYED", "witness has already consumed a fresh bootstrap approval")
+    tables = {row[0] for row in witness.db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if tables - {"witness_state", "authority_rotations", "genesis_authorizations", "sqlite_sequence"}:
+        raise ContractError("FRESH_GENESIS_STATE_NOT_EMPTY", "witness contains unrecognized durable tables")
+
+
+def command_fresh_bootstrap_approve(args) -> None:
+    _check_flags()
+    config = load_json(args.config); _fresh_config(config, local_witness=True); registry = make_registry(config)
+    preflight = load_json(args.debian_preflight)
+    selected = {key: preflight.get(key) for key in ("state", "candidate_for_fresh_genesis", "open_reservations", "witness_state")}
+    if (selected["state"] != "verified_never_initialized" or selected["candidate_for_fresh_genesis"] is not True
+            or selected["open_reservations"] != 0 or selected["witness_state"] != "uninitialized"):
+        raise ContractError("FRESH_GENESIS_DEBIAN_PREFLIGHT_INVALID", "Debian host is not verified never-initialized; stop without key prompts")
+    witness = SQLiteWitness(config["witness_database"])
+    try:
+        _assert_witness_never_initialized(witness)
+        digest = "sha256:" + hashlib.sha256(canonical_json(registry)).hexdigest()
+        phrase = f"APPROVE FRESH REGTEST {digest}"
+        print("Debian preflight evidence reviewed for this approval:")
+        print(json.dumps(selected, sort_keys=True, indent=2))
+        if _type_confirmation(f"Review Debian never-initialized preflight and empty Windows witness. Type exactly '{phrase}': ") != phrase:
+            raise ContractError("FRESH_GENESIS_APPROVAL_MISMATCH", "fresh genesis approval confirmation did not match")
+        operator_key = _role_key(config, registry, "operator", "operator_private_key_file")
+        authority_key = _role_key(config, registry, "authority", "authority_private_key_file")
+        from datetime import timedelta
+        now = utc_now()
+        authorization = create_fresh_genesis_authorization(registry, operator_key, authority_key, now=now,
+            expires_at=now + timedelta(hours=1), debian_preflight=selected)
+        write_json_atomic(args.output, authorization)
+        print(json.dumps({"status": "approved_not_initialized", "authority_id": FRESH_AUTHORITY_ID,
+            "bootstrap_id": authorization["bootstrap_id"], "registry_sha256": digest,
+            "authorization_hash": authorization["authorization_hash"], "expires_at": authorization["expires_at"],
+            "output": args.output, "signing_or_broadcast": False}, indent=2))
+    finally:
+        witness.db.close()
+
+
+def command_fresh_bootstrap_witness(args) -> None:
+    _check_flags()
+    config = load_json(args.config); _fresh_config(config, local_witness=True); registry = make_registry(config)
+    authorization = load_json(args.authorization)
+    verify_fresh_genesis_authorization(authorization, registry, now=utc_now())
+    witness = SQLiteWitness(config["witness_database"])
+    try:
+        _assert_witness_never_initialized(witness)
+        checkpoint = witness.initialize_fresh_genesis(authorization, registry, now=utc_now())
+        print(json.dumps({"status": "witness_initialized_no_execution", "checkpoint": checkpoint,
+                          "signing_or_broadcast": False}, indent=2))
+    finally:
+        witness.db.close()
+
+
+def command_fresh_bootstrap_journal(args) -> None:
+    _check_flags()
+    config = load_json(args.config); _fresh_config(config); registry = make_registry(config)
+    authorization = load_json(args.authorization)
+    checkpoint = fresh_genesis_checkpoint(authorization, registry, allow_expired=True)
+    for path in (Path(config["journal_file"]), Path(str(config["journal_file"]) + "-wal"),
+                 Path(str(config["journal_file"]) + "-shm"), Path(str(config["journal_file"]) + ".anchor.json"),
+                 Path(config["signed_transaction_dir"])):
+        if path.exists():
+            raise ContractError("FRESH_GENESIS_STATE_NOT_EMPTY", f"Debian bootstrap refuses existing settlement state path: {path.name}")
+    witness = make_witness(config)
+    if witness.read() != checkpoint:
+        raise ContractError("FRESH_GENESIS_WITNESS_MISMATCH", "witness is not at the exact dual-signed bootstrap checkpoint")
+    journal = DurableJournal(config["journal_file"], config["signed_transaction_dir"], witness,
+        authority_id=FRESH_AUTHORITY_ID, epoch=1, bootstrap=True, registry=registry,
+        bootstrap_authorization=authorization)
+    try:
+        print(json.dumps({"status": "fresh_genesis_initialized_no_execution",
+                          "checkpoint": journal.assert_synchronized(), "signing_or_broadcast": False}, indent=2))
+    finally:
+        journal.close()
 
 
 def command_witness_serve(args) -> None:
@@ -352,6 +452,12 @@ def parser() -> argparse.ArgumentParser:
     q.add_argument("--config", required=True); q.add_argument("--intent", required=True); q.add_argument("--approval", required=True); q.add_argument("--output", required=True); q.add_argument("--grant-seconds", type=int, default=120); q.set_defaults(func=command_authority_issue)
     q = sub.add_parser("witness-init", help="explicit one-time independent witness genesis initialization")
     q.add_argument("--database", required=True); q.add_argument("--authority-id", required=True); q.add_argument("--epoch", type=int, default=1); q.set_defaults(func=command_witness_init)
+    q = sub.add_parser("fresh-bootstrap-approve", help="dual-sign a fresh v0550 genesis only after Debian preflight review")
+    q.add_argument("--config", required=True); q.add_argument("--debian-preflight", required=True); q.add_argument("--output", required=True); q.set_defaults(func=command_fresh_bootstrap_approve)
+    q = sub.add_parser("fresh-bootstrap-witness", help="consume the one-time approval on the empty Windows witness")
+    q.add_argument("--config", required=True); q.add_argument("--authorization", required=True); q.set_defaults(func=command_fresh_bootstrap_witness)
+    q = sub.add_parser("fresh-bootstrap-journal", help="initialize the absent Debian journal against the exact approved witness genesis")
+    q.add_argument("--config", required=True); q.add_argument("--authorization", required=True); q.set_defaults(func=command_fresh_bootstrap_journal)
     q = sub.add_parser("witness-serve", help="run independent HTTPS mTLS checkpoint service")
     q.add_argument("--database", required=True); q.add_argument("--host", default="0.0.0.0"); q.add_argument("--port", type=int, default=9443); q.add_argument("--cert", required=True); q.add_argument("--key", required=True); q.add_argument("--client-ca", required=True); q.add_argument("--expected-client-cn", default="thronos-regtest-signer"); q.set_defaults(func=command_witness_serve)
     q = sub.add_parser("journal-init", help="initialize signer journal only against initialized Windows witness")

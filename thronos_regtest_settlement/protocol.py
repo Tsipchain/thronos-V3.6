@@ -7,7 +7,7 @@ from typing import Any, Mapping
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from .security import ContractError, DOMAINS, digest_object, iso, parse_time, verify_object
-from .registry import key_for_role
+from .registry import key_for_role, registry_release
 
 INTENT_FIELDS = {
     "authorization_ref", "cashout_id", "network", "tip_height", "tip_hash",
@@ -21,6 +21,8 @@ INTENT_FIELDS = {
     "fence_token", "single_executor_id",
 }
 INTENT_HASH_FIELDS = tuple(sorted(INTENT_FIELDS))
+FRESH_APPROVAL_DOMAIN = b"thronos/regtest-settlement-operator-approval/v0.5.5.0-fresh\n"
+FRESH_GRANT_DOMAIN = b"thronos/regtest-settlement-authority-grant/v0.5.5.0-fresh\n"
 
 
 def validate_intent(intent: Mapping[str, Any]) -> dict[str, Any]:
@@ -63,13 +65,14 @@ def intent_hash(intent: Mapping[str, Any]) -> str:
     return digest_object(DOMAINS["intent"], {key: normalized[key] for key in INTENT_HASH_FIELDS})
 
 
-def approve_intent(intent: Mapping[str, Any], operator_key: Ed25519PrivateKey, operator_record: Mapping[str, Any], *, now: datetime, expires_at: datetime) -> dict[str, Any]:
+def approve_intent(intent: Mapping[str, Any], operator_key: Ed25519PrivateKey, operator_record: Mapping[str, Any], *, now: datetime, expires_at: datetime,
+                   authority_domain_id: str | None = None, registry_sha256: str | None = None) -> dict[str, Any]:
     normalized = validate_intent(intent)
     if operator_record.get("key_id") != normalized["operator_key_id"] or operator_record.get("identity") != normalized["operator_identity"]:
         raise ContractError("OPERATOR_IDENTITY_MISMATCH", "operator private key identity does not match intent")
     ihash = intent_hash(normalized)
     fields = {
-        "profile": "thronos-regtest-operator-approval-v0.5.4.8",
+        "profile": "thronos-regtest-operator-approval-v0.5.5.0" if authority_domain_id else "thronos-regtest-operator-approval-v0.5.4.8",
         "approval_id": f"approval:{normalized['authorization_ref']}:{ihash[7:23]}",
         "decision": "approved",
         "operator_identity": normalized["operator_identity"],
@@ -80,16 +83,23 @@ def approve_intent(intent: Mapping[str, Any], operator_key: Ed25519PrivateKey, o
         "intent_hash": ihash,
         "binding": {key: normalized[key] for key in INTENT_HASH_FIELDS},
     }
+    if authority_domain_id is not None:
+        if authority_domain_id != "thronos-earn-regtest-v0550-fresh" or not registry_sha256:
+            raise ContractError("AUTHORITY_DOMAIN_BINDING_INVALID", "v0550 fresh approvals require the pinned fresh domain and registry digest")
+        fields["authority_domain_id"] = authority_domain_id
+        fields["registry_sha256"] = registry_sha256
     if parse_time(fields["expires_at"]) <= now or parse_time(fields["approved_at"]) >= parse_time(fields["expires_at"]):
         raise ContractError("OPERATOR_APPROVAL_EXPIRED", "operator approval must expire in the future")
-    value_hash = digest_object(DOMAINS["approval"], fields)
+    approval_domain = FRESH_APPROVAL_DOMAIN if authority_domain_id else DOMAINS["approval"]
+    value_hash = digest_object(approval_domain, fields)
     from .security import b64u
     return {**fields, "approval_hash": value_hash,
-            "signature": b64u(operator_key.sign(DOMAINS["approval"] + value_hash.encode("ascii")))}
+            "signature": b64u(operator_key.sign(approval_domain + value_hash.encode("ascii")))}
 
 
 def issue_grant(intent: Mapping[str, Any], approval: Mapping[str, Any], authority_key: Ed25519PrivateKey,
-                authority_record: Mapping[str, Any], *, now: datetime, grant_seconds: int = 120) -> dict[str, Any]:
+                authority_record: Mapping[str, Any], *, now: datetime, grant_seconds: int = 120,
+                authority_domain_id: str | None = None, registry_sha256: str | None = None) -> dict[str, Any]:
     normalized = validate_intent(intent)
     if grant_seconds <= 0 or grant_seconds > 120:
         raise ContractError("GRANT_LIFETIME_INVALID", "Regtest grants may last at most 120 seconds")
@@ -98,6 +108,13 @@ def issue_grant(intent: Mapping[str, Any], approval: Mapping[str, Any], authorit
         raise ContractError("OPERATOR_APPROVAL_BINDING_MISMATCH", "signed operator approval is not for this exact intent")
     if approval.get("binding") != {key: normalized[key] for key in INTENT_HASH_FIELDS}:
         raise ContractError("OPERATOR_APPROVAL_BINDING_MISMATCH", "operator approval field set differs from intent")
+    if authority_domain_id is not None:
+        if (authority_domain_id != "thronos-earn-regtest-v0550-fresh" or not registry_sha256
+                or approval.get("authority_domain_id") != authority_domain_id
+                or approval.get("registry_sha256") != registry_sha256):
+            raise ContractError("AUTHORITY_DOMAIN_BINDING_INVALID", "grant must preserve the operator-approved fresh domain and registry digest")
+    elif "authority_domain_id" in approval or "registry_sha256" in approval:
+        raise ContractError("AUTHORITY_DOMAIN_BINDING_INVALID", "domain-bound approval requires a domain-bound authority grant")
     if parse_time(approval["expires_at"]) <= now:
         raise ContractError("OPERATOR_APPROVAL_EXPIRED", "operator approval has expired")
     if parse_time(normalized["lease_expires_at"]) <= now + timedelta(seconds=grant_seconds):
@@ -107,7 +124,7 @@ def issue_grant(intent: Mapping[str, Any], approval: Mapping[str, Any], authorit
     if normalized["operator_key_id"] == normalized["authority_key_id"] or normalized["receipt_key_id"] in {normalized["authority_key_id"], normalized["operator_key_id"]}:
         raise ContractError("KEY_ROLE_REUSE", "authority, operator and receipt identities must be distinct")
     grant_fields = {
-        "profile": "thronos-regtest-authority-grant-v0.5.4.8",
+        "profile": "thronos-regtest-authority-grant-v0.5.5.0-fresh" if authority_domain_id else "thronos-regtest-authority-grant-v0.5.4.8",
         "grant_id": f"grant:{normalized['authorization_ref']}:{ihash[7:23]}",
         "authority_identity": authority_record["identity"],
         "authority_key_id": authority_record["key_id"],
@@ -126,16 +143,21 @@ def issue_grant(intent: Mapping[str, Any], approval: Mapping[str, Any], authorit
         "receipt_key_id": normalized["receipt_key_id"],
         "transaction": normalized,
     }
-    value_hash = digest_object(DOMAINS["grant"], grant_fields)
+    if authority_domain_id is not None:
+        grant_fields["authority_domain_id"] = authority_domain_id
+        grant_fields["registry_sha256"] = registry_sha256
+    grant_domain = FRESH_GRANT_DOMAIN if authority_domain_id else DOMAINS["grant"]
+    value_hash = digest_object(grant_domain, grant_fields)
     from .security import b64u
     return {"operator_approval": dict(approval), "grant": {**grant_fields, "grant_hash": value_hash,
-            "signature": b64u(authority_key.sign(DOMAINS["grant"] + value_hash.encode("ascii")))}}
+            "signature": b64u(authority_key.sign(grant_domain + value_hash.encode("ascii")))}}
 
 
 def verify_bundle(bundle: Mapping[str, Any], registry: Mapping[str, Any], *, now: datetime,
                   expected_executor_id: str | None = None, expected_fence: int | None = None,
-                  allow_expired: bool = False) -> dict[str, Any]:
-    if bundle.get("profile") != "thronos-regtest-integrated-settlement-bundle-v0.5.4.8" or bundle.get("network") != "regtest":
+                  allow_expired: bool = False, expected_authority_domain_id: str | None = None) -> dict[str, Any]:
+    fresh_profile = bundle.get("profile") == "thronos-regtest-integrated-settlement-bundle-v0.5.5.0-fresh"
+    if bundle.get("profile") not in {"thronos-regtest-integrated-settlement-bundle-v0.5.4.8", "thronos-regtest-integrated-settlement-bundle-v0.5.5.0-fresh"} or bundle.get("network") != "regtest":
         raise ContractError("BUNDLE_PROFILE_INVALID", "unsupported settlement profile or network")
     intent = validate_intent(bundle["intent"])
     approval, grant = bundle["operator_approval"], bundle["grant"]
@@ -151,8 +173,26 @@ def verify_bundle(bundle: Mapping[str, Any], registry: Mapping[str, Any], *, now
         raise ContractError("REGISTRY_IDENTITY_MISMATCH", "operator, authority, signer and receipt identities differ from pinned registry")
     if approval.get("operator_key_id") != operator["key_id"] or approval.get("intent_hash") != intent_hash(intent):
         raise ContractError("OPERATOR_APPROVAL_BINDING_MISMATCH", "operator approval is not bound to exact intent")
-    approve_fields = {key: approval[key] for key in ("profile", "approval_id", "decision", "operator_identity", "operator_key_id", "approved_at", "expires_at", "network", "intent_hash", "binding")}
-    verify_object(operator["public_key"], DOMAINS["approval"], approve_fields, approval["approval_hash"], approval["signature"])
+    if fresh_profile:
+        from .bootstrap import FRESH_AUTHORITY_ID
+        from .rotation import registry_sha256 as _registry_sha256
+        if (registry_release(registry) != "v0550"
+                or approval.get("profile") != "thronos-regtest-operator-approval-v0.5.5.0"
+                or grant.get("profile") != "thronos-regtest-authority-grant-v0.5.5.0-fresh"
+                or approval.get("authority_domain_id") != FRESH_AUTHORITY_ID
+                or approval.get("registry_sha256") != _registry_sha256(registry)
+                or grant.get("authority_domain_id") != FRESH_AUTHORITY_ID
+                or grant.get("registry_sha256") != _registry_sha256(registry)
+                or expected_authority_domain_id not in {None, FRESH_AUTHORITY_ID}):
+            raise ContractError("AUTHORITY_DOMAIN_BINDING_INVALID", "fresh execution grant is not bound to the active v0550 registry and domain")
+        approve_names = ("profile", "approval_id", "decision", "operator_identity", "operator_key_id", "approved_at", "expires_at", "network", "intent_hash", "binding", "authority_domain_id", "registry_sha256")
+    else:
+        if expected_authority_domain_id == "thronos-earn-regtest-v0550-fresh" or "authority_domain_id" in approval or "authority_domain_id" in grant:
+            raise ContractError("AUTHORITY_DOMAIN_BINDING_INVALID", "historical settlement bundle cannot execute in a fresh v0550 authority domain")
+        approve_names = ("profile", "approval_id", "decision", "operator_identity", "operator_key_id", "approved_at", "expires_at", "network", "intent_hash", "binding")
+    approve_fields = {key: approval[key] for key in approve_names}
+    approval_domain = FRESH_APPROVAL_DOMAIN if fresh_profile else DOMAINS["approval"]
+    verify_object(operator["public_key"], approval_domain, approve_fields, approval["approval_hash"], approval["signature"])
     approval_expiry = parse_time(approval["expires_at"])
     if approval["decision"] != "approved" or approval_issued_at > now:
         raise ContractError("OPERATOR_APPROVAL_EXPIRED", "operator approval is revoked or not yet valid")
@@ -162,7 +202,8 @@ def verify_bundle(bundle: Mapping[str, Any], registry: Mapping[str, Any], *, now
     elif approval_expiry <= now:
         raise ContractError("OPERATOR_APPROVAL_EXPIRED", "operator approval has expired")
     grant_fields = {key: value for key, value in grant.items() if key not in {"grant_hash", "signature"}}
-    verify_object(authority["public_key"], DOMAINS["grant"], grant_fields, grant["grant_hash"], grant["signature"])
+    grant_domain = FRESH_GRANT_DOMAIN if fresh_profile else DOMAINS["grant"]
+    verify_object(authority["public_key"], grant_domain, grant_fields, grant["grant_hash"], grant["signature"])
     if grant.get("authority_identity") != authority["identity"] or grant.get("authority_key_id") != authority["key_id"]:
         raise ContractError("AUTHORITY_IDENTITY_MISMATCH", "grant authority identity differs from pinned registry")
     if grant["intent_hash"] != intent_hash(intent) or grant["operator_approval_hash"] != approval["approval_hash"] or grant["transaction"] != intent:
@@ -181,6 +222,9 @@ def verify_bundle(bundle: Mapping[str, Any], registry: Mapping[str, Any], *, now
         raise ContractError("EXECUTOR_ID_MISMATCH", "grant is bound to another single executor")
     if expected_fence is not None and grant["fence_token"] != expected_fence:
         raise ContractError("STALE_FENCE", "grant fence is stale")
+    if expected_authority_domain_id is not None:
+        if not fresh_profile or grant.get("authority_domain_id") != expected_authority_domain_id:
+            raise ContractError("AUTHORITY_DOMAIN_MISMATCH", "signed execution grant belongs to another authority domain")
     return intent
 
 

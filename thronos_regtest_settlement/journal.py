@@ -18,12 +18,28 @@ JOURNAL_DOMAIN = JOURNAL_CHECKPOINT_DOMAIN
 
 
 class DurableJournal:
-    def __init__(self, path: str | Path, artifact_dir: str | Path, witness: CheckpointWitness, *, authority_id: str, epoch: int = 1, bootstrap: bool = False, recovery_only: bool = False):
+    def __init__(self, path: str | Path, artifact_dir: str | Path, witness: CheckpointWitness, *, authority_id: str, epoch: int = 1, bootstrap: bool = False, recovery_only: bool = False, registry: Mapping[str, Any] | None = None, bootstrap_authorization: Mapping[str, Any] | None = None):
         self.path, self.anchor_path = Path(path), Path(str(path) + ".anchor.json")
         self.artifact_dir = Path(artifact_dir)
         self.witness, self.authority_id, self.epoch = witness, authority_id, epoch
+        self.registry, self.bootstrap_authorization = registry, bootstrap_authorization
         self.recovery_only = recovery_only
         self.lock = threading.RLock()
+        from .bootstrap import FRESH_AUTHORITY_ID
+        self.fresh_domain = authority_id == FRESH_AUTHORITY_ID
+        if self.fresh_domain and epoch != 1:
+            raise ContractError("JOURNAL_BOOTSTRAP_EPOCH_FORBIDDEN", "fresh v0550 genesis is a distinct epoch-1 domain")
+        if bootstrap and self.fresh_domain:
+            if registry is None or bootstrap_authorization is None:
+                raise ContractError("FRESH_GENESIS_AUTHORIZATION_REQUIRED", "fresh v0550 journal bootstrap needs the pinned registry and dual-signed approval")
+            if any(path.exists() for path in (self.path, Path(str(self.path) + "-wal"), Path(str(self.path) + "-shm"), self.anchor_path)) or self.artifact_dir.exists():
+                raise ContractError("FRESH_GENESIS_STATE_NOT_EMPTY", "fresh bootstrap requires absent journal, sidecars, anchor and signed-artifact directory")
+            from .bootstrap import fresh_genesis_checkpoint
+            fresh_genesis_checkpoint(bootstrap_authorization, registry, allow_expired=True)
+        elif bootstrap_authorization is not None:
+            raise ContractError("FRESH_GENESIS_AUTHORIZATION_SCOPE_INVALID", "bootstrap authorization is accepted only for the fresh v0550 domain")
+        if self.fresh_domain and not bootstrap and not self.path.exists():
+            raise ContractError("JOURNAL_NOT_INITIALIZED", "fresh v0550 journal requires its explicit authorized genesis bootstrap")
         self.path.parent.mkdir(parents=True, exist_ok=True); self.artifact_dir.mkdir(parents=True, exist_ok=True)
         if os.name != "nt":
             os.chmod(self.path.parent, 0o700); os.chmod(self.artifact_dir, 0o700)
@@ -43,14 +59,29 @@ class DurableJournal:
             if remote != local:
                 self.db.close(); raise ContractError("WITNESS_GENESIS_MISMATCH", "independent witness must be initialized with the same offline genesis")
             self._write_anchor(local)
+            if self.fresh_domain:
+                self._bind_fresh_journal_checkpoint(allow_committed_recovery=False)
+        elif self.fresh_domain and not self._has_genesis_identity_table():
+            self.db.close(); raise ContractError("FRESH_GENESIS_IDENTITY_MISSING", "fresh-domain journal lacks its durable genesis authorization record")
         if not self.recovery_only:
             self._validate_local()
+            if self.fresh_domain:
+                local = self.checkpoint()
+                if local.get("sequence") == 0 and local.get("genesis_profile"):
+                    self._bind_fresh_journal_checkpoint(allow_committed_recovery=True)
 
     def _has_state_table(self) -> bool:
         return bool(self.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='state'").fetchone())
 
+    def _has_genesis_identity_table(self) -> bool:
+        return bool(self.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='genesis_identity'").fetchone())
+
     def _create(self) -> None:
-        genesis = build_genesis(self.authority_id, self.epoch)
+        if self.fresh_domain:
+            from .bootstrap import fresh_genesis_checkpoint
+            genesis = fresh_genesis_checkpoint(self.bootstrap_authorization, self.registry, allow_expired=True)
+        else:
+            genesis = build_genesis(self.authority_id, self.epoch)
         self.db.executescript("""
           CREATE TABLE state (id INTEGER PRIMARY KEY CHECK(id=1), authority_id TEXT NOT NULL, epoch INTEGER NOT NULL,
             sequence INTEGER NOT NULL, checkpoint_hash TEXT NOT NULL, previous_checkpoint_hash TEXT NOT NULL,
@@ -67,8 +98,14 @@ class DurableJournal:
           CREATE TABLE checkpoints (sequence INTEGER PRIMARY KEY, checkpoint_hash TEXT NOT NULL UNIQUE,
             previous_checkpoint_hash TEXT NOT NULL, event_id TEXT NOT NULL, journal_hash TEXT NOT NULL, status TEXT NOT NULL);
         """)
-        self.db.execute("INSERT INTO state VALUES(1,?,?,?,?,?,?,?,?)", (self.authority_id, self.epoch, 0, genesis["checkpoint_hash"], genesis["previous_checkpoint_hash"], genesis["journal_hash"], "genesis", "initialized"))
-        self.db.execute("INSERT INTO checkpoints VALUES(?,?,?,?,?,?)", (0, genesis["checkpoint_hash"], genesis["previous_checkpoint_hash"], "genesis", genesis["journal_hash"], "initialized"))
+        if self.fresh_domain:
+            self.db.execute("CREATE TABLE genesis_identity (id INTEGER PRIMARY KEY CHECK(id=1), genesis_profile TEXT NOT NULL, genesis_id TEXT NOT NULL UNIQUE, authority_domain_id TEXT NOT NULL, registry_sha256 TEXT NOT NULL, bootstrap_authorization_hash TEXT NOT NULL UNIQUE, authorization_json TEXT NOT NULL)")
+            self.db.execute("INSERT INTO genesis_identity VALUES(1,?,?,?,?,?,?)", (
+                genesis["genesis_profile"], genesis["genesis_id"], genesis["authority_domain_id"],
+                genesis["registry_sha256"], genesis["bootstrap_authorization_hash"],
+                json.dumps(dict(self.bootstrap_authorization), sort_keys=True, separators=(",", ":"))))
+        self.db.execute("INSERT INTO state VALUES(1,?,?,?,?,?,?,?,?)", (self.authority_id, self.epoch, 0, genesis["checkpoint_hash"], genesis["previous_checkpoint_hash"], genesis["journal_hash"], genesis["event_id"], genesis["status"]))
+        self.db.execute("INSERT INTO checkpoints VALUES(?,?,?,?,?,?)", (0, genesis["checkpoint_hash"], genesis["previous_checkpoint_hash"], genesis["event_id"], genesis["journal_hash"], genesis["status"]))
 
     def _state(self) -> dict[str, Any]:
         row = self.db.execute("SELECT * FROM state WHERE id=1").fetchone()
@@ -83,14 +120,22 @@ class DurableJournal:
 
     def checkpoint(self) -> dict[str, Any]:
         state = self._state()
-        return {"profile": "thronos-independent-regtest-rollback-witness-v0.5.4.8",
+        checkpoint = {"profile": "thronos-independent-regtest-rollback-witness-v0.5.4.8",
                 "authority_id": state["authority_id"], "epoch": state["epoch"], "sequence": state["sequence"],
                 "checkpoint_hash": state["checkpoint_hash"], "previous_checkpoint_hash": state["previous_checkpoint_hash"],
                 "event_id": state["event_id"], "journal_hash": state["journal_hash"], "status": state["status"]}
+        if self._has_genesis_identity_table():
+            row = self.db.execute("SELECT genesis_profile,genesis_id,authority_domain_id,registry_sha256,bootstrap_authorization_hash FROM genesis_identity WHERE id=1").fetchone()
+            if row is None:
+                raise ContractError("FRESH_GENESIS_IDENTITY_MISSING", "fresh-domain journal genesis identity row is missing")
+            checkpoint.update(dict(row))
+        return checkpoint
 
     def _write_anchor(self, checkpoint: Mapping[str, Any]) -> None:
         self.anchor_path.parent.mkdir(parents=True, exist_ok=True)
-        fields = {k: checkpoint[k] for k in ("authority_id", "epoch", "sequence", "checkpoint_hash", "previous_checkpoint_hash")}
+        anchor_keys = ["authority_id", "epoch", "sequence", "checkpoint_hash", "previous_checkpoint_hash"]
+        anchor_keys.extend(key for key in ("authority_domain_id", "genesis_profile", "genesis_id", "registry_sha256", "bootstrap_authorization_hash") if key in checkpoint)
+        fields = {k: checkpoint[k] for k in anchor_keys}
         fd, temp = tempfile.mkstemp(prefix=self.anchor_path.name + ".", dir=str(self.anchor_path.parent))
         try:
             with os.fdopen(fd, "wb") as handle:
@@ -105,14 +150,70 @@ class DurableJournal:
 
     def _validate_local(self) -> None:
         state = self._state()
+        if state["authority_id"] != self.authority_id or state["epoch"] != self.epoch:
+            raise ContractError("AUTHORITY_DOMAIN_MISMATCH", "configured authority domain and epoch differ from durable journal state")
+        has_genesis = self._has_genesis_identity_table()
+        if self.fresh_domain != has_genesis:
+            raise ContractError("FRESH_GENESIS_IDENTITY_MISSING", "fresh genesis state marker does not match configured authority domain")
+        if has_genesis:
+            if self.registry is None:
+                raise ContractError("FRESH_GENESIS_REGISTRY_REQUIRED", "fresh-domain journal verification requires the installed pinned registry")
+            record = self.db.execute("SELECT * FROM genesis_identity WHERE id=1").fetchone()
+            if record is None:
+                raise ContractError("FRESH_GENESIS_IDENTITY_MISSING", "fresh-domain journal identity row is missing")
+            authorization = json.loads(record["authorization_json"])
+            from .bootstrap import fresh_genesis_checkpoint, verify_fresh_genesis_authorization
+            verify_fresh_genesis_authorization(authorization, self.registry, allow_expired=True)
+            self.bootstrap_authorization = authorization
+            genesis = fresh_genesis_checkpoint(authorization, self.registry, allow_expired=True)
+            if any(record[key] != genesis[key] for key in ("genesis_profile", "genesis_id", "authority_domain_id", "registry_sha256", "bootstrap_authorization_hash")):
+                raise ContractError("FRESH_GENESIS_IDENTITY_MISMATCH", "journal genesis metadata differs from its stored dual-signed authorization")
         try:
             anchor = json.loads(self.anchor_path.read_text(encoding="utf-8"))
         except Exception as exc:
             raise ContractError("LOCAL_ANCHOR_MISSING_OR_INVALID", "local checkpoint anchor is missing or unreadable") from exc
-        for field in ("authority_id", "epoch", "sequence", "checkpoint_hash", "previous_checkpoint_hash"):
-            expected = state["sequence"] if field == "sequence" else state[field]
-            if anchor.get(field) != expected:
-                raise ContractError("LOCAL_ROLLBACK_OR_CRASH_DIVERGENCE", "journal and local durable anchor differ; hold for recovery")
+        expected_anchor = {field: state[field] for field in ("authority_id", "epoch", "sequence", "checkpoint_hash", "previous_checkpoint_hash")}
+        if has_genesis:
+            cp = self.checkpoint()
+            expected_anchor.update({key: cp[key] for key in ("authority_domain_id", "genesis_profile", "genesis_id", "registry_sha256", "bootstrap_authorization_hash")})
+        if anchor != expected_anchor:
+            raise ContractError("LOCAL_ROLLBACK_OR_CRASH_DIVERGENCE", "journal and local durable anchor differ; hold for recovery")
+
+    def _bind_fresh_journal_checkpoint(self, *, allow_committed_recovery: bool) -> dict[str, Any]:
+        """Consume the genesis checkpoint once; finish only the exact crash window."""
+        from .bootstrap import fresh_genesis_checkpoint, fresh_journal_bound_checkpoint
+        if self.registry is None:
+            raise ContractError("FRESH_GENESIS_REGISTRY_REQUIRED", "fresh journal binding requires the pinned v0550 registry")
+        record = self.db.execute("SELECT authorization_json FROM genesis_identity WHERE id=1").fetchone()
+        if record is None:
+            raise ContractError("FRESH_GENESIS_IDENTITY_MISSING", "fresh journal lacks its immutable bootstrap authorization")
+        authorization = json.loads(record["authorization_json"])
+        genesis = fresh_genesis_checkpoint(authorization, self.registry, allow_expired=True)
+        target = fresh_journal_bound_checkpoint(genesis)
+        local = self.checkpoint()
+        if local == target:
+            if self.witness.read() != target:
+                raise ContractError("INDEPENDENT_CHECKPOINT_DIVERGENCE", "fresh journal binding differs from the independent witness")
+            return target
+        if local != genesis:
+            raise ContractError("FRESH_GENESIS_BINDING_STATE_INVALID", "journal is neither the signed genesis nor its one-time bound checkpoint")
+        remote = self.witness.read()
+        if remote == genesis:
+            self.witness.compare_and_set(genesis, target)
+        elif not (allow_committed_recovery and remote == target):
+            raise ContractError("FRESH_GENESIS_BINDING_DIVERGENCE", "witness is neither the authorized genesis nor its exact one-time binding checkpoint")
+        with self.lock:
+            self.db.execute("BEGIN IMMEDIATE")
+            try:
+                if self.checkpoint() != genesis:
+                    raise ContractError("FRESH_GENESIS_BINDING_STATE_INVALID", "journal changed while binding the fresh genesis")
+                self._write_state_checkpoint(target)
+                self.db.execute("COMMIT")
+            except Exception:
+                self.db.execute("ROLLBACK")
+                raise
+            self._write_anchor(target)
+        return target
 
     def assert_synchronized(self) -> dict[str, Any]:
         if self.recovery_only:
@@ -153,6 +254,9 @@ class DurableJournal:
         fields = {"profile": previous["profile"], "authority_id": previous["authority_id"], "epoch": previous["epoch"],
                   "sequence": previous["sequence"] + 1, "previous_checkpoint_hash": previous["checkpoint_hash"],
                   "event_id": event_id, "journal_hash": journal_hash, "status": status}
+        for key in ("authority_domain_id", "genesis_profile", "genesis_id", "registry_sha256", "bootstrap_authorization_hash"):
+            if key in previous:
+                fields[key] = previous[key]
         fields["checkpoint_hash"] = digest_object(JOURNAL_DOMAIN, fields)
         return previous, fields
 
@@ -197,6 +301,8 @@ class DurableJournal:
 
     def quiesce_for_authority_rotation(self, rotation_id: str) -> dict[str, Any]:
         """Durably freeze epoch 1 at a witnessed checkpoint before certifying rotation."""
+        if self.fresh_domain:
+            raise ContractError("AUTHORITY_ROTATION_DOMAIN_FORBIDDEN", "fresh v0550 authority domain has no v0548 epoch-rotation path")
         if not rotation_id or len(rotation_id) > 128:
             raise ContractError("ROTATION_ID_INVALID", "rotation ID is required and must be at most 128 characters")
         with self.lock:
@@ -247,10 +353,25 @@ class DurableJournal:
 
     def reserve(self, bundle: Mapping[str, Any], registry: Mapping[str, Any], *, now, executor_id: str, fence: int, request_id: str) -> dict[str, Any]:
         from .registry import registry_release
-        current_epoch = self._state()["epoch"]
-        if (current_epoch == 1 and registry_release(registry) != "v0547") or (current_epoch >= 2 and registry_release(registry) != "v0550"):
+        state = self._state(); current_epoch = state["epoch"]
+        has_genesis = self._has_genesis_identity_table()
+        release = registry_release(registry)
+        if has_genesis:
+            identity = self.db.execute("SELECT * FROM genesis_identity WHERE id=1").fetchone()
+            from .bootstrap import FRESH_AUTHORITY_ID, verify_fresh_genesis_authorization
+            if (self.authority_id != FRESH_AUTHORITY_ID or current_epoch != 1 or release != "v0550"
+                    or identity is None or identity["registry_sha256"] != "sha256:" + hashlib.sha256(canonical_json(dict(registry))).hexdigest()):
+                raise ContractError("REGISTRY_EPOCH_MISMATCH", "fresh genesis domain requires its exact v0550 registry at epoch 1")
+            if self.registry is None:
+                self.registry = registry
+            verify_fresh_genesis_authorization(json.loads(identity["authorization_json"]), registry, allow_expired=True)
+        elif ((self.authority_id == "thronos-earn-regtest-v0548" and current_epoch not in {1, 2})
+              or (self.authority_id == "thronos-earn-regtest-v0548" and current_epoch == 1 and release != "v0547")
+              or (self.authority_id == "thronos-earn-regtest-v0548" and current_epoch == 2 and release != "v0550")
+              or self.authority_id not in {"thronos-earn-regtest-v0548"}):
             raise ContractError("REGISTRY_EPOCH_MISMATCH", "active registry release does not match the durable authority epoch")
-        intent = verify_bundle(bundle, registry, now=now, expected_executor_id=executor_id, expected_fence=fence)
+        intent = verify_bundle(bundle, registry, now=now, expected_executor_id=executor_id, expected_fence=fence,
+                               expected_authority_domain_id=self.authority_id if self.fresh_domain else None)
         request_hash = digest_object(b"thronos/v0548/reserve-request\n", {"bundle": dict(bundle), "request_id": request_id})
         with self.lock:
             self.assert_synchronized()

@@ -47,15 +47,24 @@ INCLUDE = [
 INCLUDE_V0550 = [
     Path("installers/windows/Upgrade-ThronosRegtest-v0550.ps1"),
     Path("installers/debian/upgrade-in-place-v0550.sh"),
+    Path("installers/windows/Initialize-ThronosRegtestFreshGenesis-v0550.ps1"),
+    Path("installers/debian/preflight-fresh-genesis-v0550.sh"),
+    Path("installers/debian/initialize-fresh-genesis-v0550.sh"),
     Path("docs/THRONOS_REGTEST_AUTHORITY_OPERATOR_RECOVERY_V0_5_5_0.md"),
+    Path("docs/THRONOS_REGTEST_FRESH_GENESIS_V0_5_5_0.md"),
+    Path("docs/THRONOS_HEADLESS_SETTLEMENT_SIGNER_MILESTONE_V0_5_6_0.md"),
     Path("docs/schemas/thronos-regtest-public-key-registry-v0.5.5.0.json"),
     Path("docs/schemas/thronos-regtest-authority-operator-recovery-v0.5.5.0.json"),
     Path("docs/schemas/thronos-regtest-recovery-state-inspection-v0.5.5.0.json"),
+    Path("docs/schemas/thronos-regtest-fresh-genesis-authorization-v0.5.5.0.json"),
+    Path("docs/schemas/thronos-regtest-fresh-settlement-bundle-v0.5.5.0.json"),
     Path("config/regtest-v0550/trusted-regtest-registry.json"),
     Path("config/regtest-v0550/trusted-regtest-registry.pin.json"),
     Path("config/regtest-v0550/registry-v0550.zip"),
     Path("config/debian-signer-v0550.example.json"),
     Path("config/windows-operator-authority-v0550.example.json"),
+    Path("config/debian-signer-v0550-fresh.example.json"),
+    Path("config/windows-operator-authority-v0550-fresh.example.json"),
 ]
 
 
@@ -109,7 +118,7 @@ def main() -> int:
             f"THRONOS Regtest settlement signer v{args.version}\n"
             "This offline package is Regtest-only. It contains public verification keys only.\n"
             "No private key, passphrase, PSBT, signed transaction, Bitcoin Core cookie, or witness TLS key is included.\n"
-            "For v0.5.5.0, stage side-by-side. Inspect local recovery state; initialized state requires a separately pinned independent recovery authorization.\n"
+            "For v0.5.5.0, stage side-by-side. Use the included never-initialized dual-signed fresh-genesis procedure only for the separate v0550 fresh domain; initialized recovery still requires a separately pinned independent recovery authorization.\n"
             "See the included versioned recovery instructions and Regtest settlement signer runbook.\n", encoding="utf-8")
         manifest_lines = []
         for file in sorted(p for p in stage.rglob("*") if p.is_file() and p.name != "bundle-manifest.sha256"):

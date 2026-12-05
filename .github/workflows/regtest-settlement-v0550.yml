@@ -8,6 +8,7 @@ on:
       - "tests/test_regtest_settlement_v0548.py"
       - "tests/test_regtest_authority_rotation_v0549.py"
       - "tests/test_regtest_authority_recovery_v0550.py"
+      - "tests/test_regtest_fresh_genesis_v0550.py"
       - "tests/fixtures/btc_execution_authorization_v0545.py"
       - "tests/fixtures/btc_actual_clock_authorization_v1.py"
       - "tests/test_btc_execution_authorization_v0545.py"
@@ -15,6 +16,8 @@ on:
       - "docs/THRONOS_REGTEST_SETTLEMENT_SIGNER_V0_5_4_8.md"
       - "docs/THRONOS_REGTEST_AUTHORITY_ROTATION_V0_5_4_9.md"
       - "docs/THRONOS_REGTEST_AUTHORITY_OPERATOR_RECOVERY_V0_5_5_0.md"
+      - "docs/THRONOS_REGTEST_FRESH_GENESIS_V0_5_5_0.md"
+      - "docs/THRONOS_HEADLESS_SETTLEMENT_SIGNER_MILESTONE_V0_5_6_0.md"
       - "docs/schemas/thronos-regtest-*.json"
       - "docs/examples/thronos-regtest-*.json"
       - "config/regtest-v0547/**"
@@ -23,6 +26,9 @@ on:
       - "config/*v0548*.json"
       - "config/*v0549*.json"
       - "config/*v0550*.json"
+      - "installers/windows/Initialize-ThronosRegtestFreshGenesis-v0550.ps1"
+      - "installers/debian/preflight-fresh-genesis-v0550.sh"
+      - "installers/debian/initialize-fresh-genesis-v0550.sh"
       - "installers/**"
       - "requirements-regtest-runtime.txt"
       - ".github/workflows/regtest-settlement-v0550.yml"
@@ -48,8 +54,8 @@ jobs:
           python-version: "3.12"
       - name: Install isolated test dependencies
         run: python -m pip install --disable-pip-version-check pytest jsonschema "cryptography>=41,<51"
-      - name: Run recovery, v0549 audit, v0548 compatibility and preserved Earn regressions
-        run: python -m pytest tests/test_regtest_settlement_v0548.py tests/test_regtest_authority_rotation_v0549.py tests/test_regtest_authority_recovery_v0550.py tests/test_btc_actual_clock_authorization_v1.py tests/test_btc_execution_authorization_v0545.py -q
+      - name: Run fresh genesis, recovery, v0549 audit, v0548 compatibility and preserved Earn regressions
+        run: python -m pytest tests/test_regtest_fresh_genesis_v0550.py tests/test_regtest_settlement_v0548.py tests/test_regtest_authority_rotation_v0549.py tests/test_regtest_authority_recovery_v0550.py tests/test_btc_actual_clock_authorization_v1.py tests/test_btc_execution_authorization_v0545.py -q
       - name: Compile package and build offline Windows v0550 bundle
         shell: pwsh
         run: |
@@ -85,6 +91,8 @@ jobs:
           if ((Get-FileHash -Algorithm SHA256 $launcher).Hash -ne $launcherHash) { throw 'Active v0548 launcher changed during staging.' }
           & (Join-Path $install 'thronos-regtest-v0550.cmd') --help
           if ($LASTEXITCODE -ne 0) { throw 'Staged v0550 command smoke test failed.' }
+          $scriptSource = Get-Content 'installers/windows/Initialize-ThronosRegtestFreshGenesis-v0550.ps1' -Raw
+          [void][scriptblock]::Create($scriptSource)
       - uses: actions/upload-artifact@v4
         with:
           name: thronos-regtest-settlement-v0550-windows
@@ -108,12 +116,12 @@ jobs:
           python-version: "3.12"
       - name: Install isolated test dependencies
         run: python -m pip install --disable-pip-version-check pytest jsonschema "cryptography>=41,<51"
-      - name: Run recovery, v0549 audit, v0548 compatibility and preserved Earn regressions
-        run: python -m pytest tests/test_regtest_settlement_v0548.py tests/test_regtest_authority_rotation_v0549.py tests/test_regtest_authority_recovery_v0550.py tests/test_btc_actual_clock_authorization_v1.py tests/test_btc_execution_authorization_v0545.py -q
+      - name: Run fresh genesis, recovery, v0549 audit, v0548 compatibility and preserved Earn regressions
+        run: python -m pytest tests/test_regtest_fresh_genesis_v0550.py tests/test_regtest_settlement_v0548.py tests/test_regtest_authority_rotation_v0549.py tests/test_regtest_authority_recovery_v0550.py tests/test_btc_actual_clock_authorization_v1.py tests/test_btc_execution_authorization_v0545.py -q
       - name: Compile package and build offline Debian v0550 bundle
         run: |
           python -m compileall -q thronos_regtest_settlement installers/build_v0548_artifacts.py
-          bash -n installers/debian/upgrade-in-place-v0550.sh
+          bash -n installers/debian/upgrade-in-place-v0550.sh installers/debian/preflight-fresh-genesis-v0550.sh installers/debian/initialize-fresh-genesis-v0550.sh
           mkdir -p .artifact-wheelhouse/debian artifacts
           for pyver in 311 312 313; do
             python -m pip download --disable-pip-version-check --only-binary=:all: --dest .artifact-wheelhouse/debian --platform manylinux_2_28_x86_64 --platform manylinux2014_x86_64 --python-version "$pyver" --implementation cp --abi "cp${pyver}" --abi abi3 --abi none 'cryptography>=41,<51'

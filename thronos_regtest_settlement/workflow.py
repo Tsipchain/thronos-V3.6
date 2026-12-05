@@ -51,8 +51,17 @@ def make_witness(config: Mapping[str, Any]) -> CheckpointWitness:
 
 
 def make_journal(config: Mapping[str, Any], witness: CheckpointWitness, *, bootstrap: bool = False, recovery_only: bool = False) -> DurableJournal:
+    from .bootstrap import FRESH_AUTHORITY_ID
+    registry = config.get("_trusted_registry")
+    if registry is None and config.get("authority_id") == FRESH_AUTHORITY_ID:
+        registry = make_registry(config)
+    authorization = config.get("_fresh_bootstrap_authorization")
+    if authorization is None and bootstrap and config.get("fresh_bootstrap_authorization_file"):
+        authorization = load_json(config["fresh_bootstrap_authorization_file"])
     return DurableJournal(config["journal_file"], config["signed_transaction_dir"], witness,
-                          authority_id=config["authority_id"], epoch=int(config.get("epoch", 1)), bootstrap=bootstrap, recovery_only=recovery_only)
+                          authority_id=config["authority_id"], epoch=int(config.get("epoch", 1)), bootstrap=bootstrap,
+                          recovery_only=recovery_only, registry=registry,
+                          bootstrap_authorization=authorization)
 
 
 def make_rpc(config: Mapping[str, Any], *, wallet: str | None, broadcast: bool = False) -> CoreRpc:
@@ -61,22 +70,37 @@ def make_rpc(config: Mapping[str, Any], *, wallet: str | None, broadcast: bool =
 
 
 def create_operator_approval(intent: Mapping[str, Any], operator_key: Ed25519PrivateKey,
-                             operator_record: Mapping[str, Any], *, expires_seconds: int = 180) -> dict[str, Any]:
+                             operator_record: Mapping[str, Any], *, expires_seconds: int = 180,
+                             authority_domain_id: str | None = None, registry_sha256: str | None = None) -> dict[str, Any]:
     from .security import utc_now
     now = utc_now()
-    return approve_intent(intent, operator_key, operator_record, now=now, expires_at=now + timedelta(seconds=expires_seconds))
+    return approve_intent(intent, operator_key, operator_record, now=now, expires_at=now + timedelta(seconds=expires_seconds),
+                          authority_domain_id=authority_domain_id, registry_sha256=registry_sha256)
 
 
 def issue_authority_bundle(intent: Mapping[str, Any], approval: Mapping[str, Any], authority_key: Ed25519PrivateKey,
-                           authority_record: Mapping[str, Any], registry: Mapping[str, Any], *, grant_seconds: int = 120) -> dict[str, Any]:
+                           authority_record: Mapping[str, Any], registry: Mapping[str, Any], *, grant_seconds: int = 120,
+                           authority_domain_id: str | None = None) -> dict[str, Any]:
     from .security import utc_now, verify_object
     operator = key_for_role(registry, "operator")
-    approval_fields = {key: approval[key] for key in ("profile", "approval_id", "decision", "operator_identity", "operator_key_id", "approved_at", "expires_at", "network", "intent_hash", "binding")}
-    verify_object(operator["public_key"], DOMAINS["approval"], approval_fields, approval["approval_hash"], approval["signature"])
-    issued = issue_grant(intent, approval, authority_key, authority_record, now=utc_now(), grant_seconds=grant_seconds)
-    bundle = {"profile": "thronos-regtest-integrated-settlement-bundle-v0.5.4.8", "schema_version": 1,
+    approval_names = ("profile", "approval_id", "decision", "operator_identity", "operator_key_id", "approved_at", "expires_at", "network", "intent_hash", "binding")
+    if authority_domain_id is not None:
+        from .rotation import registry_sha256
+        approval_names += ("authority_domain_id", "registry_sha256")
+        if approval.get("authority_domain_id") != authority_domain_id or approval.get("registry_sha256") != registry_sha256(registry):
+            raise ContractError("AUTHORITY_DOMAIN_BINDING_INVALID", "operator approval does not bind the selected fresh domain and registry")
+    approval_fields = {key: approval[key] for key in approval_names}
+    from .protocol import FRESH_APPROVAL_DOMAIN
+    approval_domain = FRESH_APPROVAL_DOMAIN if authority_domain_id is not None else DOMAINS["approval"]
+    verify_object(operator["public_key"], approval_domain, approval_fields, approval["approval_hash"], approval["signature"])
+    from .rotation import registry_sha256 as _registry_sha256
+    issued = issue_grant(intent, approval, authority_key, authority_record, now=utc_now(), grant_seconds=grant_seconds,
+                         authority_domain_id=authority_domain_id,
+                         registry_sha256=_registry_sha256(registry) if authority_domain_id else None)
+    bundle = {"profile": "thronos-regtest-integrated-settlement-bundle-v0.5.5.0-fresh" if authority_domain_id else "thronos-regtest-integrated-settlement-bundle-v0.5.4.8", "schema_version": 1,
               "network": "regtest", "intent": dict(intent), "operator_approval": issued["operator_approval"], "grant": issued["grant"]}
-    verify_bundle(bundle, registry, now=utc_now(), expected_executor_id=intent["single_executor_id"], expected_fence=intent["fence_token"])
+    verify_bundle(bundle, registry, now=utc_now(), expected_executor_id=intent["single_executor_id"], expected_fence=intent["fence_token"],
+                  expected_authority_domain_id=authority_domain_id)
     return bundle
 
 
@@ -85,7 +109,8 @@ def sign_psbt(config: Mapping[str, Any], bundle: Mapping[str, Any], psbt_path: s
               witness: CheckpointWitness) -> dict[str, Any]:
     from .security import utc_now
     now = utc_now()
-    intent = verify_bundle(bundle, registry, now=now, expected_executor_id=config["single_executor_id"], expected_fence=int(config["fence_token"]))
+    intent = verify_bundle(bundle, registry, now=now, expected_executor_id=config["single_executor_id"], expected_fence=int(config["fence_token"]),
+                           expected_authority_domain_id=config.get("authority_id") if config.get("authority_id") == "thronos-earn-regtest-v0550-fresh" else None)
     expected_confirmation = f"SIGN REGTEST {intent['unsigned_txid']}"
     if explicit_confirmation != expected_confirmation:
         raise ContractError("OPERATOR_CONFIRMATION_MISMATCH", f"type exactly: {expected_confirmation}")
@@ -103,7 +128,8 @@ def sign_psbt(config: Mapping[str, Any], bundle: Mapping[str, Any], psbt_path: s
             raise ContractError("CORE_ADDRESS_SCRIPT_MISMATCH", f"local Core address decoder rejected {address_field} script binding")
     decoded = rpc.call("decodepsbt", base64.b64encode(psbt).decode("ascii"))
     verify_core_decoded_psbt(decoded, parsed, intent)
-    journal = make_journal(config, witness)
+    journal_config = {**config, "_trusted_registry": registry}
+    journal = make_journal(journal_config, witness)
     try:
         # Durable reservation and external witness CAS precede the one-time signing claim.
         journal.reserve(bundle, registry, now=now, executor_id=config["single_executor_id"], fence=int(config["fence_token"]), request_id="reserve:" + bundle["grant"]["grant_id"])
@@ -143,14 +169,15 @@ def recover_signing(config: Mapping[str, Any], bundle: Mapping[str, Any], receip
     from .security import utc_now
     now = utc_now()
     intent = verify_bundle(bundle, registry, now=now, expected_executor_id=config["single_executor_id"],
-                           expected_fence=int(config["fence_token"]), allow_expired=True)
+                           expected_fence=int(config["fence_token"]), allow_expired=True,
+                           expected_authority_domain_id=config.get("authority_id") if config.get("authority_id") == "thronos-earn-regtest-v0550-fresh" else None)
     phrase = f"RECOVER SIGN REGTEST {intent['unsigned_txid']}"
     if explicit_confirmation != phrase:
         raise ContractError("RECOVERY_CONFIRMATION_MISMATCH", f"type exactly: {phrase}")
     receipt_record = key_for_role(registry, "receipt", now); assert_private_matches(receipt_key, receipt_record)
     if config.get("bitcoin_wallet") != "thronos-regtest-signer":
         raise ContractError("SIGNER_WALLET_FORBIDDEN", "wallet signing adapter is pinned to thronos-regtest-signer")
-    journal = make_journal(config, witness)
+    journal = make_journal({**config, "_trusted_registry": registry}, witness)
     try:
         row = journal.get_reservation(intent["authorization_ref"])
         if row["status"] != "signing_started":
@@ -201,7 +228,8 @@ def broadcast_transaction(config: Mapping[str, Any], bundle: Mapping[str, Any], 
                           outbox_path: str | Path) -> dict[str, Any]:
     from .security import utc_now
     now = utc_now()
-    intent = verify_bundle(bundle, registry, now=now, expected_executor_id=config["single_executor_id"], expected_fence=int(config["fence_token"]))
+    intent = verify_bundle(bundle, registry, now=now, expected_executor_id=config["single_executor_id"], expected_fence=int(config["fence_token"]),
+                           expected_authority_domain_id=config.get("authority_id") if config.get("authority_id") == "thronos-earn-regtest-v0550-fresh" else None)
     verify_signed_receipt(receipt, registry, bundle)
     raw_meta = verify_signed_raw(raw_tx, intent)
     if receipt["raw_tx_sha256"] != raw_meta["raw_tx_sha256"]:
@@ -247,7 +275,8 @@ def reconcile_transaction(config: Mapping[str, Any], bundle: Mapping[str, Any], 
                           authority_key: Ed25519PrivateKey, registry: Mapping[str, Any], *, outbox_path: str | Path) -> dict[str, Any]:
     from .security import utc_now
     now = utc_now(); intent = verify_bundle(bundle, registry, now=now,
-        expected_executor_id=config["single_executor_id"], expected_fence=int(config["fence_token"]), allow_expired=True)
+        expected_executor_id=config["single_executor_id"], expected_fence=int(config["fence_token"]), allow_expired=True,
+        expected_authority_domain_id=config.get("authority_id") if config.get("authority_id") == "thronos-earn-regtest-v0550-fresh" else None)
     verify_signed_receipt(receipt, registry, bundle); evidence = verify_signed_raw(raw_tx, intent)
     authority = key_for_role(registry, "authority", now); assert_private_matches(authority_key, authority)
     rpc = make_rpc(config, wallet=None, broadcast=True); chain = rpc.call("getblockchaininfo")
@@ -332,7 +361,7 @@ def reconcile_transaction(config: Mapping[str, Any], bundle: Mapping[str, Any], 
 
 
 def import_events(config: Mapping[str, Any], outbox_path: str | Path, registry: Mapping[str, Any], witness: CheckpointWitness) -> list[dict[str, Any]]:
-    outbox = _read_outbox(outbox_path); journal = make_journal(config, witness)
+    outbox = _read_outbox(outbox_path); journal = make_journal({**config, "_trusted_registry": registry}, witness)
     results = []
     try:
         for event in outbox["events"]:

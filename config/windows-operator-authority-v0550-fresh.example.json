@@ -1,0 +1,12 @@
+{
+  "authority_id": "thronos-earn-regtest-v0550-fresh",
+  "epoch": 1,
+  "single_executor_id": "executor-debian-regtest-signer-v0548",
+  "fence_token": 1,
+  "registry_file": "C:\\thronos\\regtest-v0550\\trusted-regtest-registry.json",
+  "registry_pin_file": "C:\\thronos\\regtest-v0550\\trusted-regtest-registry.pin.json",
+  "operator_private_key_file": "C:\\thronos\\keys\\operator-v0550-ed25519-encrypted.pem",
+  "authority_private_key_file": "C:\\thronos\\keys\\authority-v0549-ed25519-encrypted.pem",
+  "witness_database": "C:\\thronos\\witness\\witness.sqlite3",
+  "operator_key_id": "thronos-regtest-operator-v0550"
+}

@@ -104,7 +104,7 @@ def _make_cert(tmp_path, monkeypatch, rotation_id="rotation-synthetic-001"):
 
 def test_v0549_public_registry_archive_and_role_pins():
     old = load_historical_pinned_registry(OLD_REGISTRY_PATH, OLD_PIN_PATH)
-    new = load_current_pinned_registry(NEW_REGISTRY_PATH, NEW_PIN_PATH)
+    new = load_pinned_registry(NEW_REGISTRY_PATH, NEW_PIN_PATH)
     imported = import_public_registry_zip(ARCHIVE_PATH, release="v0549")
     assert imported == new
     assert next(row for row in new["keys"] if row["role"] == "authority")["fingerprint"] == AUTHORITY_FP
@@ -115,6 +115,8 @@ def test_v0549_public_registry_archive_and_role_pins():
     for role, fingerprint in (("operator", OPERATOR_FP), ("receipt", RECEIPT_FP)):
         assert new_roles[role]["fingerprint"] == old_roles[role]["fingerprint"] == fingerprint
         assert new_roles[role]["key_id"] == old_roles[role]["key_id"]
+    with _raises_code("REGISTRY_DOWNGRADE_REJECTED"):
+        load_current_pinned_registry(NEW_REGISTRY_PATH, NEW_PIN_PATH)
     with _raises_code("REGISTRY_DOWNGRADE_REJECTED"):
         load_current_pinned_registry(OLD_REGISTRY_PATH, OLD_PIN_PATH)
     candidate = copy.deepcopy(new)

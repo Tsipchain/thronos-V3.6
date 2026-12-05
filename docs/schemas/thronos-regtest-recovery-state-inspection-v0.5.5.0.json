@@ -1,0 +1,48 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://thronoschain.org/schemas/thronos-regtest-recovery-state-inspection-v0.5.5.0.json",
+  "title": "THRONOS local recovery state inspection result v0.5.5.0",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "state",
+    "recovery_allowed"
+  ],
+  "properties": {
+    "state": {
+      "enum": [
+        "verified_never_initialized",
+        "initialized_synchronized",
+        "unsafe_or_unknown"
+      ]
+    },
+    "recovery_allowed": {
+      "type": "boolean"
+    },
+    "checkpoint": {
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "open_reservations": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "ready_for_authorized_recovery": {
+      "type": "boolean"
+    },
+    "reason": {
+      "type": "string"
+    },
+    "proof": {
+      "type": "string"
+    },
+    "witness_state": {
+      "enum": [
+        "uninitialized",
+        "initialized_or_unavailable"
+      ]
+    }
+  }
+}

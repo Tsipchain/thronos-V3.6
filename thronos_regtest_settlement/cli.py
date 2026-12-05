@@ -50,7 +50,7 @@ def command_registry_import(args) -> None:
     pin_path = destination / "trusted-regtest-registry.pin.json"
     registry_hash = "sha256:" + hashlib.sha256(canonical_json(registry)).hexdigest()
     write_json_atomic(registry_path, registry)
-    profile_version = "0.5.4.8" if release == "v0547" else "0.5.4.9"
+    profile_version = {"v0547": "0.5.4.8", "v0549": "0.5.4.9", "v0550": "0.5.5.0"}[release]
     write_json_atomic(pin_path, {"profile": f"thronos-regtest-registry-pin-v{profile_version}", "registry_sha256": registry_hash,
         "source_manifest_sha256": registry["source_manifest_sha256"], "source_archive_sha256": registry["source_archive_sha256"],
         "pinned_at": utc_now().isoformat().replace("+00:00", "Z")})
@@ -66,7 +66,7 @@ def command_registry_list(args) -> None:
     registry = load_pinned_registry(args.registry, args.pin)
     release = registry_release(registry)
     print(json.dumps({"verified": True, "release": release,
-        "purpose": "active_authorization" if release == "v0549" else "historical_signature_audit_only",
+        "purpose": "active_authorization" if release == "v0550" else "historical_signature_audit_only",
         "network": registry["network"], "keys": [
         {"role": row["role"], "key_id": row["key_id"], "identity": row["identity"], "fingerprint": row["fingerprint"], "not_after": row["not_after"]}
         for row in registry["keys"]]}, indent=2))
@@ -316,11 +316,32 @@ def command_verify_retired(args) -> None:
     print(json.dumps(result, indent=2))
 
 
+
+def command_recovery_inspect(args) -> None:
+    from .recovery import inspect_recovery_state
+    config = load_json(args.config); witness = make_witness(config)
+    result = inspect_recovery_state(config["journal_file"], config["signed_transaction_dir"], witness)
+    print(json.dumps(result, indent=2))
+    if result["state"] == "unsafe_or_unknown":
+        raise ContractError("RECOVERY_STATE_UNSAFE", result.get("reason", "state is ambiguous"))
+
+
+def command_recovery_verify(args) -> None:
+    from .recovery import verify_recovery_authorization
+    source = load_historical_pinned_registry(args.source_registry, args.source_pin)
+    target = load_current_pinned_registry(args.target_registry, args.target_pin)
+    authorization = load_json(args.authorization)
+    source_checkpoint = load_json(args.source_checkpoint)
+    anchor = load_json(args.recovery_anchor)
+    result = verify_recovery_authorization(authorization, source, target, source_checkpoint, anchor,
+                                           args.recovery_anchor_fingerprint, now=utc_now())
+    print(json.dumps(result, indent=2))
+
 def parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="thronos-regtest", description="Bound local Regtest settlement integration; no backend RPC or production execution")
     sub = p.add_subparsers(dest="command", required=True)
     q = sub.add_parser("registry-import", help="verify public-only registry archive and release pins")
-    q.add_argument("--zip", required=True); q.add_argument("--out-dir", required=True); q.add_argument("--release", choices=("v0547", "v0549"), default="v0549"); q.set_defaults(func=command_registry_import)
+    q.add_argument("--zip", required=True); q.add_argument("--out-dir", required=True); q.add_argument("--release", choices=("v0547", "v0549", "v0550"), default="v0550"); q.set_defaults(func=command_registry_import)
     q = sub.add_parser("registry-verify", help="verify installed public key pins")
     q.add_argument("--registry", required=True); q.add_argument("--pin", required=True); q.set_defaults(func=command_registry_list)
     q = sub.add_parser("check-keys", help="verify encrypted local Ed25519 key correspondence")
@@ -363,6 +384,14 @@ def parser() -> argparse.ArgumentParser:
     q.add_argument("--old-registry", required=True); q.add_argument("--old-pin", required=True); q.add_argument("--new-registry", required=True); q.add_argument("--new-pin", required=True); q.add_argument("--certificate", required=True); q.add_argument("--attestation", required=True)
     witness_group = q.add_mutually_exclusive_group(required=True); witness_group.add_argument("--witness-database"); witness_group.add_argument("--config")
     q.set_defaults(func=command_verify_rotation_migration)
+    q = sub.add_parser("recovery-inspect", help="read-only classification of journal, artifacts, anchor and independent witness")
+    q.add_argument("--config", required=True); q.set_defaults(func=command_recovery_inspect)
+    q = sub.add_parser("recovery-verify", help="read-only verification of separately anchored v0550 recovery evidence")
+    q.add_argument("--source-registry", required=True); q.add_argument("--source-pin", required=True)
+    q.add_argument("--target-registry", required=True); q.add_argument("--target-pin", required=True)
+    q.add_argument("--authorization", required=True); q.add_argument("--source-checkpoint", required=True)
+    q.add_argument("--recovery-anchor", required=True); q.add_argument("--recovery-anchor-fingerprint", required=True)
+    q.set_defaults(func=command_recovery_verify)
     q = sub.add_parser("verify-retired-evidence", help="verify old grants, receipts and events for audit only")
     q.add_argument("--registry", required=True); q.add_argument("--pin", required=True); q.add_argument("--bundle", required=True); q.add_argument("--receipt", required=True); q.add_argument("--events"); q.set_defaults(func=command_verify_retired)
     return p

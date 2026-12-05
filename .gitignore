@@ -46,3 +46,4 @@ node_modules/
 **/private_key*.json
 .env
 .env.local
+!config/windows-operator-authority-v0550.example.json

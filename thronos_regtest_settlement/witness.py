@@ -47,7 +47,12 @@ class HttpsWitnessClient:
         return result
 
     def read(self) -> dict[str, Any]:
-        return self._call("/v1/checkpoint")["checkpoint"]
+        result = self._call("/v1/checkpoint")
+        if result.get("state") == "uninitialized" and result.get("checkpoint") is None:
+            return {"state": "uninitialized", "checkpoint": None}
+        if not isinstance(result.get("checkpoint"), dict):
+            raise ContractError("WITNESS_RESPONSE_INVALID", "independent witness did not return a checkpoint")
+        return result["checkpoint"]
 
     def compare_and_set(self, expected: Mapping[str, Any], new_checkpoint: Mapping[str, Any]) -> dict[str, Any]:
         return self._call("/v1/checkpoint", {"expected": dict(expected), "checkpoint": dict(new_checkpoint)})["checkpoint"]
@@ -67,9 +72,9 @@ class SQLiteWitness:
         self.db.execute("CREATE TABLE IF NOT EXISTS witness_state (id INTEGER PRIMARY KEY CHECK(id=1), profile TEXT NOT NULL, authority_id TEXT NOT NULL, epoch INTEGER NOT NULL, sequence INTEGER NOT NULL, checkpoint_hash TEXT NOT NULL, previous_checkpoint_hash TEXT NOT NULL, payload_json TEXT NOT NULL)")
         self.db.execute("CREATE TABLE IF NOT EXISTS authority_rotations (rotation_id TEXT PRIMARY KEY, certificate_hash TEXT NOT NULL UNIQUE, from_epoch INTEGER NOT NULL UNIQUE, to_epoch INTEGER NOT NULL UNIQUE, previous_checkpoint_hash TEXT NOT NULL, checkpoint_hash TEXT NOT NULL UNIQUE, certificate_json TEXT NOT NULL)")
         row = self.db.execute("SELECT * FROM witness_state WHERE id=1").fetchone()
-        if row is None:
-            if not initialize or genesis is None:
-                raise ContractError("WITNESS_NOT_INITIALIZED", "witness requires explicit offline genesis initialization")
+        if row is None and initialize:
+            if genesis is None:
+                raise ContractError("WITNESS_GENESIS_INVALID", "explicit witness bootstrap requires an epoch-1 genesis checkpoint")
             payload = dict(genesis)
             if payload != build_genesis(payload.get("authority_id", "")):
                 raise ContractError("WITNESS_GENESIS_INVALID", "witness bootstrap must use the exact epoch-1 genesis checkpoint")
@@ -184,7 +189,13 @@ def serve_witness(database: str, host: str, port: int, cert: str, key: str, clie
         def do_GET(self) -> None:
             if not self._authorized_client(): self._write(403, {"ok": False, "code": "CLIENT_IDENTITY_INVALID"}); return
             if self.path != "/v1/checkpoint": self._write(404, {"ok": False}); return
-            self._write(200, {"ok": True, "checkpoint": store.read()})
+            try:
+                checkpoint = store.read()
+            except ContractError as exc:
+                if exc.code != "WITNESS_NOT_INITIALIZED": raise
+                self._write(200, {"ok": True, "state": "uninitialized", "checkpoint": None})
+                return
+            self._write(200, {"ok": True, "state": "initialized", "checkpoint": checkpoint})
         def do_POST(self) -> None:
             if not self._authorized_client(): self._write(403, {"ok": False, "code": "CLIENT_IDENTITY_INVALID"}); return
             if self.path != "/v1/checkpoint": self._write(404, {"ok": False}); return

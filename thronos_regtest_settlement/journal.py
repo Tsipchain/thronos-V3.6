@@ -248,7 +248,7 @@ class DurableJournal:
     def reserve(self, bundle: Mapping[str, Any], registry: Mapping[str, Any], *, now, executor_id: str, fence: int, request_id: str) -> dict[str, Any]:
         from .registry import registry_release
         current_epoch = self._state()["epoch"]
-        if (current_epoch == 1 and registry_release(registry) != "v0547") or (current_epoch >= 2 and registry_release(registry) != "v0549"):
+        if (current_epoch == 1 and registry_release(registry) != "v0547") or (current_epoch >= 2 and registry_release(registry) != "v0550"):
             raise ContractError("REGISTRY_EPOCH_MISMATCH", "active registry release does not match the durable authority epoch")
         intent = verify_bundle(bundle, registry, now=now, expected_executor_id=executor_id, expected_fence=fence)
         request_hash = digest_object(b"thronos/v0548/reserve-request\n", {"bundle": dict(bundle), "request_id": request_id})

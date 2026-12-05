@@ -211,7 +211,7 @@ The initialized recovery certificate binds both registry digests, exact checkpoi
 
 The v0550 packages are staged side-by-side under versioned paths. Their installer manifest is verified before extraction; active launchers, configs, encrypted keys, Bitcoin files, historical diagnostics, prepared PSBT, signer database, and reserves are not copied or rewritten. Windows PowerShell 5.1 compatibility changes the Python dependency check to `split(chr(46))`; the new hosted Windows job explicitly asserts Windows PowerShell 5.1 and runs the side-by-side installer with state sentinels. Linux also runs the synthetic recovery, v0549 history, v0548 integration, and preserved Bitcoin authorization regressions and builds/stages the Debian bundle. The existing Earn Account Regression workflow is triggered by this status update and continues its Windows durable-authority plus Earn regression jobs.
 
-Local final-source verification: **75 passed** across v0550 recovery, preserved v0549 rotation, v0548 integrated settlement, and both v0545 authorization/concurrency suites. Python compilation, registry/schema validation, Windows and Debian bundle manifest verification, `git diff --check`, and Debian side-by-side staging passed; sentinel wallet, PSBT, journal, reserve, and active launcher hashes were unchanged. The added trust-boundary regression confirms that a caller cannot self-pin an arbitrary recovery anchor. Hosted Windows PowerShell 5.1, Linux, and Earn CI are pending.
+Local final-source verification: **75 passed** across v0550 recovery, preserved v0549 rotation, v0548 integrated settlement, and both v0545 authorization/concurrency suites. Python compilation, registry/schema validation, Windows and Debian bundle manifest verification, `git diff --check`, and Debian side-by-side staging passed; sentinel wallet, PSBT, journal, reserve, and active launcher hashes were unchanged. The added trust-boundary regression confirms that a caller cannot self-pin an arbitrary recovery anchor.
 
 Direct v0.5.5.0 installer files rebuilt locally (SHA256 is for the installer file itself, not its outer Actions archive):
 
@@ -221,6 +221,18 @@ Direct v0.5.5.0 installer files rebuilt locally (SHA256 is for the installer fil
 | Debian tar.gz | 5,491,419 bytes | `034d6e1c050891c14694a59d049d98b249e915180dc0801f44441325f71985d8` |
 
 The package builder excludes Python cache files even after the compile step. Both direct installer manifests cover every package file; Windows contains 52 files and Debian 54. Neither package contains private keys, wallet files, interpreter caches, Bitcoin cookies, PSBTs, signed transactions, or witness TLS keys. Both sample host configs retain the existing logical authority domain and Debian executor ID; Windows and Debian therefore cannot accidentally present mismatched executor identities during a future authorized workflow. The package does not pin an independent recovery-anchor fingerprint. Initialized-state recovery remains a hard stop, regardless of a caller-supplied fingerprint, until an external governance trust source establishes the anchor and a reviewed package update pins it.
+
+Hosted verification on implementation commit `bbf88dce47b65ed74fd8b8d06035220cf5206a44` completed successfully:
+
+- v0550 workflow [47505221484](https://github.com/Tsipchain/thronos-V3.6/actions/runs/47505221484): Windows job `145627860162` **75 passed**, including the explicit Windows PowerShell 5.1 version assertion and side-by-side install/sentinel check; Linux job `145627860385` **75 passed**, including Debian staging and preservation checks.
+- Preserved v0549 workflow [47505221447](https://github.com/Tsipchain/thronos-V3.6/actions/runs/47505221447): Windows job `145627860016` and Linux job `145627860322` each **66 passed**.
+- Earn regression workflow [47505221418](https://github.com/Tsipchain/thronos-V3.6/actions/runs/47505221418): Windows durable-authority job `145627860335` **64 passed**; Earn account job `145627859986` passed both the **126-test BTC/authorization** and **546-test Earn** suites plus provider lifecycle checks.
+- Windows and Debian hosted installer artifacts are IDs `15926144634` and `15925444513` (available through 2027-01-04). The direct installer files inside those outer Actions archives were independently extracted, their internal manifests verified, and their file hashes checked:
+
+| Hosted direct installer | Size | SHA256 |
+| --- | ---: | --- |
+| Windows ZIP | 4,146,459 bytes | `da48e721e58cec989310c47ff19935a90b37501285e8a1719b8fe32c3427fad0` |
+| Debian tar.gz | 5,491,035 bytes | `9d5f7cd09fcb13dd134e4b9891e53d5903c2f266fd490e594e7112f6d868f1a7` |
 
 ### Audit before autonomous production settlement work
 

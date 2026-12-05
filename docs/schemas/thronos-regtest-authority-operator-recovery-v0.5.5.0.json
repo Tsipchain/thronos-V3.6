@@ -1,0 +1,166 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://thronoschain.org/schemas/thronos-regtest-authority-operator-recovery-v0.5.5.0.json",
+  "title": "THRONOS initialized-state Authority and Operator recovery authorization v0.5.5.0",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "profile",
+    "recovery_id",
+    "created_at",
+    "expires_at",
+    "network",
+    "authority_id",
+    "source_epoch",
+    "target_epoch",
+    "source_checkpoint",
+    "source_registry_sha256",
+    "target_registry_sha256",
+    "source_authority_key_id",
+    "source_authority_fingerprint",
+    "source_operator_key_id",
+    "source_operator_fingerprint",
+    "target_authority_key_id",
+    "target_authority_fingerprint",
+    "target_operator_key_id",
+    "target_operator_fingerprint",
+    "receipt_key_id",
+    "receipt_fingerprint",
+    "retired_grant_policy",
+    "recovery_anchor_key_id",
+    "recovery_anchor_fingerprint",
+    "quiescence_hash",
+    "authorization_hash",
+    "recovery_anchor_signature",
+    "authority_ack_signature",
+    "operator_approval_signature",
+    "quiescence"
+  ],
+  "properties": {
+    "profile": {
+      "const": "thronos-regtest-initialized-state-recovery-v0.5.5.0"
+    },
+    "recovery_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "created_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "expires_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "network": {
+      "const": "regtest"
+    },
+    "authority_id": {
+      "const": "thronos-earn-regtest-v0548"
+    },
+    "source_epoch": {
+      "const": 1
+    },
+    "target_epoch": {
+      "const": 2
+    },
+    "source_checkpoint": {
+      "type": "object",
+      "required": [
+        "profile",
+        "authority_id",
+        "epoch",
+        "sequence",
+        "checkpoint_hash",
+        "previous_checkpoint_hash",
+        "event_id",
+        "journal_hash",
+        "status"
+      ],
+      "properties": {
+        "epoch": {
+          "const": 1
+        },
+        "status": {
+          "const": "rotation_quiesced"
+        }
+      },
+      "additionalProperties": true
+    },
+    "source_registry_sha256": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "target_registry_sha256": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "source_authority_key_id": {
+      "const": "thronos-regtest-authority-v0547"
+    },
+    "source_authority_fingerprint": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "source_operator_key_id": {
+      "const": "thronos-regtest-operator-v0547"
+    },
+    "source_operator_fingerprint": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "target_authority_key_id": {
+      "const": "thronos-regtest-authority-v0549"
+    },
+    "target_authority_fingerprint": {
+      "const": "sha256:67d60ed91cf8f74d5cc563454dcfd738db9911aec3b56718ccce43db63ba96ec"
+    },
+    "target_operator_key_id": {
+      "const": "thronos-regtest-operator-v0550"
+    },
+    "target_operator_fingerprint": {
+      "const": "sha256:a8b2b21997a085b4149d17db8f467a9eee9c45eb7d0f1a98c04119afcae6478a"
+    },
+    "receipt_key_id": {
+      "const": "thronos-regtest-receipt-v0547"
+    },
+    "receipt_fingerprint": {
+      "const": "sha256:2220387edc8457e92546a5b526b75161be9ed6d8f16d8fae70fa1dcf13027ec6"
+    },
+    "retired_grant_policy": {
+      "const": "historical-verification-only-no-active-execution"
+    },
+    "recovery_anchor_key_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "recovery_anchor_fingerprint": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "quiescence_hash": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "authorization_hash": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "recovery_anchor_signature": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{86}$"
+    },
+    "authority_ack_signature": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{86}$"
+    },
+    "operator_approval_signature": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{86}$"
+    },
+    "quiescence": {
+      "$ref": "thronos-regtest-authority-rotation-quiescence-v0.5.4.9.json"
+    }
+  }
+}

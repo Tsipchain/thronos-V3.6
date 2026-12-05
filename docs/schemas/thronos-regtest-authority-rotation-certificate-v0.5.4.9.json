@@ -1,0 +1,65 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://thronoschain.org/schemas/thronos-regtest-authority-rotation-certificate-v0.5.4.9.json",
+  "title": "THRONOS Regtest authority rotation certificate v0.5.4.9",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["profile", "rotation_id", "created_at", "authority_id", "from_epoch", "to_epoch", "from_checkpoint", "old_registry_sha256", "new_registry_sha256", "old_authority_key_id", "old_authority_fingerprint", "new_authority_key_id", "new_authority_fingerprint", "operator_key_id", "operator_fingerprint", "receipt_key_id", "receipt_fingerprint", "retired_grant_policy", "quiescence_hash", "certificate_hash", "operator_signature", "new_authority_signature", "quiescence"],
+  "properties": {
+    "profile": {"const": "thronos-regtest-authority-rotation-certificate-v0.5.4.9"},
+    "rotation_id": {"type": "string", "minLength": 1, "maxLength": 128},
+    "created_at": {"type": "string", "format": "date-time"},
+    "authority_id": {"const": "thronos-earn-regtest-v0548"},
+    "from_epoch": {"const": 1},
+    "to_epoch": {"const": 2},
+    "from_checkpoint": {"$ref": "#/$defs/checkpoint"},
+    "old_registry_sha256": {"$ref": "#/$defs/hash"},
+    "new_registry_sha256": {"const": "sha256:8b3d6f4d5e67dfb5b4a32e5fbb2831498359d9df1547facb74cff48a5225f992"},
+    "old_authority_key_id": {"const": "thronos-regtest-authority-v0547"},
+    "old_authority_fingerprint": {"$ref": "#/$defs/hash"},
+    "new_authority_key_id": {"const": "thronos-regtest-authority-v0549"},
+    "new_authority_fingerprint": {"const": "sha256:67d60ed91cf8f74d5cc563454dcfd738db9911aec3b56718ccce43db63ba96ec"},
+    "operator_key_id": {"const": "thronos-regtest-operator-v0547"},
+    "operator_fingerprint": {"const": "sha256:0c1a896e0f1fe387b13c070ad4204f25d392625952fd29f23f796f926f10b941"},
+    "receipt_key_id": {"const": "thronos-regtest-receipt-v0547"},
+    "receipt_fingerprint": {"const": "sha256:2220387edc8457e92546a5b526b75161be9ed6d8f16d8fae70fa1dcf13027ec6"},
+    "retired_grant_policy": {"const": "historical-verification-only-no-execution"},
+    "quiescence_hash": {"$ref": "#/$defs/hash"},
+    "certificate_hash": {"$ref": "#/$defs/hash"},
+    "operator_signature": {"type": "string", "pattern": "^[A-Za-z0-9_-]{86}$"},
+    "new_authority_signature": {"type": "string", "pattern": "^[A-Za-z0-9_-]{86}$"},
+    "quiescence": {
+      "type": "object", "additionalProperties": false,
+      "required": ["profile", "rotation_id", "created_at", "authority_id", "epoch", "sequence", "checkpoint_hash", "registry_sha256", "receipt_key_id", "receipt_fingerprint", "pending_count", "pending_digest", "quiescence_hash", "receipt_signature"],
+      "properties": {
+        "profile": {"const": "thronos-regtest-rotation-quiescence-v0.5.4.9"},
+        "rotation_id": {"type": "string", "minLength": 1, "maxLength": 128},
+        "created_at": {"type": "string", "format": "date-time"},
+        "authority_id": {"const": "thronos-earn-regtest-v0548"}, "epoch": {"const": 1},
+        "sequence": {"type": "integer", "minimum": 1},
+        "checkpoint_hash": {"$ref": "#/$defs/hash"}, "registry_sha256": {"$ref": "#/$defs/hash"},
+        "receipt_key_id": {"const": "thronos-regtest-receipt-v0547"},
+        "receipt_fingerprint": {"const": "sha256:2220387edc8457e92546a5b526b75161be9ed6d8f16d8fae70fa1dcf13027ec6"},
+        "pending_count": {"const": 0}, "pending_digest": {"$ref": "#/$defs/hash"},
+        "quiescence_hash": {"$ref": "#/$defs/hash"},
+        "receipt_signature": {"type": "string", "pattern": "^[A-Za-z0-9_-]{86}$"}
+      }
+    }
+  },
+  "$defs": {
+    "hash": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+    "checkpoint": {
+      "type": "object", "additionalProperties": false,
+      "required": ["profile", "authority_id", "epoch", "sequence", "checkpoint_hash", "previous_checkpoint_hash", "event_id", "journal_hash", "status"],
+      "properties": {
+        "profile": {"const": "thronos-independent-regtest-rollback-witness-v0.5.4.8"},
+        "authority_id": {"const": "thronos-earn-regtest-v0548"},
+        "epoch": {"const": 1}, "sequence": {"type": "integer", "minimum": 1},
+        "checkpoint_hash": {"$ref": "#/$defs/hash"},
+        "previous_checkpoint_hash": {"$ref": "#/$defs/hash"},
+        "event_id": {"type": "string", "pattern": "^authority-rotation-quiesce:.+$"},
+        "journal_hash": {"$ref": "#/$defs/hash"}, "status": {"const": "rotation_quiesced"}
+      }
+    }
+  }
+}

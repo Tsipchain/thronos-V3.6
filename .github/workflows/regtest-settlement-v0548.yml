@@ -1,0 +1,141 @@
+name: Regtest Authority Rotation v0.5.4.9
+
+on:
+  pull_request:
+    paths:
+      - "THRONOS_MASTER_STATUS.md"
+      - "thronos_regtest_settlement/**"
+      - "tests/test_regtest_settlement_v0548.py"
+      - "tests/test_regtest_authority_rotation_v0549.py"
+      - "tests/fixtures/btc_execution_authorization_v0545.py"
+      - "tests/fixtures/btc_actual_clock_authorization_v1.py"
+      - "tests/test_btc_execution_authorization_v0545.py"
+      - "tests/test_btc_actual_clock_authorization_v1.py"
+      - "docs/THRONOS_REGTEST_SETTLEMENT_SIGNER_V0_5_4_8.md"
+      - "docs/THRONOS_REGTEST_AUTHORITY_ROTATION_V0_5_4_9.md"
+      - "docs/schemas/thronos-regtest-*.json"
+      - "docs/examples/thronos-regtest-*.json"
+      - "config/regtest-v0547/**"
+      - "config/regtest-v0549/**"
+      - "config/*v0548*.json"
+      - "config/*v0549*.json"
+      - "installers/**"
+      - "requirements-regtest-runtime.txt"
+      - ".github/workflows/regtest-settlement-v0548.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows-regtest-settlement:
+    name: Windows rotation integration and in-place upgrade
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      EARN_BTC_EXTERNAL_CASHOUT_ENABLED: "0"
+      EARN_BTC_AUTOMATIC_PAYOUT_ENABLED: "0"
+      BTC_DEPOSIT_DELIVERY_ENABLED: "0"
+      CREDIT_ENABLED: "0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install isolated test dependencies
+        run: python -m pip install --disable-pip-version-check pytest jsonschema "cryptography>=41,<51"
+      - name: Run v0548 compatibility, v0549 rotation and preserved Earn regressions
+        run: python -m pytest tests/test_regtest_settlement_v0548.py tests/test_regtest_authority_rotation_v0549.py tests/test_btc_actual_clock_authorization_v1.py tests/test_btc_execution_authorization_v0545.py -q
+      - name: Compile package and build offline Windows v0549 bundle
+        shell: pwsh
+        run: |
+          python -m compileall -q thronos_regtest_settlement installers/build_v0548_artifacts.py
+          New-Item -ItemType Directory -Force .artifact-wheelhouse/win, artifacts | Out-Null
+          python -m pip download --only-binary=:all: --dest .artifact-wheelhouse/win --platform win_amd64 --python-version 312 --implementation cp --abi cp312 'cryptography>=41,<51'
+          python installers/build_v0548_artifacts.py windows --wheelhouse .artifact-wheelhouse/win --output-dir artifacts --version 0.5.4.9
+      - name: Smoke-test side-by-side upgrade and verify sentinel state is untouched
+        shell: pwsh
+        run: |
+          $bundle = Join-Path $env:RUNNER_TEMP 'v0549-bundle'
+          $install = Join-Path $env:RUNNER_TEMP 'v0548-installed'
+          $state = Join-Path $env:RUNNER_TEMP 'v0548-state'
+          Expand-Archive -Path (Get-ChildItem artifacts/*.zip | Select-Object -First 1).FullName -DestinationPath $bundle
+          $root = Get-ChildItem $bundle | Select-Object -First 1
+          New-Item -ItemType Directory -Force (Join-Path $install '.venv'), (Join-Path $install 'package\thronos_regtest_settlement'), $state | Out-Null
+          py -3.12 -m venv (Join-Path $install '.venv')
+          $python = Join-Path $install '.venv\Scripts\python.exe'
+          & $python -m pip install --no-index --find-links (Join-Path $root.FullName 'wheelhouse') cryptography
+          New-Item -ItemType Directory -Force (Join-Path $state 'signed') | Out-Null
+          Set-Content (Join-Path $state 'wallet.dat') 'watch-only-wallet-sentinel'
+          Set-Content (Join-Path $state 'prepared.psbt') 'immutable-psbt-sentinel'
+          Set-Content (Join-Path $state 'authority.sqlite3') 'journal-sentinel'
+          Set-Content (Join-Path $state 'reserve.json') 'reserve-sentinel'
+          $sentinels = Get-ChildItem $state -File | ForEach-Object { @{ Path = $_.FullName; Hash = (Get-FileHash -Algorithm SHA256 $_.FullName).Hash } }
+          $launcher = Join-Path $install 'thronos-regtest.cmd'
+          Set-Content $launcher '@echo off`r`necho v0548-launcher`r`n'
+          $launcherHash = (Get-FileHash -Algorithm SHA256 $launcher).Hash
+          & (Join-Path $root.FullName 'installers\windows\Upgrade-ThronosRegtest-v0549.ps1') -BundleRoot $root.FullName -InstallRoot $install
+          if ($LASTEXITCODE -ne 0) { throw 'In-place stage script failed.' }
+          foreach ($item in $sentinels) { if ((Get-FileHash -Algorithm SHA256 $item.Path).Hash -ne $item.Hash) { throw "Sentinel was changed: $($item.Path)" } }
+          if ((Get-FileHash -Algorithm SHA256 $launcher).Hash -ne $launcherHash) { throw 'Active v0548 launcher changed during staging.' }
+          & (Join-Path $install 'thronos-regtest-v0549.cmd') --help
+          if ($LASTEXITCODE -ne 0) { throw 'Staged v0549 command smoke test failed.' }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: thronos-regtest-settlement-v0549-windows
+          path: artifacts/*
+          if-no-files-found: error
+          retention-days: 30
+
+  linux-regtest-settlement:
+    name: Linux rotation integration and offline Debian upgrade
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      EARN_BTC_EXTERNAL_CASHOUT_ENABLED: "0"
+      EARN_BTC_AUTOMATIC_PAYOUT_ENABLED: "0"
+      BTC_DEPOSIT_DELIVERY_ENABLED: "0"
+      CREDIT_ENABLED: "0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install isolated test dependencies
+        run: python -m pip install --disable-pip-version-check pytest jsonschema "cryptography>=41,<51"
+      - name: Run v0548 compatibility, v0549 rotation and preserved Earn regressions
+        run: python -m pytest tests/test_regtest_settlement_v0548.py tests/test_regtest_authority_rotation_v0549.py tests/test_btc_actual_clock_authorization_v1.py tests/test_btc_execution_authorization_v0545.py -q
+      - name: Compile package and build offline Debian v0549 bundle
+        run: |
+          python -m compileall -q thronos_regtest_settlement installers/build_v0548_artifacts.py
+          bash -n installers/debian/upgrade-in-place-v0549.sh installers/debian/activate-v0549.sh
+          mkdir -p .artifact-wheelhouse/debian artifacts
+          for pyver in 311 312 313; do
+            python -m pip download --disable-pip-version-check --only-binary=:all: --dest .artifact-wheelhouse/debian --platform manylinux_2_28_x86_64 --platform manylinux2014_x86_64 --python-version "$pyver" --implementation cp --abi "cp${pyver}" --abi abi3 --abi none 'cryptography>=41,<51'
+          done
+          python installers/build_v0548_artifacts.py debian --wheelhouse .artifact-wheelhouse/debian --output-dir artifacts --version 0.5.4.9
+      - name: Smoke-test side-by-side upgrade and verify sentinel state is untouched
+        run: |
+          mkdir -p "$RUNNER_TEMP/v0549-bundle" "$RUNNER_TEMP/v0548-installed/thronos_regtest_settlement" "$RUNNER_TEMP/v0548-installed/.local/bin" "$RUNNER_TEMP/v0549-state"
+          tar -xzf artifacts/*.tar.gz -C "$RUNNER_TEMP/v0549-bundle"
+          bundle_root="$(find "$RUNNER_TEMP/v0549-bundle" -mindepth 1 -maxdepth 1 -type d | head -1)"
+          install_root="$RUNNER_TEMP/v0548-installed"
+          python3 -m venv --system-site-packages "$install_root/.venv"
+          printf '#!/bin/sh\necho v0548-launcher\n' > "$install_root/.local/bin/thronos-regtest"
+          chmod 755 "$install_root/.local/bin/thronos-regtest"
+          printf 'wallet-sentinel' > "$RUNNER_TEMP/v0549-state/wallet.dat"
+          printf 'prepared-psbt-sentinel' > "$RUNNER_TEMP/v0549-state/prepared.psbt"
+          printf 'journal-sentinel' > "$RUNNER_TEMP/v0549-state/authority.sqlite3"
+          printf 'reserve-sentinel' > "$RUNNER_TEMP/v0549-state/reserve.json"
+          before="$(sha256sum "$RUNNER_TEMP/v0549-state"/* "$install_root/.local/bin/thronos-regtest")"
+          bin_root="$install_root/.local/bin"
+          bash "$bundle_root/installers/debian/upgrade-in-place-v0549.sh" "$bundle_root" "$install_root" "$RUNNER_TEMP/v0549-config" "$bin_root"
+          after="$(sha256sum "$RUNNER_TEMP/v0549-state"/* "$install_root/.local/bin/thronos-regtest")"
+          test "$before" = "$after"
+          "$bin_root/thronos-regtest-v0549" --help
+      - uses: actions/upload-artifact@v4
+        with:
+          name: thronos-regtest-settlement-v0549-debian-offline
+          path: artifacts/*
+          if-no-files-found: error
+          retention-days: 30

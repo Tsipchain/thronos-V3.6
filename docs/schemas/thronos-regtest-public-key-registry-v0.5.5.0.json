@@ -1,0 +1,199 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://thronoschain.org/schemas/thronos-regtest-public-key-registry-v0.5.5.0.json",
+  "title": "THRONOS Regtest pinned public key registry v0.5.5.0",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "profile",
+    "schema_version",
+    "network",
+    "source_manifest_sha256",
+    "source_archive_sha256",
+    "keys"
+  ],
+  "properties": {
+    "profile": {
+      "const": "thronos-regtest-public-key-registry-v0.5.5.0"
+    },
+    "schema_version": {
+      "const": 1
+    },
+    "network": {
+      "const": "regtest"
+    },
+    "source_manifest_sha256": {
+      "const": "sha256:0f99b3fbbd2e970d2e88e88bdf9dcbfa21a168101ef5516d26cae20698a1bfe6"
+    },
+    "source_archive_sha256": {
+      "const": "sha256:849297294208b33c8da925ff3b738ee557f5bebe19da6427e7a5fca9c42d07fd"
+    },
+    "keys": {
+      "type": "array",
+      "minItems": 3,
+      "maxItems": 3,
+      "uniqueItems": true,
+      "items": {
+        "$ref": "#/$defs/key"
+      }
+    }
+  },
+  "$defs": {
+    "hash": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "key": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "role",
+        "key_id",
+        "identity",
+        "algorithm",
+        "network",
+        "public_key",
+        "fingerprint",
+        "not_before",
+        "not_after",
+        "status"
+      ],
+      "properties": {
+        "role": {
+          "enum": [
+            "authority",
+            "operator",
+            "receipt"
+          ]
+        },
+        "key_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "identity": {
+          "type": "string",
+          "minLength": 1
+        },
+        "algorithm": {
+          "const": "Ed25519"
+        },
+        "network": {
+          "const": "regtest"
+        },
+        "public_key": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{43}$"
+        },
+        "fingerprint": {
+          "$ref": "#/$defs/hash"
+        },
+        "not_before": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "not_after": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "status": {
+          "const": "active"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "role": {
+                "const": "authority"
+              }
+            },
+            "required": [
+              "role"
+            ]
+          },
+          "then": {
+            "properties": {
+              "key_id": {
+                "const": "thronos-regtest-authority-v0549"
+              },
+              "identity": {
+                "const": "Thronos Regtest Authority v0.5.4.9"
+              },
+              "fingerprint": {
+                "const": "sha256:67d60ed91cf8f74d5cc563454dcfd738db9911aec3b56718ccce43db63ba96ec"
+              },
+              "not_before": {
+                "const": "2026-12-04T00:00:00Z"
+              },
+              "not_after": {
+                "const": "2027-12-04T00:00:00Z"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "role": {
+                "const": "operator"
+              }
+            },
+            "required": [
+              "role"
+            ]
+          },
+          "then": {
+            "properties": {
+              "key_id": {
+                "const": "thronos-regtest-operator-v0550"
+              },
+              "identity": {
+                "const": "Thronos Regtest Operator v0.5.5.0"
+              },
+              "fingerprint": {
+                "const": "sha256:a8b2b21997a085b4149d17db8f467a9eee9c45eb7d0f1a98c04119afcae6478a"
+              },
+              "not_before": {
+                "const": "2026-12-05T00:00:00Z"
+              },
+              "not_after": {
+                "const": "2027-12-05T00:00:00Z"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "role": {
+                "const": "receipt"
+              }
+            },
+            "required": [
+              "role"
+            ]
+          },
+          "then": {
+            "properties": {
+              "key_id": {
+                "const": "thronos-regtest-receipt-v0547"
+              },
+              "identity": {
+                "const": "Thronos Regtest Signer Receipt v0.5.4.7"
+              },
+              "fingerprint": {
+                "const": "sha256:2220387edc8457e92546a5b526b75161be9ed6d8f16d8fae70fa1dcf13027ec6"
+              },
+              "not_before": {
+                "const": "2026-12-04T00:00:00Z"
+              },
+              "not_after": {
+                "const": "2027-12-04T00:00:00Z"
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+}

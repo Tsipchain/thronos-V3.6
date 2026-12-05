@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://thronoschain.org/schemas/thronos-regtest-checkpoint-v0.5.4.8.json",
+  "title": "THRONOS independent monotonic checkpoint v0.5.4.8",
+  "type": "object", "additionalProperties": false,
+  "required": ["profile", "authority_id", "epoch", "sequence", "previous_checkpoint_hash", "checkpoint_hash", "event_id", "journal_hash", "status"],
+  "properties": {
+    "profile": {"const": "thronos-independent-regtest-rollback-witness-v0.5.4.8"}, "authority_id": {"type": "string", "minLength": 1},
+    "epoch": {"type": "integer", "minimum": 1}, "sequence": {"type": "integer", "minimum": 0},
+    "previous_checkpoint_hash": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}, "checkpoint_hash": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+    "event_id": {"type": "string", "minLength": 1}, "journal_hash": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+    "status": {"enum": ["initialized", "reserved", "signing_started", "signing_stage_saved", "signed", "broadcast", "confirmed", "revoked", "reconciliation_required"]}
+  }
+}

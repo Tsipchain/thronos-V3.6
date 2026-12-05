@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://thronoschain.org/schemas/thronos-regtest-settlement-intent-v0.5.4.8.json",
+  "title": "THRONOS exact Regtest settlement intent v0.5.4.8",
+  "type": "object", "additionalProperties": false,
+  "required": ["authorization_ref", "cashout_id", "network", "tip_height", "tip_hash", "input_outpoint", "input_amount_sat", "input_confirmations", "destination_address", "destination_script_hex", "payout_sat", "change_address", "change_script_hex", "change_amount_sat", "fee_sat", "max_fee_sat", "fee_policy_id", "prepared_psbt_sha256", "unsigned_transaction_sha256", "unsigned_txid", "reserve_domain", "reserve_sat", "protected_earn_reserve_sat", "protected_earn_delta_sat", "signer_identity", "signer_key_id", "operator_identity", "operator_key_id", "authority_key_id", "receipt_key_id", "lease_id", "lease_expires_at", "fence_token", "single_executor_id"],
+  "properties": {
+    "authorization_ref": {"type": "string", "minLength": 1}, "cashout_id": {"type": "string", "minLength": 1},
+    "network": {"const": "regtest"}, "tip_height": {"type": "integer", "minimum": 0}, "tip_hash": {"$ref": "#/$defs/hex32"},
+    "input_outpoint": {"type": "object", "additionalProperties": false, "required": ["txid", "vout"], "properties": {"txid": {"$ref": "#/$defs/hex32"}, "vout": {"type": "integer", "minimum": 0}}},
+    "input_amount_sat": {"type": "integer", "minimum": 1}, "input_confirmations": {"type": "integer", "minimum": 6},
+    "destination_address": {"type": "string", "pattern": "^bcrt1[ac-hj-np-z02-9]{20,}$"}, "destination_script_hex": {"$ref": "#/$defs/script"}, "payout_sat": {"type": "integer", "minimum": 1},
+    "change_address": {"type": "string", "pattern": "^bcrt1[ac-hj-np-z02-9]{20,}$"}, "change_script_hex": {"$ref": "#/$defs/script"}, "change_amount_sat": {"type": "integer", "minimum": 0},
+    "fee_sat": {"type": "integer", "minimum": 0}, "max_fee_sat": {"type": "integer", "minimum": 0}, "fee_policy_id": {"type": "string", "minLength": 1},
+    "prepared_psbt_sha256": {"$ref": "#/$defs/hash"}, "unsigned_transaction_sha256": {"$ref": "#/$defs/hash"}, "unsigned_txid": {"$ref": "#/$defs/hex32"},
+    "reserve_domain": {"type": "string", "minLength": 1}, "reserve_sat": {"type": "integer", "minimum": 1},
+    "protected_earn_reserve_sat": {"const": 999599154}, "protected_earn_delta_sat": {"const": 0},
+    "signer_identity": {"type": "string", "minLength": 1}, "signer_key_id": {"type": "string", "minLength": 1},
+    "operator_identity": {"type": "string", "minLength": 1}, "operator_key_id": {"type": "string", "minLength": 1},
+    "authority_key_id": {"type": "string", "minLength": 1}, "receipt_key_id": {"type": "string", "minLength": 1},
+    "lease_id": {"type": "string", "minLength": 1}, "lease_expires_at": {"type": "string", "format": "date-time"},
+    "fence_token": {"type": "integer", "minimum": 1}, "single_executor_id": {"type": "string", "minLength": 1}
+  },
+  "$defs": {"hex32": {"type": "string", "pattern": "^[0-9a-f]{64}$"}, "hash": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}, "script": {"type": "string", "pattern": "^(?:[0-9a-f]{2})+$"}}
+}

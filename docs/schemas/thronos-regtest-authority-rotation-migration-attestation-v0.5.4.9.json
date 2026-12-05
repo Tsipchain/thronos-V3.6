@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://thronoschain.org/schemas/thronos-regtest-authority-rotation-migration-attestation-v0.5.4.9.json",
+  "title": "THRONOS Regtest authority migration receipt v0.5.4.9",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["profile", "rotation_id", "created_at", "authority_id", "epoch", "sequence", "checkpoint_hash", "previous_checkpoint_hash", "certificate_hash", "registry_sha256", "receipt_key_id", "receipt_fingerprint", "attestation_hash", "receipt_signature"],
+  "properties": {
+    "profile": {"const": "thronos-regtest-authority-rotation-migration-attestation-v0.5.4.9"},
+    "rotation_id": {"type": "string", "minLength": 1, "maxLength": 128},
+    "created_at": {"type": "string", "format": "date-time"},
+    "authority_id": {"const": "thronos-earn-regtest-v0548"},
+    "epoch": {"const": 2},
+    "sequence": {"type": "integer", "minimum": 2},
+    "checkpoint_hash": {"$ref": "#/$defs/hash"},
+    "previous_checkpoint_hash": {"$ref": "#/$defs/hash"},
+    "certificate_hash": {"$ref": "#/$defs/hash"},
+    "registry_sha256": {"const": "sha256:8b3d6f4d5e67dfb5b4a32e5fbb2831498359d9df1547facb74cff48a5225f992"},
+    "receipt_key_id": {"const": "thronos-regtest-receipt-v0547"},
+    "receipt_fingerprint": {"const": "sha256:2220387edc8457e92546a5b526b75161be9ed6d8f16d8fae70fa1dcf13027ec6"},
+    "attestation_hash": {"$ref": "#/$defs/hash"},
+    "receipt_signature": {"type": "string", "pattern": "^[A-Za-z0-9_-]{86}$"}
+  },
+  "$defs": {"hash": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}}
+}

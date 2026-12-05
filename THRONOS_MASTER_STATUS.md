@@ -267,7 +267,14 @@ The explicit bootstrap procedure and scripts are in `docs/THRONOS_REGTEST_FRESH_
 
 The new synthetic integration suite exercises fresh bootstrap approval, reservation, fake-Core signing, receipt, broadcast, six-confirmation reconciliation, idempotent event import, restart, exact crash recovery, replay, independent witness rollback detection, local anchor tampering, registry substitution, expiry, and historical/fresh cross-domain rejection. It also confirms fresh approval/grant signatures fail verification under the historical v0548 signature domains.
 
-Local final-source verification: **84 passed** across the fresh-genesis suite, v0550 recovery, v0549 rotation, v0548 integration, and preserved v0545 execution-authorization/concurrency suites. Python compilation and Debian script syntax checks passed. Hosted Windows PowerShell 5.1, Linux packaging/staging, and Earn regression CI are pending for the P0 head. The existing all-flags-off workflow settings are retained.
+Local final-source verification: **84 passed** across the fresh-genesis suite, v0550 recovery, v0549 rotation, v0548 integration, and preserved v0545 execution-authorization/concurrency suites. Python compilation, Debian script syntax checks and `git diff --check` passed. The existing all-flags-off workflow settings are retained.
+
+Hosted verification on code commit `35f8b874d85e47f94660019b21e0daa39c2f2f02` completed successfully:
+
+- v0550 workflow [47564389111](https://github.com/Tsipchain/thronos-V3.6/actions/runs/47564389111): Windows job `145812721830` and Linux job `145812721483` each passed **84 tests**. Windows explicitly ran under PowerShell 5.1, staged the candidate side by side, and verified state/launcher sentinels. Linux built/staged the Debian package and verified sentinels.
+- v0549 compatibility workflow [47564388803](https://github.com/Tsipchain/thronos-V3.6/actions/runs/47564388803): Windows job `145812721144` and Linux job `145812721359` both passed.
+- Earn regression workflow [47564388709](https://github.com/Tsipchain/thronos-V3.6/actions/runs/47564388709): Windows durable-authority job `145812721093` passed **64 tests**; Earn account job `145812720707` passed **126 BTC/authorization tests** and **546 Earn tests**, including provider lifecycle checks.
+- The Windows and Debian v0550 offline installer artifacts are available as workflow artifacts `15951208791` and `15951630449` (retained through 2027-01-04).
 
 The v0.5.6.0 headless-service milestone is documented in `docs/THRONOS_HEADLESS_SETTLEMENT_SIGNER_MILESTONE_V0_5_6_0.md`. It audits and reuses Pythia/Pytheia, D3lfoi, quorum and governance modules before extending them; separates AI intent coordination from deterministic policy and transaction authorization; and specifies independently administered OS/hardware-protected signer services, revocation, limits, circuit breakers, replay defense and restart recovery. Pythia oracle output, simplified BLS verification, deterministic quorum key derivation, automatic plaintext quorum signing, and D3lfoi URL-secret authentication remain blocked from financial use pending remediation.
 

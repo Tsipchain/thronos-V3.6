@@ -205,7 +205,7 @@ jobs:
           bundle_root="$bundle_extract/thronos-regtest-wallet-identity-update-v0.5.5.0-p1-r1-debian"
           sudo install -d -o root -g root -m 0755 "$runtime_root/package-v0.5.5.0/thronos_regtest_settlement" "$runtime_root/preserved-state" "$runtime_top/opt/thronos/v0548"
           sudo cp -a thronos_regtest_settlement/. "$runtime_root/package-v0.5.5.0/thronos_regtest_settlement/"
-          printf 'ORIGINAL_WORKFLOW_MODULE = "rollback-sentinel"\n' | sudo tee "$runtime_root/package-v0.5.5.0/thronos_regtest_settlement/workflow.py" >/dev/null
+          printf '\n# ORIGINAL_WORKFLOW_MODULE = "rollback-sentinel"\n' | sudo tee -a "$runtime_root/package-v0.5.5.0/thronos_regtest_settlement/workflow.py" >/dev/null
           sudo /usr/bin/python3.13 -m venv --without-pip --symlinks --system-site-packages "$venv_root"
           sudo rm -f "$venv_root/bin/python" "$venv_root/bin/python3"
           sudo ln -s python3 "$venv_root/bin/python"

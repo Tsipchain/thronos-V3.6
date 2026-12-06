@@ -7,6 +7,7 @@ SIGNER_USER=thronossigner
 BACKUP_DIR=/var/lib/thronos-regtest-wallet-identity-v0550-p1
 BACKUP=$BACKUP_DIR/workflow.py.before
 TEST_MODE=0
+TEST_TOP=""
 
 die() { echo "ERROR: $*" >&2; exit 2; }
 [[ $EUID -eq 0 ]] || die "Run this updater with sudo as root."
@@ -25,12 +26,16 @@ fi
 
 BUNDLE_ROOT=$(cd -- "$BUNDLE_ARG" && pwd -P) || die "Bundle directory is not accessible."
 [[ -d $BUNDLE_ROOT && ! -L $BUNDLE_ROOT ]] || die "Bundle root must be a real directory."
+SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P) || die "Updater directory is not accessible."
+[[ $SCRIPT_DIR == "$BUNDLE_ROOT" ]] || die "Updater must be run from its verified package directory."
 [[ $(stat -c %u -- "$BUNDLE_ROOT") == 0 ]] || die "Bundle must be extracted by root into a root-owned directory."
 BAD_BUNDLE_OWNER=$(find "$BUNDLE_ROOT" -xdev -not -uid 0 -print -quit)
 [[ -z $BAD_BUNDLE_OWNER ]] || die "Bundle has a non-root-owned path: $BAD_BUNDLE_OWNER"
 BAD_BUNDLE_MODE=$(find "$BUNDLE_ROOT" -xdev -perm /022 -print -quit)
 [[ -z $BAD_BUNDLE_MODE ]] || die "Bundle has a group/world-writable path: $BAD_BUNDLE_MODE"
 (cd "$BUNDLE_ROOT" && sha256sum --strict -c SHA256SUMS)
+[[ -f $BUNDLE_ROOT/validate-wallet-identity-python-v0550.sh && ! -L $BUNDLE_ROOT/validate-wallet-identity-python-v0550.sh ]] || die "Verified interpreter validator is missing."
+source "$BUNDLE_ROOT/validate-wallet-identity-python-v0550.sh"
 
 getent passwd "$SIGNER_USER" >/dev/null || die "Required service account $SIGNER_USER does not exist."
 if [[ $TEST_MODE -eq 0 ]]; then
@@ -53,11 +58,8 @@ else
   done
 fi
 [[ -d $RUNTIME_ROOT && ! -L $RUNTIME_ROOT ]] || die "Expected root-owned runtime at $RUNTIME_ROOT."
-[[ $(stat -c %u -- "$RUNTIME_ROOT") == 0 ]] || die "$RUNTIME_ROOT must remain root-owned."
-[[ -d $RUNTIME_ROOT/.venv && ! -L $RUNTIME_ROOT/.venv ]] || die "Existing runtime .venv is missing or is a symlink."
-VENV_PYTHON=$RUNTIME_ROOT/.venv/bin/python
-[[ -x $VENV_PYTHON && ! -d $VENV_PYTHON ]] || die "Existing .venv/bin/python is missing."
-[[ $(stat -c %u -- "$VENV_PYTHON") == 0 ]] || die "The installed virtual environment must remain root-owned."
+assert_root_owned_components "$RUNTIME_ROOT"
+validate_pinned_interpreter_layout "$RUNTIME_ROOT" "$TEST_MODE" "$TEST_TOP"
 MATCH_COUNT=0
 for candidate in "$RUNTIME_ROOT/package-v0.5.5.0/thronos_regtest_settlement/workflow.py" "$RUNTIME_ROOT/thronos_regtest_settlement/workflow.py"; do
   if [[ -e $candidate || -L $candidate ]]; then
@@ -71,10 +73,10 @@ MODULE_DIR=$(dirname -- "$TARGET")
 MODULE_PARENT=$(dirname -- "$MODULE_DIR")
 [[ -d $MODULE_DIR && ! -L $MODULE_DIR && -d $MODULE_PARENT && ! -L $MODULE_PARENT ]] || die "Runtime module parents must be real directories, not symlinks."
 [[ $(stat -c %u -- "$MODULE_PARENT") == 0 && $(stat -c %u -- "$MODULE_DIR") == 0 && $(stat -c %u -- "$TARGET") == 0 ]] || die "Runtime module and directories must be root-owned."
+assert_root_owned_components "$MODULE_PARENT"
 SOURCE=$BUNDLE_ROOT/thronos_regtest_settlement/workflow.py
 [[ -f $SOURCE && ! -L $SOURCE ]] || die "Updated workflow.py is missing."
 [[ $(stat -c %u -- "$SOURCE") == 0 ]] || die "Updated module must be root-owned."
-runuser -u "$SIGNER_USER" -- test -x "$VENV_PYTHON" || die "$SIGNER_USER cannot execute the existing venv Python."
 runuser -u "$SIGNER_USER" -- test -r "$TARGET" || die "$SIGNER_USER cannot read the installed module."
 runuser -u "$SIGNER_USER" -- test ! -w "$RUNTIME_ROOT" || die "Runtime root is writable by $SIGNER_USER; refusing update."
 runuser -u "$SIGNER_USER" -- test ! -w "$MODULE_PARENT" || die "Runtime module parent is writable by $SIGNER_USER; refusing update."
@@ -117,26 +119,7 @@ if ! runuser -u "$SIGNER_USER" -- test ! -w "$TARGET" || ! runuser -u "$SIGNER_U
   restore_original
   die "Runtime code became writable by $SIGNER_USER; original module restored."
 fi
-if ! runuser -u "$SIGNER_USER" -- env PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$MODULE_PARENT" "$VENV_PYTHON" - "$TARGET" <<'PY'
-from pathlib import Path
-import sys
-import thronos_regtest_settlement.workflow as workflow
-from thronos_regtest_settlement.security import ContractError
-
-assert Path(workflow.__file__).resolve() == Path(sys.argv[1]).resolve()
-validate = workflow.validate_signer_wallet_identity
-assert validate({"authority_id": "thronos-earn-regtest-v0550-fresh",
-                 "bitcoin_wallet": "thronos-regtest-singer"}) == "thronos-regtest-singer"
-assert validate({"authority_id": "thronos-earn-regtest-v0548",
-                 "bitcoin_wallet": "thronos-regtest-signer"}) == "thronos-regtest-signer"
-try:
-    validate({"authority_id": "thronos-earn-regtest-v0550-fresh",
-              "bitcoin_wallet": "thronos-regtest-signer"})
-except ContractError as exc:
-    assert exc.code == "SIGNER_WALLET_FORBIDDEN"
-else:
-    raise AssertionError("unauthorized wallet substitution was accepted")
-PY
+if ! verify_wallet_identity_import_as_signer "$MODULE_PARENT" "$TARGET"
 then
   restore_original
   echo "Signer import or wallet-identity check failed; original workflow.py restored." >&2

@@ -11,13 +11,14 @@ import tempfile
 from pathlib import Path, PurePosixPath
 
 REPO = Path(__file__).resolve().parents[1]
-PACKAGE = "thronos-regtest-wallet-identity-update-v0.5.5.0-p1-debian"
+PACKAGE = "thronos-regtest-wallet-identity-update-v0.5.5.0-p1-r1-debian"
 FILES = {
     "README.md": REPO / "docs/THRONOS_REGTEST_WALLET_IDENTITY_UPDATE_V0_5_5_0.md",
     "apply-wallet-identity-v0550.sh": REPO / "installers/debian/apply-wallet-identity-v0550.sh",
     "rollback-wallet-identity-v0550.sh": REPO / "installers/debian/rollback-wallet-identity-v0550.sh",
     "apply-wallet-identity-root-v0550.sh": REPO / "installers/debian/apply-wallet-identity-root-v0550.sh",
     "rollback-wallet-identity-root-v0550.sh": REPO / "installers/debian/rollback-wallet-identity-root-v0550.sh",
+    "validate-wallet-identity-python-v0550.sh": REPO / "installers/debian/validate-wallet-identity-python-v0550.sh",
     "thronos_regtest_settlement/workflow.py": REPO / "thronos_regtest_settlement/workflow.py",
 }
 

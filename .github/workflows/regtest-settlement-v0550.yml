@@ -173,12 +173,13 @@ jobs:
           test "$(/usr/bin/python3.13 --version 2>&1)" = "Python 3.13.5"
           test "$(readlink /usr/bin/python3)" = python3.13
           test "$(stat -c '%u:%g:%a' /usr/bin/python3.13)" = 0:0:755
+          python -m venv "$RUNNER_TEMP/p1r1-pip-env"
       - uses: actions/checkout@v4
       - name: Prepare offline CPython 3.13 dependency wheelhouse
         run: |
           set -euo pipefail
           mkdir -p .artifact-wheelhouse/debian
-          python -m pip download --break-system-packages --disable-pip-version-check --only-binary=:all: --dest .artifact-wheelhouse/debian --platform manylinux_2_28_x86_64 --platform manylinux2014_x86_64 --python-version 313 --implementation cp --abi cp313 --abi abi3 --abi none 'cryptography>=41,<51'
+          "$RUNNER_TEMP/p1r1-pip-env/bin/python" -m pip download --disable-pip-version-check --only-binary=:all: --dest .artifact-wheelhouse/debian --platform manylinux_2_28_x86_64 --platform manylinux2014_x86_64 --python-version 313 --implementation cp --abi cp313 --abi abi3 --abi none 'cryptography>=41,<51'
       - name: Build and verify P1-R1 package; apply and rollback against the exact Pair A path chain
         shell: bash
         run: |
@@ -209,8 +210,8 @@ jobs:
           sudo rm -f "$venv_root/bin/python" "$venv_root/bin/python3"
           sudo ln -s python3 "$venv_root/bin/python"
           sudo ln -s /usr/bin/python3 "$venv_root/bin/python3"
-          python_path="$(command -v python)"
-          sudo "$python_path" -m pip install --break-system-packages --disable-pip-version-check --no-index --find-links .artifact-wheelhouse/debian --target "$venv_root/lib/python3.13/site-packages" --platform manylinux_2_28_x86_64 --python-version 313 --implementation cp --abi cp313 --abi abi3 --abi none --only-binary=:all: 'cryptography>=41,<51'
+          python_path="$RUNNER_TEMP/p1r1-pip-env/bin/python"
+          sudo "$python_path" -m pip install --disable-pip-version-check --no-index --find-links .artifact-wheelhouse/debian --target "$venv_root/lib/python3.13/site-packages" --platform manylinux_2_28_x86_64 --python-version 313 --implementation cp --abi cp313 --abi abi3 --abi none --only-binary=:all: 'cryptography>=41,<51'
           sudo ln -s "$venv_root" "$runtime_root/.venv"
           printf 'genesis-epoch-1-sequence-1' | sudo tee "$runtime_root/preserved-state/genesis.json" >/dev/null
           printf 'journal-sentinel' | sudo tee "$runtime_root/preserved-state/journal.sqlite3" >/dev/null

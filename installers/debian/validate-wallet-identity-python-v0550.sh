@@ -89,8 +89,8 @@ validate_pinned_interpreter_layout() {
 
 verify_wallet_identity_import_as_signer() {
   local module_parent=$1 target=$2
-  runuser -u "$SIGNER_USER" -- env -i HOME=/nonexistent PYTHONDONTWRITEBYTECODE=1 \
-    "$VENV_PYTHON" -I -S - "$module_parent" "$target" "$VENV_ROOT" "$VENV_SITE_PACKAGES" "$PYTHON_REAL" "$PYTHON_STDLIB" <<'PY'
+  runuser -u "$SIGNER_USER" -- sh -c 'cd / && exec env -i HOME=/nonexistent PYTHONDONTWRITEBYTECODE=1 "$@"' \
+    sh "$VENV_PYTHON" -I -S - "$module_parent" "$target" "$VENV_ROOT" "$VENV_SITE_PACKAGES" "$PYTHON_REAL" "$PYTHON_STDLIB" <<'PY'
 from pathlib import Path
 import os
 import site

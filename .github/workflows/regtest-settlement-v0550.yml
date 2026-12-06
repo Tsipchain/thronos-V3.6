@@ -147,9 +147,38 @@ jobs:
           after="$(sha256sum "$RUNNER_TEMP/v0548-installed/preserved-state"/* "$install_root/.local/bin/thronos-regtest")"
           test "$before" = "$after"
           "$bin_root/thronos-regtest-v0550" --help
-      - name: Build reproducible P1-R1 package and verify the Pair A interpreter chain
+      - uses: actions/upload-artifact@v4
+        with:
+          name: thronos-regtest-settlement-v0550-debian-offline
+          path: artifacts/*
+          if-no-files-found: error
+          retention-days: 30
+
+  pair-a-p1-r1-linux:
+    name: Pair A P1-R1 root updater and pinned Python 3.13 layout
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      EARN_BTC_EXTERNAL_CASHOUT_ENABLED: "0"
+      EARN_BTC_AUTOMATIC_PAYOUT_ENABLED: "0"
+      BTC_DEPOSIT_DELIVERY_ENABLED: "0"
+      CREDIT_ENABLED: "0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Prepare offline CPython 3.13 dependency wheelhouse
         run: |
           set -euo pipefail
+          mkdir -p .artifact-wheelhouse/debian
+          for pyver in 311 312 313; do
+            python -m pip download --disable-pip-version-check --only-binary=:all: --dest .artifact-wheelhouse/debian --platform manylinux_2_28_x86_64 --platform manylinux2014_x86_64 --python-version "$pyver" --implementation cp --abi "cp${pyver}" --abi abi3 --abi none 'cryptography>=41,<51'
+          done
+      - name: Build and verify P1-R1 package; apply and rollback against the exact Pair A path chain
+        shell: bash
+        run: |
+          set -euxo pipefail
           update_out="artifacts/wallet-identity-p1-r1"
           repro_out="$RUNNER_TEMP/wallet-identity-p1-r1-repro"
           runtime_top="/tmp/thronos-regtest-wallet-identity-ci-$GITHUB_RUN_ID"
@@ -262,13 +291,8 @@ jobs:
           test "$system_python_link_before" = "$(sudo readlink /usr/bin/python3)"
       - uses: actions/upload-artifact@v4
         with:
-          name: thronos-regtest-settlement-v0550-debian-offline
-          path: artifacts/*
-          if-no-files-found: error
-          retention-days: 30
-      - uses: actions/upload-artifact@v4
-        with:
           name: thronos-regtest-wallet-identity-update-v0550-pair-a-p1-r1
           path: artifacts/wallet-identity-p1-r1/*
           if-no-files-found: error
           retention-days: 30
+

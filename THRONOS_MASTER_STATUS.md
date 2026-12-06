@@ -279,3 +279,29 @@ Hosted verification on code commit `35f8b874d85e47f94660019b21e0daa39c2f2f02` co
 The v0.5.6.0 headless-service milestone is documented in `docs/THRONOS_HEADLESS_SETTLEMENT_SIGNER_MILESTONE_V0_5_6_0.md`. It audits and reuses Pythia/Pytheia, D3lfoi, quorum and governance modules before extending them; separates AI intent coordination from deterministic policy and transaction authorization; and specifies independently administered OS/hardware-protected signer services, revocation, limits, circuit breakers, replay defense and restart recovery. Pythia oracle output, simplified BLS verification, deterministic quorum key derivation, automatic plaintext quorum signing, and D3lfoi URL-secret authentication remain blocked from financial use pending remediation.
 
 No local bootstrap, live Regtest signing, Bitcoin broadcast, mainnet execution, financial flag activation, merge or deployment was performed. BTC Pledge, Bridge deposits, Bridge withdrawals, Earn BTC Cashout and System Wallet settlement remain separate NO-GO release tracks with distinct reserve and accounting domains.
+
+## v0.5.5.0 Pair A wallet identity compatibility — PR #1002 extension
+
+Updated: 2026-12-06 (UTC)
+
+### Pair A state and defect
+
+The operator reports that Pair A's physical-host setup completed authorized fresh v0550 genesis: epoch 1, checkpoint sequence 1, Windows witness and Debian journal synchronized, Regtest Core 31.0 at height 131, and the isolated reserve remains 1,000,000 test satoshis. Dedicated restricted RPC credentials are installed; four read-only probes passed and six forbidden methods returned HTTP 403. The existing wallet was backed up locally. No Bitcoin signing or broadcast occurred.
+
+The runtime then rejected the already existing wallet because `sign_psbt` and `recover_signing` each hardcoded `thronos-regtest-signer`, while Pair A's actual wallet is named `thronos-regtest-singer`. The fix preserves validation and binds the exact wallet name to the authority domain in the package: fresh `thronos-earn-regtest-v0550-fresh` accepts only `thronos-regtest-singer`; historical `thronos-earn-regtest-v0548` accepts only its original `thronos-regtest-signer`. Missing domains, substitutions, and other names fail before journal or RPC access. The fresh Debian sample config now reflects the existing wallet name. No authorization schema, registry, genesis identity, transaction binding, lease, fence, recovery rule, or RPC allowlist was changed.
+
+### Tests and minimal update
+
+Added synthetic checks for both fresh sign and recovery paths through the existing wallet name, exact rejection of legacy/unknown wallet substitutions before reaching RPC or journal, wallet-scoped loopback RPC routing and unchanged method allowlist, and preservation of the fresh genesis ID/registry digest/checkpoint through recovery. Existing v0548 signer tests continue to exercise the legacy pinned wallet.
+
+The separate offline Debian package changes only the staged v0550 `workflow.py`. Its updater checks the internal manifest, preserves a backup, atomically replaces the one module, verifies the two pinned domain/name pairs and rejection of an unknown name, and restores the original module if verification fails. A rollback script is included. It does not update config or touch genesis, journal, witness, wallet, PSBT, keys, or reserves. It requires neither a full installation nor key rotation or genesis initialization.
+
+Local verification: Python compilation, Debian script syntax, offline package manifest/SHA256 verification, and synthetic side-by-side apply/rollback smoke with wallet/journal/witness/PSBT/reserve sentinels passed. The focused synthetic signing, recovery, substitution and RPC tests are in the v0550 Windows/Linux hosted workflow; hosted CI and Earn regression are pending for this head.
+
+Minimal offline update package built locally:
+
+| Package | Bytes | SHA256 |
+| --- | ---: | --- |
+| `thronos-regtest-wallet-identity-update-v0.5.5.0-p0-debian.tar.gz` | 9,043 | `aa106145bd2cc05ff241f04c902a81ddeb4d4f9a7295624605bbd26a950b9cf7` |
+
+Production flags remain OFF. No genesis initialization, Bitcoin signing, broadcast, mainnet execution, merge, or deployment was performed by Codex.

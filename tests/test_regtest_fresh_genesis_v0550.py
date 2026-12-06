@@ -16,6 +16,8 @@ from thronos_regtest_settlement.security import ContractError, canonical_json, u
 from thronos_regtest_settlement.protocol import FRESH_APPROVAL_DOMAIN, FRESH_GRANT_DOMAIN
 from thronos_regtest_settlement.security import DOMAINS, verify_object
 from thronos_regtest_settlement.witness import SQLiteWitness
+from thronos_regtest_settlement import bitcoin
+from thronos_regtest_settlement.bitcoin import SIGNER_METHODS
 from test_regtest_settlement_v0548 import FakeCore, make_bundle
 
 PREFLIGHT = {"state": "verified_never_initialized", "candidate_for_fresh_genesis": True,
@@ -65,7 +67,7 @@ def _config(tmp_path):
         "journal_file": str(tmp_path / "journal.sqlite3"),
         "signed_transaction_dir": str(tmp_path / "signed"),
         "bitcoin_rpc_url": "http://127.0.0.1:18443", "bitcoin_cookie_file": str(tmp_path / "cookie"),
-        "bitcoin_wallet": "thronos-regtest-signer"}
+        "bitcoin_wallet": "thronos-regtest-singer"}
 
 
 def test_fresh_genesis_full_synthetic_settlement_flow(tmp_path, monkeypatch):
@@ -139,6 +141,89 @@ def test_fresh_operator_and_authority_signatures_are_domain_separated(monkeypatc
     with pytest.raises(ContractError):
         verify_object(authority["public_key"], DOMAINS["grant"], grant_fields,
                       grant["grant_hash"], grant["signature"])
+
+
+def test_fresh_signer_recovery_uses_existing_wallet_identity(tmp_path, monkeypatch):
+    registry, keys, old_bundle, psbt, unsigned = _registry(monkeypatch)
+    authorization = _authorization(registry, keys)
+    witness, journal = _initialize(tmp_path, registry, keys, authorization)
+    config = _config(tmp_path)
+    bundle = _fresh_bundle(registry, keys, old_bundle)
+    intent = bundle["intent"]
+    genesis_before = journal.assert_synchronized()
+    assert genesis_before["authority_domain_id"] == bootstrap.FRESH_AUTHORITY_ID
+    assert genesis_before["registry_sha256"] == authorization["registry_sha256"]
+    journal.reserve(bundle, registry, now=utc_now(), executor_id=config["single_executor_id"],
+        fence=config["fence_token"], request_id="wallet-identity-reserve")
+    journal.claim_signing(intent["authorization_ref"], request_id="wallet-identity-sign-claim")
+    journal.persist_signing_stage(intent["authorization_ref"], psbt)
+    journal.close()
+
+    core = FakeCore(intent, unsigned, psbt)
+    routed_wallets = []
+    def fake_make_rpc(_config, *, wallet, broadcast=False):
+        routed_wallets.append((wallet, broadcast))
+        return core
+    monkeypatch.setattr(workflow, "make_rpc", fake_make_rpc)
+    result = workflow.recover_signing(config, bundle, keys["receipt"], registry,
+        explicit_confirmation=f"RECOVER SIGN REGTEST {intent['unsigned_txid']}", witness=witness)
+    assert result["status"] == "recovered_without_resigning"
+    assert routed_wallets == [("thronos-regtest-singer", False)]
+    assert core.wallet_sign_calls == 0 and core.finalize_calls == 1
+    reopened = DurableJournal(config["journal_file"], config["signed_transaction_dir"], witness,
+        authority_id=bootstrap.FRESH_AUTHORITY_ID, epoch=1, registry=registry)
+    final_checkpoint = reopened.assert_synchronized()
+    assert final_checkpoint["genesis_id"] == authorization["bootstrap_id"]
+    assert final_checkpoint["registry_sha256"] == authorization["registry_sha256"]
+    assert reopened.get_reservation(intent["authorization_ref"])["status"] == "signed"
+    reopened.close()
+    witness.db.close()
+
+
+def test_fresh_signer_rejects_wallet_substitution_before_rpc_or_journal(tmp_path, monkeypatch):
+    registry, keys, old_bundle, psbt, _unsigned = _registry(monkeypatch)
+    authorization = _authorization(registry, keys)
+    witness, journal = _initialize(tmp_path, registry, keys, authorization)
+    journal.close()
+    config = _config(tmp_path)
+    bundle = _fresh_bundle(registry, keys, old_bundle)
+    psbt_path = tmp_path / "prepared.psbt"; psbt_path.write_bytes(psbt)
+    def unexpected_rpc(*_args, **_kwargs):
+        pytest.fail("wallet substitution reached the Bitcoin RPC adapter")
+    monkeypatch.setattr(workflow, "make_rpc", unexpected_rpc)
+    for substituted in ("thronos-regtest-signer", "untrusted-wallet"):
+        wrong_config = {**config, "bitcoin_wallet": substituted}
+        with pytest.raises(ContractError) as signing_error:
+            workflow.sign_psbt(wrong_config, bundle, psbt_path, keys["receipt"], registry,
+                explicit_confirmation=f"SIGN REGTEST {bundle['intent']['unsigned_txid']}", witness=witness)
+        assert signing_error.value.code == "SIGNER_WALLET_FORBIDDEN"
+        with pytest.raises(ContractError) as recovery_error:
+            workflow.recover_signing(wrong_config, bundle, keys["receipt"], registry,
+                explicit_confirmation=f"RECOVER SIGN REGTEST {bundle['intent']['unsigned_txid']}", witness=witness)
+        assert recovery_error.value.code == "SIGNER_WALLET_FORBIDDEN"
+    witness.db.close()
+
+
+def test_wallet_alias_keeps_restricted_loopback_rpc_allowlist(tmp_path, monkeypatch):
+    config = _config(tmp_path)
+    cookie = tmp_path / "cookie"; cookie.write_text("synthetic:cookie", encoding="utf-8")
+    requests = []
+    class Response:
+        def __enter__(self): return self
+        def __exit__(self, *_args): return False
+        def read(self): return b'{"result":{"chain":"regtest"},"error":null}'
+    def fake_urlopen(request, timeout):
+        requests.append((request, timeout))
+        return Response()
+    monkeypatch.setattr(bitcoin.urllib.request, "urlopen", fake_urlopen)
+    rpc = workflow.make_rpc(config, wallet=workflow.validate_signer_wallet_identity(config))
+    assert rpc.wallet == "thronos-regtest-singer"
+    assert rpc.allowed_methods == SIGNER_METHODS
+    assert rpc.call("getblockchaininfo")["chain"] == "regtest"
+    assert requests[0][0].full_url.endswith("/wallet/thronos-regtest-singer")
+    with pytest.raises(ContractError) as forbidden:
+        rpc.call("sendrawtransaction", "00")
+    assert forbidden.value.code == "RPC_METHOD_FORBIDDEN"
 
 
 def test_fresh_genesis_rejects_bad_preflight_expiry_and_registry_substitution(tmp_path, monkeypatch):

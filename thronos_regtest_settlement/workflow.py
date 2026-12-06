@@ -21,6 +21,28 @@ from .security import ContractError, DOMAINS, digest_bytes, digest_object, iso, 
 from .witness import CheckpointWitness, HttpsWitnessClient
 
 
+# The old v0548 signer retains its original wallet identity. Pair A's fresh
+# v0550 genesis was initialized against the already existing Debian wallet
+# whose name is `thronos-regtest-singer`. Keep this as an explicit package pin
+# scoped to the authority domain; never trust an arbitrary config wallet name.
+PINNED_SIGNER_WALLET_BY_AUTHORITY_DOMAIN = {
+    "thronos-earn-regtest-v0548": "thronos-regtest-signer",
+    "thronos-earn-regtest-v0550-fresh": "thronos-regtest-singer",
+}
+
+
+def validate_signer_wallet_identity(config: Mapping[str, Any]) -> str:
+    """Return the package-pinned wallet name for this authorization domain."""
+    authority_domain = config.get("authority_id")
+    expected_wallet = PINNED_SIGNER_WALLET_BY_AUTHORITY_DOMAIN.get(authority_domain)
+    if expected_wallet is None or config.get("bitcoin_wallet") != expected_wallet:
+        raise ContractError(
+            "SIGNER_WALLET_FORBIDDEN",
+            "configured Bitcoin wallet does not match the package-pinned wallet identity for this authority domain",
+        )
+    return expected_wallet
+
+
 def load_json(path: str | Path) -> Any:
     return strict_json(Path(path).read_bytes())
 
@@ -116,11 +138,10 @@ def sign_psbt(config: Mapping[str, Any], bundle: Mapping[str, Any], psbt_path: s
         raise ContractError("OPERATOR_CONFIRMATION_MISMATCH", f"type exactly: {expected_confirmation}")
     receipt_record = key_for_role(registry, "receipt", now)
     assert_private_matches(receipt_key, receipt_record)
-    if config.get("bitcoin_wallet") != "thronos-regtest-signer":
-        raise ContractError("SIGNER_WALLET_FORBIDDEN", "wallet signing adapter is pinned to thronos-regtest-signer")
+    signer_wallet = validate_signer_wallet_identity(config)
     psbt = Path(psbt_path).read_bytes()
     parsed = verify_psbt(psbt, intent)
-    rpc = make_rpc(config, wallet=config["bitcoin_wallet"])
+    rpc = make_rpc(config, wallet=signer_wallet)
     core_evidence = verify_core_state(rpc, intent)
     for address_field, script_field in (("destination_address", "destination_script_hex"), ("change_address", "change_script_hex")):
         address_info = rpc.call("getaddressinfo", intent[address_field])
@@ -175,8 +196,7 @@ def recover_signing(config: Mapping[str, Any], bundle: Mapping[str, Any], receip
     if explicit_confirmation != phrase:
         raise ContractError("RECOVERY_CONFIRMATION_MISMATCH", f"type exactly: {phrase}")
     receipt_record = key_for_role(registry, "receipt", now); assert_private_matches(receipt_key, receipt_record)
-    if config.get("bitcoin_wallet") != "thronos-regtest-signer":
-        raise ContractError("SIGNER_WALLET_FORBIDDEN", "wallet signing adapter is pinned to thronos-regtest-signer")
+    signer_wallet = validate_signer_wallet_identity(config)
     journal = make_journal({**config, "_trusted_registry": registry}, witness)
     try:
         row = journal.get_reservation(intent["authorization_ref"])
@@ -184,7 +204,7 @@ def recover_signing(config: Mapping[str, Any], bundle: Mapping[str, Any], receip
             raise ContractError("RECOVERY_STATE_INVALID", "only an unresolved signing_started reservation can be recovered")
         stage = journal.read_signing_stage(intent["authorization_ref"])
         verify_signed_stage(stage, intent)
-        rpc = make_rpc(config, wallet=config["bitcoin_wallet"])
+        rpc = make_rpc(config, wallet=signer_wallet)
         finalized = rpc.call("finalizepsbt", base64.b64encode(stage).decode("ascii"), True)
         if not finalized.get("complete") or not finalized.get("hex"):
             raise ContractError("PSBT_FINALIZATION_INCOMPLETE", "durable signed stage cannot be finalized; do not retry signing")

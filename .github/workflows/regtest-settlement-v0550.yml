@@ -17,6 +17,7 @@ on:
       - "docs/THRONOS_REGTEST_AUTHORITY_ROTATION_V0_5_4_9.md"
       - "docs/THRONOS_REGTEST_AUTHORITY_OPERATOR_RECOVERY_V0_5_5_0.md"
       - "docs/THRONOS_REGTEST_FRESH_GENESIS_V0_5_5_0.md"
+      - "docs/THRONOS_REGTEST_WALLET_IDENTITY_UPDATE_V0_5_5_0.md"
       - "docs/THRONOS_HEADLESS_SETTLEMENT_SIGNER_MILESTONE_V0_5_6_0.md"
       - "docs/schemas/thronos-regtest-*.json"
       - "docs/examples/thronos-regtest-*.json"
@@ -59,7 +60,7 @@ jobs:
       - name: Compile package and build offline Windows v0550 bundle
         shell: pwsh
         run: |
-          python -m compileall -q thronos_regtest_settlement installers/build_v0548_artifacts.py
+          python -m compileall -q thronos_regtest_settlement installers/build_v0548_artifacts.py installers/build_wallet_identity_update.py
           New-Item -ItemType Directory -Force .artifact-wheelhouse/win, artifacts | Out-Null
           python -m pip download --only-binary=:all: --dest .artifact-wheelhouse/win --platform win_amd64 --python-version 312 --implementation cp --abi cp312 'cryptography>=41,<51'
           python installers/build_v0548_artifacts.py windows --wheelhouse .artifact-wheelhouse/win --output-dir artifacts --version 0.5.5.0
@@ -120,8 +121,8 @@ jobs:
         run: python -m pytest tests/test_regtest_fresh_genesis_v0550.py tests/test_regtest_settlement_v0548.py tests/test_regtest_authority_rotation_v0549.py tests/test_regtest_authority_recovery_v0550.py tests/test_btc_actual_clock_authorization_v1.py tests/test_btc_execution_authorization_v0545.py -q
       - name: Compile package and build offline Debian v0550 bundle
         run: |
-          python -m compileall -q thronos_regtest_settlement installers/build_v0548_artifacts.py
-          bash -n installers/debian/upgrade-in-place-v0550.sh installers/debian/preflight-fresh-genesis-v0550.sh installers/debian/initialize-fresh-genesis-v0550.sh
+          python -m compileall -q thronos_regtest_settlement installers/build_v0548_artifacts.py installers/build_wallet_identity_update.py
+          bash -n installers/debian/upgrade-in-place-v0550.sh installers/debian/preflight-fresh-genesis-v0550.sh installers/debian/initialize-fresh-genesis-v0550.sh installers/debian/apply-wallet-identity-v0550.sh installers/debian/rollback-wallet-identity-v0550.sh
           mkdir -p .artifact-wheelhouse/debian artifacts
           for pyver in 311 312 313; do
             python -m pip download --disable-pip-version-check --only-binary=:all: --dest .artifact-wheelhouse/debian --platform manylinux_2_28_x86_64 --platform manylinux2014_x86_64 --python-version "$pyver" --implementation cp --abi "cp${pyver}" --abi abi3 --abi none 'cryptography>=41,<51'
@@ -146,9 +147,41 @@ jobs:
           after="$(sha256sum "$RUNNER_TEMP/v0548-installed/preserved-state"/* "$install_root/.local/bin/thronos-regtest")"
           test "$before" = "$after"
           "$bin_root/thronos-regtest-v0550" --help
+      - name: Build and smoke-test the minimal Pair A wallet identity update
+        run: |
+          update_out="artifacts/wallet-identity-p0"
+          install_root="$RUNNER_TEMP/v0550-wallet-identity-install"
+          state_dir="$RUNNER_TEMP/v0550-wallet-identity-state"
+          bundle_extract="$RUNNER_TEMP/v0550-wallet-identity-bundle"
+          mkdir -p "$update_out" "$install_root/package-v0.5.5.0" "$state_dir" "$bundle_extract"
+          cp -a thronos_regtest_settlement "$install_root/package-v0.5.5.0/"
+          python3 -m venv --system-site-packages "$install_root/.venv"
+          printf '# prior v0550 module placeholder\n' > "$install_root/package-v0.5.5.0/thronos_regtest_settlement/workflow.py"
+          printf 'wallet-sentinel' > "$state_dir/wallet.dat"
+          printf 'journal-sentinel' > "$state_dir/authority.sqlite3"
+          printf 'witness-sentinel' > "$state_dir/witness.sqlite3"
+          printf 'prepared-psbt-sentinel' > "$state_dir/prepared.psbt"
+          printf 'reserve-sentinel' > "$state_dir/reserve.json"
+          before="$(sha256sum "$state_dir"/*)"
+          python installers/build_wallet_identity_update.py --output-dir "$update_out"
+          package="$(find "$update_out" -maxdepth 1 -name '*.tar.gz' -print -quit)"
+          (cd "$update_out" && sha256sum --strict -c "$(basename "$package").sha256")
+          tar -xzf "$package" -C "$bundle_extract"
+          bundle_root="$(find "$bundle_extract" -mindepth 1 -maxdepth 1 -type d -print -quit)"
+          bash "$bundle_root/apply-wallet-identity-v0550.sh" "$bundle_root" "$install_root"
+          after="$(sha256sum "$state_dir"/*)"
+          test "$before" = "$after"
+          grep -q 'thronos-regtest-singer' "$install_root/package-v0.5.5.0/thronos_regtest_settlement/workflow.py"
+          test -f "$install_root/updates/wallet-identity-v0550/workflow.py.before"
       - uses: actions/upload-artifact@v4
         with:
           name: thronos-regtest-settlement-v0550-debian-offline
           path: artifacts/*
+          if-no-files-found: error
+          retention-days: 30
+      - uses: actions/upload-artifact@v4
+        with:
+          name: thronos-regtest-wallet-identity-update-v0550-pair-a
+          path: artifacts/wallet-identity-p0/*
           if-no-files-found: error
           retention-days: 30

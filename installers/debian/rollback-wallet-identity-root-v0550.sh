@@ -8,6 +8,7 @@ BACKUP_DIR=/var/lib/thronos-regtest-wallet-identity-v0550-p1
 BACKUP=$BACKUP_DIR/workflow.py.before
 BACKUP_HASH=$BACKUP_DIR/workflow.py.before.sha256
 TEST_MODE=0
+TEST_TOP=""
 
 die() { echo "ERROR: $*" >&2; exit 2; }
 [[ $EUID -eq 0 ]] || die "Run rollback with sudo as root."
@@ -21,6 +22,17 @@ if [[ $# -eq 2 && $1 == --test-runtime-root ]]; then
 else
   [[ $# -eq 0 ]] || die "Usage: sudo bash rollback-wallet-identity-root-v0550.sh"
 fi
+
+SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P) || die "Rollback package directory is not accessible."
+[[ -d $SCRIPT_DIR && ! -L $SCRIPT_DIR && $(stat -c %u -- "$SCRIPT_DIR") == 0 ]] || die "Rollback package must be root-owned."
+BAD_PACKAGE_OWNER=$(find "$SCRIPT_DIR" -xdev -not -uid 0 -print -quit)
+[[ -z $BAD_PACKAGE_OWNER ]] || die "Rollback package contains a non-root-owned path: $BAD_PACKAGE_OWNER"
+BAD_PACKAGE_MODE=$(find "$SCRIPT_DIR" -xdev -perm /022 -print -quit)
+[[ -z $BAD_PACKAGE_MODE ]] || die "Rollback package contains a group/world-writable path: $BAD_PACKAGE_MODE"
+(cd "$SCRIPT_DIR" && sha256sum --strict -c SHA256SUMS)
+[[ -f $SCRIPT_DIR/validate-wallet-identity-python-v0550.sh && ! -L $SCRIPT_DIR/validate-wallet-identity-python-v0550.sh ]] || die "Verified interpreter validator is missing."
+source "$SCRIPT_DIR/validate-wallet-identity-python-v0550.sh"
+
 getent passwd "$SIGNER_USER" >/dev/null || die "Required service account $SIGNER_USER does not exist."
 if [[ $TEST_MODE -eq 0 ]]; then
   [[ -d /opt && ! -L /opt && $(stat -c %u -- /opt) == 0 ]] || die "Expected root-owned /opt parent."
@@ -42,9 +54,8 @@ else
   done
 fi
 [[ -d $RUNTIME_ROOT && ! -L $RUNTIME_ROOT ]] || die "Expected installed runtime at $RUNTIME_ROOT."
-[[ -d $RUNTIME_ROOT/.venv && ! -L $RUNTIME_ROOT/.venv ]] || die "Existing runtime .venv is missing."
-VENV_PYTHON=$RUNTIME_ROOT/.venv/bin/python
-[[ -x $VENV_PYTHON && $(stat -c %u -- "$VENV_PYTHON") == 0 ]] || die "Existing root-owned venv Python is missing."
+assert_root_owned_components "$RUNTIME_ROOT"
+validate_pinned_interpreter_layout "$RUNTIME_ROOT" "$TEST_MODE" "$TEST_TOP"
 [[ -d $BACKUP_DIR && ! -L $BACKUP_DIR && $(stat -c %u -- "$BACKUP_DIR") == 0 ]] || die "Root-only rollback directory is missing."
 [[ -f $BACKUP && ! -L $BACKUP && -f $BACKUP_HASH && ! -L $BACKUP_HASH ]] || die "Rollback backup or hash is missing."
 [[ $(stat -c %u -- "$BACKUP") == 0 && $(stat -c '%a' -- "$BACKUP_DIR") == 700 ]] || die "Rollback evidence ownership or directory mode is unsafe."
@@ -66,9 +77,11 @@ MODULE_DIR=$(dirname -- "$TARGET")
 MODULE_PARENT=$(dirname -- "$MODULE_DIR")
 [[ -d $MODULE_DIR && ! -L $MODULE_DIR && -d $MODULE_PARENT && ! -L $MODULE_PARENT ]] || die "Runtime module parents must be real directories, not symlinks."
 [[ $(stat -c %u -- "$RUNTIME_ROOT") == 0 && $(stat -c %u -- "$MODULE_PARENT") == 0 && $(stat -c %u -- "$MODULE_DIR") == 0 && $(stat -c %u -- "$TARGET") == 0 ]] || die "Runtime tree must remain root-owned."
+assert_root_owned_components "$MODULE_PARENT"
 runuser -u "$SIGNER_USER" -- test ! -w "$MODULE_PARENT" || die "Runtime module parent is writable by $SIGNER_USER."
 runuser -u "$SIGNER_USER" -- test ! -w "$RUNTIME_ROOT" || die "Runtime root is writable by $SIGNER_USER."
 runuser -u "$SIGNER_USER" -- test ! -w "$MODULE_DIR" || die "Runtime module directory is writable by $SIGNER_USER."
+runuser -u "$SIGNER_USER" -- test ! -w "$TARGET" || die "Runtime code is writable by $SIGNER_USER."
 
 TEMP_FILE=$(mktemp "$MODULE_DIR/.workflow.py.rollback.XXXXXX")
 trap 'rm -f -- "$TEMP_FILE"' EXIT
@@ -77,12 +90,7 @@ sync -f "$TEMP_FILE"
 mv -fT -- "$TEMP_FILE" "$TARGET"
 sync -f "$MODULE_DIR"
 
-if ! runuser -u "$SIGNER_USER" -- env PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$MODULE_PARENT" "$VENV_PYTHON" - "$TARGET" <<'PY'
-from pathlib import Path
-import sys
-import thronos_regtest_settlement.workflow as workflow
-assert Path(workflow.__file__).resolve() == Path(sys.argv[1]).resolve()
-PY
+if ! verify_wallet_identity_import_as_signer "$MODULE_PARENT" "$TARGET"
 then
   echo "Previous module was restored, but the signer import smoke test failed; stop and inspect before restart." >&2
   exit 1

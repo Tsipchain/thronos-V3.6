@@ -312,3 +312,27 @@ Hosted verification on implementation commit `6ec8c0e25a06c24e84a520808856612719
 - The updated Windows and Debian v0550 packages are workflow artifacts `15991357399` and `15991607193`; the separate minimal Pair A wallet update is artifact `15991462793` (retained through 2027-01-05).
 
 Production flags remain OFF. No genesis initialization, Bitcoin signing, broadcast, mainnet execution, merge, or deployment was performed by Codex.
+
+
+## v0.5.5.0 P1 — root-owned Pair A Debian wallet-identity update and checksum reconciliation
+
+Updated: 2026-12-06 (UTC)
+
+The actual Pair A Debian runtime is installed root-owned at `/opt/thronos/fresh`, with its existing `.venv` in that directory. The previous P0 updater supported only a user-owned staged package layout and explicitly rejected root execution, so it could not update this installed runtime.
+
+The P1 package adds separate root-only apply and rollback scripts pinned to the existing `/opt/thronos/fresh` runtime. They support the two known module placements beneath that root, reject symlinks, ambiguity, non-root ownership and any tree/module write access by `thronossigner`, and require the existing root-owned venv. The updater creates a root-only backup outside the runtime tree, replaces only `workflow.py` with same-directory atomic rename, preserves file owner/group/mode/ACL/xattrs, checks owner/group/mode after replacement, then performs import and both valid/invalid wallet-identity checks under `thronossigner`. The rollback verifies its retained SHA256 and restores the original module atomically, followed by an import check under the signer account. Neither script changes the runtime venv or state files. The existing user-owned updater remains available only for its former layout.
+
+### Previous P0 package checksum reconciliation
+
+The previously published P0 values are distinct and must not be presented as one checksum:
+
+| Source | Direct inner archive | Size | SHA256 |
+| --- | --- | ---: | --- |
+| GitHub Actions artifact `15991462793` (user-verified correct outer ZIP digest) | Debian `.tar.gz` inside outer ZIP | 9,046 bytes | `3e0c34a5b9c148b96029842a8c540d816f2f980dd351495175f58e5df4e8ce9a` |
+| Earlier local P0 build, as recorded above | Debian `.tar.gz` | 9,043 bytes | `aa106145bd2cc05ff241f04c902a81ddeb4d4f9a7295624605bbd26a950b9cf7` |
+
+The inner files are not byte-identical; the outer ZIP checksum does not certify that the inner tarball matches the local one. Inspection found the old builder used default gzip/PAX tar metadata and copied host filesystem metadata, making byte-for-byte output non-reproducible. Those differences are a plausible source of the size/hash drift, but the two hashes alone cannot establish that the extracted payloads were otherwise equivalent. Treat P0 as superseded and do not install it.
+
+P1 changes the builder to fixed gzip timestamp/name, USTAR entries, sorted paths, normalized uid/gid/names, modes and timestamps, and writes a direct-file SHA256 sidecar. A fresh local build reproduced byte-for-byte twice: **11,218 bytes**, SHA256 `0a450c35c567ba8d1c9e34fbf177c4eb055742ce9e11cf8cab2f40ec5ab9703d`. Hosted P1 equivalence is pending the required Windows/Linux and Earn hosted CI. The hosted Linux job will build the same direct tarball twice, compare them, exercise root apply plus rollback in a disposable `/opt/thronos/fresh` fixture as `thronossigner`, and hash-check preserved genesis, journal, witness, registry, wallet, PSBT and reserve sentinels. No Pair A physical host was accessed or changed.
+
+Pair A remains at fresh-genesis epoch 1, checkpoint sequence 1. Its existing wallet, restricted RPC credentials, journal, witness, registry and reserve are not altered by this implementation. Production financial flags remain off. No genesis initialization, signing, broadcast, merge or deployment was performed.

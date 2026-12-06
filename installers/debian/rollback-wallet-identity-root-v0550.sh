@@ -1,0 +1,65 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+
+RUNTIME_ROOT=/opt/thronos/fresh
+SIGNER_USER=thronossigner
+BACKUP_DIR=/var/lib/thronos-regtest-wallet-identity-v0550-p1
+BACKUP=$BACKUP_DIR/workflow.py.before
+BACKUP_HASH=$BACKUP_DIR/workflow.py.before.sha256
+
+die() { echo "ERROR: $*" >&2; exit 2; }
+[[ $EUID -eq 0 ]] || die "Run rollback with sudo as root."
+[[ $# -le 1 ]] || die "Usage: sudo bash rollback-wallet-identity-root-v0550.sh [RUNTIME_ROOT]"
+if [[ $# -eq 1 && $1 != "$RUNTIME_ROOT" ]]; then die "Runtime root is pinned to $RUNTIME_ROOT."; fi
+[[ -d /opt/thronos && ! -L /opt/thronos && $(stat -c %u -- /opt/thronos) == 0 ]] || die "Expected root-owned /opt/thronos parent."
+[[ -d $RUNTIME_ROOT && ! -L $RUNTIME_ROOT ]] || die "Expected installed runtime at $RUNTIME_ROOT."
+[[ -d $RUNTIME_ROOT/.venv && ! -L $RUNTIME_ROOT/.venv ]] || die "Existing runtime .venv is missing."
+VENV_PYTHON=$RUNTIME_ROOT/.venv/bin/python
+[[ -x $VENV_PYTHON && $(stat -c %u -- "$VENV_PYTHON") == 0 ]] || die "Existing root-owned venv Python is missing."
+[[ -d $BACKUP_DIR && ! -L $BACKUP_DIR && $(stat -c %u -- "$BACKUP_DIR") == 0 ]] || die "Root-only rollback directory is missing."
+[[ -f $BACKUP && ! -L $BACKUP && -f $BACKUP_HASH && ! -L $BACKUP_HASH ]] || die "Rollback backup or hash is missing."
+[[ $(stat -c %u -- "$BACKUP") == 0 && $(stat -c '%a' -- "$BACKUP_DIR") == 700 ]] || die "Rollback evidence ownership or directory mode is unsafe."
+EXPECTED_HASH=$(cat -- "$BACKUP_HASH")
+ACTUAL_HASH=$(sha256sum "$BACKUP" | awk '{print $1}')
+[[ $EXPECTED_HASH == "$ACTUAL_HASH" ]] || die "Rollback backup checksum mismatch."
+getent passwd "$SIGNER_USER" >/dev/null || die "Required service account $SIGNER_USER does not exist."
+
+MATCH_COUNT=0
+for candidate in "$RUNTIME_ROOT/package-v0.5.5.0/thronos_regtest_settlement/workflow.py" "$RUNTIME_ROOT/thronos_regtest_settlement/workflow.py"; do
+  if [[ -e $candidate || -L $candidate ]]; then
+    [[ -f $candidate && ! -L $candidate ]] || die "Runtime module must be a regular, non-symlink file: $candidate"
+    MATCH_COUNT=$((MATCH_COUNT + 1))
+    TARGET=$candidate
+  fi
+done
+[[ $MATCH_COUNT -eq 1 ]] || die "Expected exactly one supported v0550 workflow.py."
+MODULE_DIR=$(dirname -- "$TARGET")
+MODULE_PARENT=$(dirname -- "$MODULE_DIR")
+[[ -d $MODULE_DIR && ! -L $MODULE_DIR && -d $MODULE_PARENT && ! -L $MODULE_PARENT ]] || die "Runtime module parents must be real directories, not symlinks."
+[[ $(stat -c %u -- "$RUNTIME_ROOT") == 0 && $(stat -c %u -- "$MODULE_PARENT") == 0 && $(stat -c %u -- "$MODULE_DIR") == 0 && $(stat -c %u -- "$TARGET") == 0 ]] || die "Runtime tree must remain root-owned."
+runuser -u "$SIGNER_USER" -- test ! -w "$MODULE_PARENT" || die "Runtime module parent is writable by $SIGNER_USER."
+runuser -u "$SIGNER_USER" -- test ! -w "$RUNTIME_ROOT" || die "Runtime root is writable by $SIGNER_USER."
+runuser -u "$SIGNER_USER" -- test ! -w "$MODULE_DIR" || die "Runtime module directory is writable by $SIGNER_USER."
+
+TEMP_FILE=$(mktemp "$MODULE_DIR/.workflow.py.rollback.XXXXXX")
+trap 'rm -f -- "$TEMP_FILE"' EXIT
+cp --preserve=all -- "$BACKUP" "$TEMP_FILE"
+sync -f "$TEMP_FILE"
+mv -fT -- "$TEMP_FILE" "$TARGET"
+sync -f "$MODULE_DIR"
+
+if ! runuser -u "$SIGNER_USER" -- env PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$MODULE_PARENT" "$VENV_PYTHON" - "$TARGET" <<'PY'
+from pathlib import Path
+import sys
+import thronos_regtest_settlement.workflow as workflow
+assert Path(workflow.__file__).resolve() == Path(sys.argv[1]).resolve()
+PY
+then
+  echo "Previous module was restored, but the signer import smoke test failed; stop and inspect before restart." >&2
+  exit 1
+fi
+runuser -u "$SIGNER_USER" -- test ! -w "$TARGET" || die "Restored runtime code is writable by $SIGNER_USER."
+echo "Original workflow.py restored atomically at $TARGET."
+echo "The backup and checksum are retained at $BACKUP_DIR."
+echo "No venv, config, genesis, journal, witness, registry, wallet, PSBT, key, credential, or reserve was changed."

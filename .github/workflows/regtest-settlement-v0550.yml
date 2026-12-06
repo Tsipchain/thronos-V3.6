@@ -211,7 +211,7 @@ jobs:
           sudo ln -s python3 "$venv_root/bin/python"
           sudo ln -s /usr/bin/python3 "$venv_root/bin/python3"
           python_path="$RUNNER_TEMP/p1r1-pip-env/bin/python"
-          sudo "$python_path" -m pip install --disable-pip-version-check --no-index --find-links .artifact-wheelhouse/debian --target "$venv_root/lib/python3.13/site-packages" --platform manylinux_2_28_x86_64 --python-version 313 --implementation cp --abi cp313 --abi abi3 --abi none --only-binary=:all: 'cryptography>=41,<51'
+          sudo "$python_path" -m pip install --disable-pip-version-check --no-index --find-links .artifact-wheelhouse/debian --target "$venv_root/lib/python3.13/site-packages" --only-binary=:all: 'cryptography>=41,<51'
           sudo ln -s "$venv_root" "$runtime_root/.venv"
           printf 'genesis-epoch-1-sequence-1' | sudo tee "$runtime_root/preserved-state/genesis.json" >/dev/null
           printf 'journal-sentinel' | sudo tee "$runtime_root/preserved-state/journal.sqlite3" >/dev/null

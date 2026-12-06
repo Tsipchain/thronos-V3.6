@@ -296,12 +296,19 @@ Added synthetic checks for both fresh sign and recovery paths through the existi
 
 The separate offline Debian package changes only the staged v0550 `workflow.py`. Its updater checks the internal manifest, preserves a backup, atomically replaces the one module, verifies the two pinned domain/name pairs and rejection of an unknown name, and restores the original module if verification fails. A rollback script is included. It does not update config or touch genesis, journal, witness, wallet, PSBT, keys, or reserves. It requires neither a full installation nor key rotation or genesis initialization.
 
-Local verification: Python compilation, Debian script syntax, offline package manifest/SHA256 verification, and synthetic side-by-side apply/rollback smoke with wallet/journal/witness/PSBT/reserve sentinels passed. The focused synthetic signing, recovery, substitution and RPC tests are in the v0550 Windows/Linux hosted workflow; hosted CI and Earn regression are pending for this head.
+Local verification: Python compilation, Debian script syntax, offline package manifest/SHA256 verification, and synthetic side-by-side apply/rollback smoke with wallet/journal/witness/PSBT/reserve sentinels passed.
 
 Minimal offline update package built locally:
 
 | Package | Bytes | SHA256 |
 | --- | ---: | --- |
 | `thronos-regtest-wallet-identity-update-v0.5.5.0-p0-debian.tar.gz` | 9,043 | `aa106145bd2cc05ff241f04c902a81ddeb4d4f9a7295624605bbd26a950b9cf7` |
+
+Hosted verification on implementation commit `6ec8c0e25a06c24e84a520808856612719a1706d` completed successfully:
+
+- v0550 workflow [47658839519](https://github.com/Tsipchain/thronos-V3.6/actions/runs/47658839519): Windows PowerShell 5.1 job `146111453998` and Linux job `146111454286` each passed **87 tests**. The Linux job also built, installed, and rolled back the minimal package in a sentinel staging directory without changing wallet, journal, witness, PSBT or reserve files.
+- v0549 compatibility workflow [47658839508](https://github.com/Tsipchain/thronos-V3.6/actions/runs/47658839508): Windows job `146111453967` and Linux job `146111453735` both passed.
+- Earn regression workflow [47658839552](https://github.com/Tsipchain/thronos-V3.6/actions/runs/47658839552): Windows durable-authority job `146111454039` passed; Earn account job `146111454270` passed **126 BTC/authorization tests** and **546 Earn tests**.
+- The updated Windows and Debian v0550 packages are workflow artifacts `15991357399` and `15991607193`; the separate minimal Pair A wallet update is artifact `15991462793` (retained through 2027-01-05).
 
 Production flags remain OFF. No genesis initialization, Bitcoin signing, broadcast, mainnet execution, merge, or deployment was performed by Codex.

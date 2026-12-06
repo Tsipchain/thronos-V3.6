@@ -153,6 +153,8 @@ jobs:
           repro_out="$RUNNER_TEMP/wallet-identity-repro"
           runtime_root="/opt/thronos/fresh"
           bundle_extract="$RUNNER_TEMP/wallet-identity-root-bundle"
+          test ! -e /opt/thronos
+          sudo install -d -o root -g root -m 0755 /opt/thronos
           test ! -e "$runtime_root"
           if ! getent passwd thronossigner >/dev/null; then sudo useradd --system --user-group --no-create-home --shell /usr/sbin/nologin thronossigner; fi
           mkdir -p "$update_out" "$repro_out" "$bundle_extract"
@@ -178,6 +180,7 @@ jobs:
           printf 'prepared-psbt-sentinel' | sudo tee "$runtime_root/preserved-state/prepared.psbt" >/dev/null
           printf 'reserve-sentinel' | sudo tee "$runtime_root/preserved-state/reserve.json" >/dev/null
           sudo chown -R root:root "$runtime_root"
+          sudo chmod 0755 /opt/thronos "$runtime_root" "$runtime_root/package-v0.5.5.0" "$runtime_root/package-v0.5.5.0/thronos_regtest_settlement" "$runtime_root/preserved-state"
           sudo chown root:thronossigner "$runtime_root/package-v0.5.5.0/thronos_regtest_settlement/workflow.py"
           sudo chmod 0640 "$runtime_root/package-v0.5.5.0/thronos_regtest_settlement/workflow.py"
           before="$(sudo sha256sum "$runtime_root/preserved-state"/*)"

@@ -12,7 +12,10 @@ die() { echo "ERROR: $*" >&2; exit 2; }
 [[ $EUID -eq 0 ]] || die "Run rollback with sudo as root."
 [[ $# -le 1 ]] || die "Usage: sudo bash rollback-wallet-identity-root-v0550.sh [RUNTIME_ROOT]"
 if [[ $# -eq 1 && $1 != "$RUNTIME_ROOT" ]]; then die "Runtime root is pinned to $RUNTIME_ROOT."; fi
+[[ -d /opt && ! -L /opt && $(stat -c %u -- /opt) == 0 ]] || die "Expected root-owned /opt parent."
 [[ -d /opt/thronos && ! -L /opt/thronos && $(stat -c %u -- /opt/thronos) == 0 ]] || die "Expected root-owned /opt/thronos parent."
+runuser -u "$SIGNER_USER" -- test ! -w /opt || die "/opt is writable by $SIGNER_USER."
+runuser -u "$SIGNER_USER" -- test ! -w /opt/thronos || die "/opt/thronos is writable by $SIGNER_USER."
 [[ -d $RUNTIME_ROOT && ! -L $RUNTIME_ROOT ]] || die "Expected installed runtime at $RUNTIME_ROOT."
 [[ -d $RUNTIME_ROOT/.venv && ! -L $RUNTIME_ROOT/.venv ]] || die "Existing runtime .venv is missing."
 VENV_PYTHON=$RUNTIME_ROOT/.venv/bin/python

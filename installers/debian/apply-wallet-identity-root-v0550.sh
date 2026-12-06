@@ -21,7 +21,10 @@ BAD_BUNDLE_MODE=$(find "$BUNDLE_ROOT" -xdev -perm /022 -print -quit)
 [[ -z $BAD_BUNDLE_MODE ]] || die "Bundle has a group/world-writable path: $BAD_BUNDLE_MODE"
 (cd "$BUNDLE_ROOT" && sha256sum --strict -c SHA256SUMS)
 
+[[ -d /opt && ! -L /opt && $(stat -c %u -- /opt) == 0 ]] || die "Expected root-owned /opt parent."
 [[ -d /opt/thronos && ! -L /opt/thronos && $(stat -c %u -- /opt/thronos) == 0 ]] || die "Expected root-owned /opt/thronos parent."
+runuser -u "$SIGNER_USER" -- test ! -w /opt || die "/opt is writable by $SIGNER_USER."
+runuser -u "$SIGNER_USER" -- test ! -w /opt/thronos || die "/opt/thronos is writable by $SIGNER_USER."
 [[ -d $RUNTIME_ROOT && ! -L $RUNTIME_ROOT ]] || die "Expected installed runtime at $RUNTIME_ROOT."
 [[ $(stat -c %u -- "$RUNTIME_ROOT") == 0 ]] || die "$RUNTIME_ROOT must remain root-owned."
 [[ -d $RUNTIME_ROOT/.venv && ! -L $RUNTIME_ROOT/.venv ]] || die "Existing runtime .venv is missing or is a symlink."

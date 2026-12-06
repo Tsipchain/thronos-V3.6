@@ -167,7 +167,7 @@ jobs:
           (cd "$update_out" && sha256sum --strict -c "$(basename "$package").sha256")
           sudo install -d -o root -g root -m 0700 "$bundle_extract"
           sudo tar -xzf "$package" -C "$bundle_extract"
-          bundle_root="$bundle_extract/thronos-regtest-wallet-identity-update-v0.5.5.0-p1-debian"
+          bundle_root="$(find "$bundle_extract" -mindepth 1 -maxdepth 1 -type d -print -quit)"
           sudo install -d -o root -g root -m 0755 "$runtime_root/package-v0.5.5.0/thronos_regtest_settlement" "$runtime_root/preserved-state"
           sudo cp -a thronos_regtest_settlement/. "$runtime_root/package-v0.5.5.0/thronos_regtest_settlement/"
           printf 'ORIGINAL_WORKFLOW_MODULE = "rollback-sentinel"\n' | sudo tee "$runtime_root/package-v0.5.5.0/thronos_regtest_settlement/workflow.py" >/dev/null

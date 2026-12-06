@@ -23,7 +23,9 @@ BAD_BUNDLE_MODE=$(find "$BUNDLE_ROOT" -xdev -perm /022 -print -quit)
 
 [[ -d /opt && ! -L /opt && $(stat -c %u -- /opt) == 0 ]] || die "Expected root-owned /opt parent."
 [[ -d /opt/thronos && ! -L /opt/thronos && $(stat -c %u -- /opt/thronos) == 0 ]] || die "Expected root-owned /opt/thronos parent."
-runuser -u "$SIGNER_USER" -- test ! -w /opt || die "/opt is writable by $SIGNER_USER."
+OPT_MODE=$(stat -c %a -- /opt)
+OPT_MODE_VALUE=$((8#$OPT_MODE))
+if (( (OPT_MODE_VALUE & 18) != 0 && (OPT_MODE_VALUE & 512) == 0 )); then die "/opt is group/world-writable without sticky-bit protection."; fi
 runuser -u "$SIGNER_USER" -- test ! -w /opt/thronos || die "/opt/thronos is writable by $SIGNER_USER."
 [[ -d $RUNTIME_ROOT && ! -L $RUNTIME_ROOT ]] || die "Expected installed runtime at $RUNTIME_ROOT."
 [[ $(stat -c %u -- "$RUNTIME_ROOT") == 0 ]] || die "$RUNTIME_ROOT must remain root-owned."

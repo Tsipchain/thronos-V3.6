@@ -219,6 +219,8 @@ for name, module in tuple(sys.modules.items()):
     origin = getattr(module, "__file__", None)
     if origin:
         text = str(origin)
+        if text in ("<stdin>", "<string>"):
+            continue  # Synthetic interpreter entry point, not an imported filesystem dependency.
         zip_root = next((root for root in archive_paths if ".zip/" in text
                          and text.startswith(str(root) + "/")), None)
         if zip_root is not None:

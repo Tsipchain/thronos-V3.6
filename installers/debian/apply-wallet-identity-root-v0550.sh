@@ -6,13 +6,24 @@ RUNTIME_ROOT=/opt/thronos/fresh
 SIGNER_USER=thronossigner
 BACKUP_DIR=/var/lib/thronos-regtest-wallet-identity-v0550-p1
 BACKUP=$BACKUP_DIR/workflow.py.before
+TEST_MODE=0
 
 die() { echo "ERROR: $*" >&2; exit 2; }
 [[ $EUID -eq 0 ]] || die "Run this updater with sudo as root."
-[[ $# -ge 1 && $# -le 2 ]] || die "Usage: sudo bash apply-wallet-identity-root-v0550.sh ROOT_OWNED_BUNDLE [RUNTIME_ROOT]"
-if [[ $# -eq 2 && $2 != "$RUNTIME_ROOT" ]]; then die "Runtime root is pinned to $RUNTIME_ROOT."; fi
+if [[ $# -eq 3 && $1 == --test-runtime-root ]]; then
+  RUNTIME_ROOT=$2
+  BUNDLE_ARG=$3
+  TEST_MODE=1
+  case "$RUNTIME_ROOT" in
+    /tmp/thronos-regtest-wallet-identity-ci-*/opt/thronos/fresh) ;;
+    *) die "Test runtime must use the dedicated /tmp CI fixture path." ;;
+  esac
+else
+  [[ $# -eq 1 ]] || die "Usage: sudo bash apply-wallet-identity-root-v0550.sh ROOT_OWNED_BUNDLE"
+  BUNDLE_ARG=$1
+fi
 
-BUNDLE_ROOT=$(cd -- "$1" && pwd -P) || die "Bundle directory is not accessible."
+BUNDLE_ROOT=$(cd -- "$BUNDLE_ARG" && pwd -P) || die "Bundle directory is not accessible."
 [[ -d $BUNDLE_ROOT && ! -L $BUNDLE_ROOT ]] || die "Bundle root must be a real directory."
 [[ $(stat -c %u -- "$BUNDLE_ROOT") == 0 ]] || die "Bundle must be extracted by root into a root-owned directory."
 BAD_BUNDLE_OWNER=$(find "$BUNDLE_ROOT" -xdev -not -uid 0 -print -quit)
@@ -21,20 +32,32 @@ BAD_BUNDLE_MODE=$(find "$BUNDLE_ROOT" -xdev -perm /022 -print -quit)
 [[ -z $BAD_BUNDLE_MODE ]] || die "Bundle has a group/world-writable path: $BAD_BUNDLE_MODE"
 (cd "$BUNDLE_ROOT" && sha256sum --strict -c SHA256SUMS)
 
-[[ -d /opt && ! -L /opt && $(stat -c %u -- /opt) == 0 ]] || die "Expected root-owned /opt parent."
-[[ -d /opt/thronos && ! -L /opt/thronos && $(stat -c %u -- /opt/thronos) == 0 ]] || die "Expected root-owned /opt/thronos parent."
-OPT_MODE=$(stat -c %a -- /opt)
-OPT_MODE_VALUE=$((8#$OPT_MODE))
-if (( (OPT_MODE_VALUE & 18) != 0 && (OPT_MODE_VALUE & 512) == 0 )); then die "/opt is group/world-writable without sticky-bit protection."; fi
-runuser -u "$SIGNER_USER" -- test ! -w /opt/thronos || die "/opt/thronos is writable by $SIGNER_USER."
-[[ -d $RUNTIME_ROOT && ! -L $RUNTIME_ROOT ]] || die "Expected installed runtime at $RUNTIME_ROOT."
+getent passwd "$SIGNER_USER" >/dev/null || die "Required service account $SIGNER_USER does not exist."
+if [[ $TEST_MODE -eq 0 ]]; then
+  [[ -d /opt && ! -L /opt && $(stat -c %u -- /opt) == 0 ]] || die "Expected root-owned /opt parent."
+  [[ -d /opt/thronos && ! -L /opt/thronos && $(stat -c %u -- /opt/thronos) == 0 ]] || die "Expected root-owned /opt/thronos parent."
+  OPT_MODE=$(stat -c %a -- /opt)
+  OPT_MODE_VALUE=$((8#$OPT_MODE))
+  if (( (OPT_MODE_VALUE & 18) != 0 && (OPT_MODE_VALUE & 512) == 0 )); then die "/opt is group/world-writable without sticky-bit protection."; fi
+  runuser -u "$SIGNER_USER" -- test ! -w /opt/thronos || die "/opt/thronos is writable by $SIGNER_USER."
+else
+  [[ -d /tmp && ! -L /tmp && $(stat -c %u -- /tmp) == 0 ]] || die "Expected root-owned /tmp parent."
+  TMP_MODE=$(stat -c %a -- /tmp)
+  TMP_MODE_VALUE=$((8#$TMP_MODE))
+  if (( (TMP_MODE_VALUE & 18) != 0 && (TMP_MODE_VALUE & 512) == 0 )); then die "/tmp is writable without sticky-bit protection."; fi
+  TEST_TOP=$(dirname -- "$(dirname -- "$(dirname -- "$RUNTIME_ROOT")")")
+  case "$TEST_TOP" in /tmp/thronos-regtest-wallet-identity-ci-*) ;; *) die "Invalid test fixture root." ;; esac
+  for parent in "$TEST_TOP" "$TEST_TOP/opt" "$TEST_TOP/opt/thronos"; do
+    [[ -d $parent && ! -L $parent && $(stat -c %u -- "$parent") == 0 ]] || die "Test fixture parent must be a real root-owned directory: $parent"
+    runuser -u "$SIGNER_USER" -- test ! -w "$parent" || die "Test fixture parent is writable by $SIGNER_USER: $parent"
+  done
+fi
+[[ -d $RUNTIME_ROOT && ! -L $RUNTIME_ROOT ]] || die "Expected root-owned runtime at $RUNTIME_ROOT."
 [[ $(stat -c %u -- "$RUNTIME_ROOT") == 0 ]] || die "$RUNTIME_ROOT must remain root-owned."
 [[ -d $RUNTIME_ROOT/.venv && ! -L $RUNTIME_ROOT/.venv ]] || die "Existing runtime .venv is missing or is a symlink."
 VENV_PYTHON=$RUNTIME_ROOT/.venv/bin/python
 [[ -x $VENV_PYTHON && ! -d $VENV_PYTHON ]] || die "Existing .venv/bin/python is missing."
 [[ $(stat -c %u -- "$VENV_PYTHON") == 0 ]] || die "The installed virtual environment must remain root-owned."
-getent passwd "$SIGNER_USER" >/dev/null || die "Required service account $SIGNER_USER does not exist."
-
 MATCH_COUNT=0
 for candidate in "$RUNTIME_ROOT/package-v0.5.5.0/thronos_regtest_settlement/workflow.py" "$RUNTIME_ROOT/thronos_regtest_settlement/workflow.py"; do
   if [[ -e $candidate || -L $candidate ]]; then
@@ -43,7 +66,7 @@ for candidate in "$RUNTIME_ROOT/package-v0.5.5.0/thronos_regtest_settlement/work
     TARGET=$candidate
   fi
 done
-[[ $MATCH_COUNT -eq 1 ]] || die "Expected exactly one v0550 workflow.py in the supported /opt/thronos/fresh layouts."
+[[ $MATCH_COUNT -eq 1 ]] || die "Expected exactly one v0550 workflow.py in the supported runtime layouts."
 MODULE_DIR=$(dirname -- "$TARGET")
 MODULE_PARENT=$(dirname -- "$MODULE_DIR")
 [[ -d $MODULE_DIR && ! -L $MODULE_DIR && -d $MODULE_PARENT && ! -L $MODULE_PARENT ]] || die "Runtime module parents must be real directories, not symlinks."

@@ -7,17 +7,40 @@ SIGNER_USER=thronossigner
 BACKUP_DIR=/var/lib/thronos-regtest-wallet-identity-v0550-p1
 BACKUP=$BACKUP_DIR/workflow.py.before
 BACKUP_HASH=$BACKUP_DIR/workflow.py.before.sha256
+TEST_MODE=0
 
 die() { echo "ERROR: $*" >&2; exit 2; }
 [[ $EUID -eq 0 ]] || die "Run rollback with sudo as root."
-[[ $# -le 1 ]] || die "Usage: sudo bash rollback-wallet-identity-root-v0550.sh [RUNTIME_ROOT]"
-if [[ $# -eq 1 && $1 != "$RUNTIME_ROOT" ]]; then die "Runtime root is pinned to $RUNTIME_ROOT."; fi
-[[ -d /opt && ! -L /opt && $(stat -c %u -- /opt) == 0 ]] || die "Expected root-owned /opt parent."
-[[ -d /opt/thronos && ! -L /opt/thronos && $(stat -c %u -- /opt/thronos) == 0 ]] || die "Expected root-owned /opt/thronos parent."
-OPT_MODE=$(stat -c %a -- /opt)
-OPT_MODE_VALUE=$((8#$OPT_MODE))
-if (( (OPT_MODE_VALUE & 18) != 0 && (OPT_MODE_VALUE & 512) == 0 )); then die "/opt is group/world-writable without sticky-bit protection."; fi
-runuser -u "$SIGNER_USER" -- test ! -w /opt/thronos || die "/opt/thronos is writable by $SIGNER_USER."
+if [[ $# -eq 2 && $1 == --test-runtime-root ]]; then
+  RUNTIME_ROOT=$2
+  TEST_MODE=1
+  case "$RUNTIME_ROOT" in
+    /tmp/thronos-regtest-wallet-identity-ci-*/opt/thronos/fresh) ;;
+    *) die "Test runtime must use the dedicated /tmp CI fixture path." ;;
+  esac
+else
+  [[ $# -eq 0 ]] || die "Usage: sudo bash rollback-wallet-identity-root-v0550.sh"
+fi
+getent passwd "$SIGNER_USER" >/dev/null || die "Required service account $SIGNER_USER does not exist."
+if [[ $TEST_MODE -eq 0 ]]; then
+  [[ -d /opt && ! -L /opt && $(stat -c %u -- /opt) == 0 ]] || die "Expected root-owned /opt parent."
+  [[ -d /opt/thronos && ! -L /opt/thronos && $(stat -c %u -- /opt/thronos) == 0 ]] || die "Expected root-owned /opt/thronos parent."
+  OPT_MODE=$(stat -c %a -- /opt)
+  OPT_MODE_VALUE=$((8#$OPT_MODE))
+  if (( (OPT_MODE_VALUE & 18) != 0 && (OPT_MODE_VALUE & 512) == 0 )); then die "/opt is group/world-writable without sticky-bit protection."; fi
+  runuser -u "$SIGNER_USER" -- test ! -w /opt/thronos || die "/opt/thronos is writable by $SIGNER_USER."
+else
+  [[ -d /tmp && ! -L /tmp && $(stat -c %u -- /tmp) == 0 ]] || die "Expected root-owned /tmp parent."
+  TMP_MODE=$(stat -c %a -- /tmp)
+  TMP_MODE_VALUE=$((8#$TMP_MODE))
+  if (( (TMP_MODE_VALUE & 18) != 0 && (TMP_MODE_VALUE & 512) == 0 )); then die "/tmp is writable without sticky-bit protection."; fi
+  TEST_TOP=$(dirname -- "$(dirname -- "$(dirname -- "$RUNTIME_ROOT")")")
+  case "$TEST_TOP" in /tmp/thronos-regtest-wallet-identity-ci-*) ;; *) die "Invalid test fixture root." ;; esac
+  for parent in "$TEST_TOP" "$TEST_TOP/opt" "$TEST_TOP/opt/thronos"; do
+    [[ -d $parent && ! -L $parent && $(stat -c %u -- "$parent") == 0 ]] || die "Test fixture parent must be a real root-owned directory: $parent"
+    runuser -u "$SIGNER_USER" -- test ! -w "$parent" || die "Test fixture parent is writable by $SIGNER_USER: $parent"
+  done
+fi
 [[ -d $RUNTIME_ROOT && ! -L $RUNTIME_ROOT ]] || die "Expected installed runtime at $RUNTIME_ROOT."
 [[ -d $RUNTIME_ROOT/.venv && ! -L $RUNTIME_ROOT/.venv ]] || die "Existing runtime .venv is missing."
 VENV_PYTHON=$RUNTIME_ROOT/.venv/bin/python

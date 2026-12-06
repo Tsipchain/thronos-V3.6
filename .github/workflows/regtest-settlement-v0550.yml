@@ -151,10 +151,11 @@ jobs:
         run: |
           update_out="artifacts/wallet-identity-p1"
           repro_out="$RUNNER_TEMP/wallet-identity-repro"
-          runtime_root="/opt/thronos/fresh"
+          runtime_top="/tmp/thronos-regtest-wallet-identity-ci-$GITHUB_RUN_ID"
+          runtime_root="$runtime_top/opt/thronos/fresh"
           bundle_extract="$RUNNER_TEMP/wallet-identity-root-bundle"
-          test ! -e /opt/thronos
-          sudo install -d -o root -g root -m 0755 /opt/thronos
+          test ! -e "$runtime_top"
+          sudo install -d -o root -g root -m 0700 "$runtime_top"
           test ! -e "$runtime_root"
           if ! getent passwd thronossigner >/dev/null; then sudo useradd --system --user-group --no-create-home --shell /usr/sbin/nologin thronossigner; fi
           mkdir -p "$update_out" "$repro_out" "$bundle_extract"
@@ -180,17 +181,18 @@ jobs:
           printf 'prepared-psbt-sentinel' | sudo tee "$runtime_root/preserved-state/prepared.psbt" >/dev/null
           printf 'reserve-sentinel' | sudo tee "$runtime_root/preserved-state/reserve.json" >/dev/null
           sudo chown -R root:root "$runtime_root"
-          sudo chmod 0755 /opt/thronos "$runtime_root" "$runtime_root/package-v0.5.5.0" "$runtime_root/package-v0.5.5.0/thronos_regtest_settlement" "$runtime_root/preserved-state"
+          sudo chmod 0700 "$runtime_top"
+          sudo chmod 0755 "$runtime_top/opt" "$runtime_top/opt/thronos" "$runtime_root" "$runtime_root/package-v0.5.5.0" "$runtime_root/package-v0.5.5.0/thronos_regtest_settlement" "$runtime_root/preserved-state"
           sudo chown root:thronossigner "$runtime_root/package-v0.5.5.0/thronos_regtest_settlement/workflow.py"
           sudo chmod 0640 "$runtime_root/package-v0.5.5.0/thronos_regtest_settlement/workflow.py"
           before="$(sudo sha256sum "$runtime_root/preserved-state"/*)"
           before_meta="$(sudo stat -c '%u:%g:%a' "$runtime_root/package-v0.5.5.0/thronos_regtest_settlement/workflow.py")"
-          sudo bash "$bundle_root/apply-wallet-identity-root-v0550.sh" "$bundle_root"
+          sudo bash "$bundle_root/apply-wallet-identity-root-v0550.sh" --test-runtime-root "$runtime_root" "$bundle_root"
           after_meta="$(sudo stat -c '%u:%g:%a' "$runtime_root/package-v0.5.5.0/thronos_regtest_settlement/workflow.py")"
           test "$before_meta" = "$after_meta"
           after="$(sudo sha256sum "$runtime_root/preserved-state"/*)"
           test "$before" = "$after"
-          sudo bash "$bundle_root/rollback-wallet-identity-root-v0550.sh"
+          sudo bash "$bundle_root/rollback-wallet-identity-root-v0550.sh" --test-runtime-root "$runtime_root"
           sudo grep -q 'rollback-sentinel' "$runtime_root/package-v0.5.5.0/thronos_regtest_settlement/workflow.py"
           final_meta="$(sudo stat -c '%u:%g:%a' "$runtime_root/package-v0.5.5.0/thronos_regtest_settlement/workflow.py")"
           test "$before_meta" = "$final_meta"

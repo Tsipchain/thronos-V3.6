@@ -27,7 +27,7 @@ sudo tar -xzf /path/to/thronos-regtest-wallet-identity-update-v0.5.5.0-p1-debian
 sudo bash /var/tmp/thronos-wallet-identity-v0550-p1/thronos-regtest-wallet-identity-update-v0.5.5.0-p1-debian/apply-wallet-identity-root-v0550.sh /var/tmp/thronos-wallet-identity-v0550-p1/thronos-regtest-wallet-identity-update-v0.5.5.0-p1-debian
 ```
 
-The root-only updater accepts only `/opt/thronos/fresh` and the existing `.venv`. It recognizes either the installed package subdirectory or direct module layout and refuses ambiguous, symlinked, non-root-owned, writable-by-signer, or otherwise unexpected paths. The only runtime file it replaces is `workflow.py`; it creates a root-only backup outside the runtime tree at:
+The production form of the root-only updater accepts only `/opt/thronos/fresh` and the existing `.venv`. A separate `--test-runtime-root` mode is constrained to the dedicated `/tmp/thronos-regtest-wallet-identity-ci-*/opt/thronos/fresh` synthetic CI tree; never use that option on the installed host. It recognizes either the installed package subdirectory or direct module layout and refuses ambiguous, symlinked, non-root-owned, writable-by-signer, or otherwise unexpected paths. The only runtime file it replaces is `workflow.py`; it creates a root-only backup outside the runtime tree at:
 
 ```text
 /var/lib/thronos-regtest-wallet-identity-v0550-p1/workflow.py.before

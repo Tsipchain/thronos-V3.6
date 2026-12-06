@@ -147,16 +147,17 @@ jobs:
           after="$(sha256sum "$RUNNER_TEMP/v0548-installed/preserved-state"/* "$install_root/.local/bin/thronos-regtest")"
           test "$before" = "$after"
           "$bin_root/thronos-regtest-v0550" --help
-      - name: Build reproducible update and test root-owned Pair A runtime atomically
+      - name: Build reproducible P1-R1 package and verify the Pair A interpreter chain
         run: |
-          update_out="artifacts/wallet-identity-p1"
-          repro_out="$RUNNER_TEMP/wallet-identity-repro"
+          set -euo pipefail
+          update_out="artifacts/wallet-identity-p1-r1"
+          repro_out="$RUNNER_TEMP/wallet-identity-p1-r1-repro"
           runtime_top="/tmp/thronos-regtest-wallet-identity-ci-$GITHUB_RUN_ID"
           runtime_root="$runtime_top/opt/thronos/fresh"
-          bundle_extract="$RUNNER_TEMP/wallet-identity-root-bundle"
+          venv_root="$runtime_top/opt/thronos/v0548/.venv"
+          bundle_extract="$RUNNER_TEMP/wallet-identity-p1-r1-root-bundle"
+          test -x /usr/bin/python3.13
           test ! -e "$runtime_top"
-          sudo install -d -o root -g root -m 0700 "$runtime_top"
-          test ! -e "$runtime_root"
           if ! getent passwd thronossigner >/dev/null; then sudo useradd --system --user-group --no-create-home --shell /usr/sbin/nologin thronossigner; fi
           mkdir -p "$update_out" "$repro_out" "$bundle_extract"
           python installers/build_wallet_identity_update.py --output-dir "$update_out"
@@ -167,12 +168,17 @@ jobs:
           (cd "$update_out" && sha256sum --strict -c "$(basename "$package").sha256")
           sudo install -d -o root -g root -m 0700 "$bundle_extract"
           sudo tar -xzf "$package" -C "$bundle_extract"
-          bundle_root="$(find "$bundle_extract" -mindepth 1 -maxdepth 1 -type d -print -quit)"
-          sudo install -d -o root -g root -m 0755 "$runtime_root/package-v0.5.5.0/thronos_regtest_settlement" "$runtime_root/preserved-state"
+          bundle_root="$bundle_extract/thronos-regtest-wallet-identity-update-v0.5.5.0-p1-r1-debian"
+          sudo install -d -o root -g root -m 0755 "$runtime_root/package-v0.5.5.0/thronos_regtest_settlement" "$runtime_root/preserved-state" "$runtime_top/opt/thronos/v0548"
           sudo cp -a thronos_regtest_settlement/. "$runtime_root/package-v0.5.5.0/thronos_regtest_settlement/"
           printf 'ORIGINAL_WORKFLOW_MODULE = "rollback-sentinel"\n' | sudo tee "$runtime_root/package-v0.5.5.0/thronos_regtest_settlement/workflow.py" >/dev/null
-          python_bin="$(command -v python)"
-          sudo "$python_bin" -m venv --system-site-packages "$runtime_root/.venv"
+          sudo /usr/bin/python3.13 -m venv --without-pip --symlinks --system-site-packages "$venv_root"
+          sudo rm -f "$venv_root/bin/python" "$venv_root/bin/python3"
+          sudo ln -s python3 "$venv_root/bin/python"
+          sudo ln -s /usr/bin/python3 "$venv_root/bin/python3"
+          python_path="$(command -v python)"
+          sudo "$python_path" -m pip install --disable-pip-version-check --no-index --find-links .artifact-wheelhouse/debian --target "$venv_root/lib/python3.13/site-packages" --platform manylinux_2_28_x86_64 --python-version 313 --implementation cp --abi cp313 --abi abi3 --abi none --only-binary=:all: 'cryptography>=41,<51'
+          sudo ln -s "$venv_root" "$runtime_root/.venv"
           printf 'genesis-epoch-1-sequence-1' | sudo tee "$runtime_root/preserved-state/genesis.json" >/dev/null
           printf 'journal-sentinel' | sudo tee "$runtime_root/preserved-state/journal.sqlite3" >/dev/null
           printf 'witness-sentinel' | sudo tee "$runtime_root/preserved-state/witness.sqlite3" >/dev/null
@@ -180,24 +186,80 @@ jobs:
           printf 'wallet-sentinel' | sudo tee "$runtime_root/preserved-state/wallet.dat" >/dev/null
           printf 'prepared-psbt-sentinel' | sudo tee "$runtime_root/preserved-state/prepared.psbt" >/dev/null
           printf 'reserve-sentinel' | sudo tee "$runtime_root/preserved-state/reserve.json" >/dev/null
-          sudo chown -R root:root "$runtime_root"
+          sudo chown -R root:root "$runtime_root" "$venv_root"
           sudo chmod 0711 "$runtime_top"
-          sudo chmod 0755 "$runtime_top/opt" "$runtime_top/opt/thronos" "$runtime_root" "$runtime_root/package-v0.5.5.0" "$runtime_root/package-v0.5.5.0/thronos_regtest_settlement" "$runtime_root/preserved-state"
+          sudo chmod 0755 "$runtime_top/opt" "$runtime_top/opt/thronos" "$runtime_top/opt/thronos/v0548" "$runtime_root" "$runtime_root/package-v0.5.5.0" "$runtime_root/package-v0.5.5.0/thronos_regtest_settlement" "$runtime_root/preserved-state"
           sudo chown root:thronossigner "$runtime_root/package-v0.5.5.0/thronos_regtest_settlement/workflow.py"
           sudo chmod 0640 "$runtime_root/package-v0.5.5.0/thronos_regtest_settlement/workflow.py"
+          venv_site="$venv_root/lib/python3.13/site-packages"
+          target="$runtime_root/package-v0.5.5.0/thronos_regtest_settlement/workflow.py"
+          module_before="$(sudo sha256sum "$target" | awk '{print $1}')"
+          backup_dir=/var/lib/thronos-regtest-wallet-identity-v0550-p1
+          untrusted="$runtime_top/untrusted-python"
+          sudo install -d -o root -g root -m 0777 "$untrusted"
+          marker="$untrusted/sitecustomize-loaded"
+          printf 'from pathlib import Path\nPath("%s").write_text("loaded")\n' "$marker" | sudo tee "$untrusted/sitecustomize.py" >/dev/null
+          reject_update_without_mutation() {
+            if sudo env PYTHONPATH="$untrusted" PYTHONUSERBASE="$untrusted" PYTHONHOME="$untrusted" bash "$bundle_root/apply-wallet-identity-root-v0550.sh" --test-runtime-root "$runtime_root" "$bundle_root"; then
+              echo "Unsafe interpreter/dependency input unexpectedly passed updater preflight." >&2
+              exit 1
+            fi
+            test "$module_before" = "$(sudo sha256sum "$target" | awk '{print $1}')"
+            test ! -e "$backup_dir"
+          }
+          sudo chmod 0777 "$venv_site"
+          reject_update_without_mutation
+          sudo chmod 0755 "$venv_site"
+          sudo rm -f "$runtime_root/.venv"
+          sudo ln -s "$runtime_top/opt/thronos/v0549/.venv" "$runtime_root/.venv"
+          reject_update_without_mutation
+          sudo rm -f "$runtime_root/.venv"
+          sudo ln -s "$venv_root" "$runtime_root/.venv"
+          sudo rm -f "$venv_root/bin/python3"
+          sudo ln -s /usr/bin/python3.13 "$venv_root/bin/python3"
+          reject_update_without_mutation
+          sudo rm -f "$venv_root/bin/python3"
+          sudo ln -s /usr/bin/python3 "$venv_root/bin/python3"
+          venv_link_before="$(sudo readlink "$runtime_root/.venv")"
+          python_link_before="$(sudo readlink "$venv_root/bin/python")"
+          python3_link_before="$(sudo readlink "$venv_root/bin/python3")"
+          system_python_link_before="$(sudo readlink /usr/bin/python3)"
           before="$(sudo sh -c 'sha256sum "$1"/*' _ "$runtime_root/preserved-state")"
-          before_meta="$(sudo stat -c '%u:%g:%a' "$runtime_root/package-v0.5.5.0/thronos_regtest_settlement/workflow.py")"
-          sudo bash "$bundle_root/apply-wallet-identity-root-v0550.sh" --test-runtime-root "$runtime_root" "$bundle_root"
-          after_meta="$(sudo stat -c '%u:%g:%a' "$runtime_root/package-v0.5.5.0/thronos_regtest_settlement/workflow.py")"
+          before_meta="$(sudo stat -c '%u:%g:%a' "$target")"
+          sudo env PYTHONPATH="$untrusted" PYTHONUSERBASE="$untrusted" PYTHONHOME="$untrusted" bash "$bundle_root/apply-wallet-identity-root-v0550.sh" --test-runtime-root "$runtime_root" "$bundle_root"
+          test ! -e "$marker"
+          if sudo runuser -u thronossigner -- test -w /usr/bin/python3.13; then
+            echo "Signer unexpectedly has write access to the pinned system interpreter." >&2
+            exit 1
+          fi
+          after_meta="$(sudo stat -c '%u:%g:%a' "$target")"
           test "$before_meta" = "$after_meta"
           after="$(sudo sh -c 'sha256sum "$1"/*' _ "$runtime_root/preserved-state")"
           test "$before" = "$after"
-          sudo bash "$bundle_root/rollback-wallet-identity-root-v0550.sh" --test-runtime-root "$runtime_root"
-          sudo grep -q 'rollback-sentinel' "$runtime_root/package-v0.5.5.0/thronos_regtest_settlement/workflow.py"
-          final_meta="$(sudo stat -c '%u:%g:%a' "$runtime_root/package-v0.5.5.0/thronos_regtest_settlement/workflow.py")"
+          test "$venv_link_before" = "$(sudo readlink "$runtime_root/.venv")"
+          test "$python_link_before" = "$(sudo readlink "$venv_root/bin/python")"
+          test "$python3_link_before" = "$(sudo readlink "$venv_root/bin/python3")"
+          test "$system_python_link_before" = "$(sudo readlink /usr/bin/python3)"
+          updated_module_hash="$(sudo sha256sum "$target" | awk '{print $1}')"
+          sudo rm -f "$venv_root/bin/python3"
+          sudo ln -s /usr/bin/python3.13 "$venv_root/bin/python3"
+          if sudo bash "$bundle_root/rollback-wallet-identity-root-v0550.sh" --test-runtime-root "$runtime_root"; then
+            echo "Unsafe interpreter substitution unexpectedly passed rollback preflight." >&2
+            exit 1
+          fi
+          test "$updated_module_hash" = "$(sudo sha256sum "$target" | awk '{print $1}')"
+          sudo rm -f "$venv_root/bin/python3"
+          sudo ln -s /usr/bin/python3 "$venv_root/bin/python3"
+          sudo env PYTHONPATH="$untrusted" PYTHONUSERBASE="$untrusted" PYTHONHOME="$untrusted" bash "$bundle_root/rollback-wallet-identity-root-v0550.sh" --test-runtime-root "$runtime_root"
+          sudo grep -q 'rollback-sentinel' "$target"
+          final_meta="$(sudo stat -c '%u:%g:%a' "$target")"
           test "$before_meta" = "$final_meta"
           final_state="$(sudo sh -c 'sha256sum "$1"/*' _ "$runtime_root/preserved-state")"
           test "$before" = "$final_state"
+          test "$venv_link_before" = "$(sudo readlink "$runtime_root/.venv")"
+          test "$python_link_before" = "$(sudo readlink "$venv_root/bin/python")"
+          test "$python3_link_before" = "$(sudo readlink "$venv_root/bin/python3")"
+          test "$system_python_link_before" = "$(sudo readlink /usr/bin/python3)"
       - uses: actions/upload-artifact@v4
         with:
           name: thronos-regtest-settlement-v0550-debian-offline
@@ -206,7 +268,7 @@ jobs:
           retention-days: 30
       - uses: actions/upload-artifact@v4
         with:
-          name: thronos-regtest-wallet-identity-update-v0550-pair-a-p1
-          path: artifacts/wallet-identity-p1/*
+          name: thronos-regtest-wallet-identity-update-v0550-pair-a-p1-r1
+          path: artifacts/wallet-identity-p1-r1/*
           if-no-files-found: error
           retention-days: 30

@@ -153,7 +153,10 @@ try {
       Set-Acl -LiteralPath $target -AclObject $acl
       [IO.File]::SetAttributes($target, [IO.FileAttributes][int]$record.Attributes)
       if ((Get-Sha256 $target) -ne $record.UpdatedSha256) { throw "Updated module checksum mismatch: $($record.Path)" }
-      if ((Get-Acl -LiteralPath $target).Sddl -ne $record.AclSddl) { throw "Module ACL changed during replacement: $($record.Path)" }
+      $actualAclSddl = (Get-Acl -LiteralPath $target).Sddl
+      if ($actualAclSddl -ne $record.AclSddl) {
+        throw "Module ACL changed during replacement: $($record.Path); expected=[$($record.AclSddl)]; actual=[$actualAclSddl]"
+      }
     } finally {
       if (Test-Path -LiteralPath $temp) { Remove-Item -LiteralPath $temp -Force }
     }

@@ -7,9 +7,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
+from contextlib import contextmanager
 import sqlite3
 import time
-from typing import Any, Mapping, Protocol
+from typing import Any, Iterator, Mapping, Protocol
 
 SATOSHIS_PER_BTC = Decimal("100000000")
 SATOSHI = Decimal("0.00000001")
@@ -112,12 +113,23 @@ class BtcObserverStore:
         self.db_path = db_path
         self._init_db()
 
-    def _connect(self) -> sqlite3.Connection:
+    @contextmanager
+    def _connect(self) -> Iterator[sqlite3.Connection]:
         con = sqlite3.connect(self.db_path, timeout=30)
         con.row_factory = sqlite3.Row
         con.execute("PRAGMA foreign_keys=ON")
         con.execute("PRAGMA journal_mode=WAL")
-        return con
+        try:
+            yield con
+            con.commit()
+        except Exception:
+            con.rollback()
+            raise
+        finally:
+            # sqlite3.Connection.__exit__ commits/rolls back but does not close
+            # the handle. Closing is required for Windows temp-file cleanup and
+            # releases WAL resources after each observer operation.
+            con.close()
 
     def _init_db(self) -> None:
         with self._connect() as con:

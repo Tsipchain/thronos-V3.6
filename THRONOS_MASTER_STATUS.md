@@ -413,3 +413,41 @@ Hosted CI passed on implementation head `70ad1f5ceee595f1fc8e8b7919ccac2a6045bea
 Changed files for P1-R3: `.github/workflows/regtest-settlement-v0550.yml`; `THRONOS_MASTER_STATUS.md`; `thronos_regtest_settlement/{cli,witness,workflow}.py`; `tests/test_regtest_signed_lifecycle_v0550.py`; `tests/test_regtest_fresh_genesis_v0550.py`; `tests/test_regtest_settlement_v0548.py`; `installers/build_broadcast_lifecycle_update.py`; `installers/windows/Apply-ThronosRegtest-BroadcastLifecycle-P1R3.ps1`; `installers/windows/Rollback-ThronosRegtest-BroadcastLifecycle-P1R3.ps1`; and `docs/THRONOS_REGTEST_DELAYED_BROADCAST_P1_R3.md`.
 
 P1-R3 remains in Draft PR #1002. Production flags remain OFF. No Pair A host changes, genesis initialization, signing, broadcast, merge or deployment were performed.
+
+
+## v0.5.6.0 Autonomous Headless M1 — separate review branch
+
+Updated: 2026-12-09 (UTC)
+
+### Verified Pair A live baseline recorded
+
+The operator-reported end-to-end Pair A v0550 Regtest settlement completed on 2026-12-08. P1-R1 wallet identity, P1-R2 visible confirmation, P1-R3 delayed broadcast, restricted RPC, Operator and Authority authorization, isolated Debian signing, offline artifact transfer, Windows broadcast, six confirmations, Authority reconciliation, and Debian signed-event import all passed. Final state was `initialized_synchronized`, epoch 1, witness sequence 7, status `confirmed`, and zero open reservations. Transaction `1422ef74008939b5ab2072814de8ffc78cf508560fe3ac47f95b69514a6897be` spent 1,000,000 sats for 125,000 payout, 874,500 change, and 500 fee; it confirmed in block 132 at height 137. Windows R3 used a separate clone at `C:\thronos\fresh-v0550-r3`; the original Fresh runtime was reported unchanged. Windows broadcast used local Regtest RPC/cookie configuration, and the node's `txindex=1` was enabled. No production flags were activated. Codex did not inspect or change the Pair A hosts or these live records.
+
+### Existing architecture audit
+
+The detailed audit and remaining security blockers are in `docs/THRONOS_HEADLESS_SETTLEMENT_SIGNER_M1_V0_5_6_0.md`. Pythia is the existing coordinator and now delegates proposal requests to deterministic code. The existing BTC observer SQLite store remains the sole M1 persistence database. `services/pythia_btc_reserve.py` is read-only reserve observation but has no signed identity/sequence/anchor. `pythia_node_manager.py`'s BTC/AMM oracle path fabricates verification flags and produces a plain hash rather than a cryptographic signature. Pytheia posts advice and is not an authorization service. The wallet quote boundary accepts a non-empty attestation string, not a verifiable signature. Community Treasury is a distinct JSON/float accounting domain and was not reused.
+
+P0 blockers remain: D3lfoi accepts `ADMIN_SECRET` in URL parameters; the quorum BLS verification path is length-only; quorum key generation uses fixed seed material; and `quorum_agent.py` automatically signs mempool entries and writes plaintext `agent_key.json`. None of those components is trusted for settlement. These findings do not alter or weaken PR #1002's v0550 execution controls.
+
+### M1 implementation
+
+The separate v0560 branch adds Ed25519 verification for canonical, scoped, short-lived Regtest evidence envelopes; distinct pinned administrative source domains; replay/sequence and chain-anchor checking; reserve and accounting domain separation; exact UTXO/confirmation, output script, amount-conservation, fee, and policy-limit checks; and immutable content-addressed intent proposals. Proposals are appended to the existing observer SQLite database with atomic cursor compare-and-swap and update/delete triggers. A separately administered witness port detects local database rollback and recovers only the exact pending proposal after a local-commit/witness-CAS crash window. Pythia receives only an intent proposal; the proposal grants no authority and contains null authorization, reservation, and execution fields.
+
+The M1 implementation imports no private Ed25519 key type and has no wallet, transaction-signing, or broadcast adapter. It does not call Bitcoin RPC. The v0550 lease, fence, authorization, journal, witness, receipt, delayed broadcast, and settlement code remains unchanged. No new coordinator, signer, or governance database was created.
+
+Schemas: `schemas/settlement-evidence-m1.schema.json`, `schemas/settlement-intent-proposal-m1.schema.json`, and `schemas/settlement-policy-m1.schema.json`. Public verification vectors are in `docs/examples/settlement-intent-m1-vector.json`; the test key seeds are omitted. Operator/API integration requirements and short test commands are documented in the M1 implementation runbook.
+
+### Acceptance and blockers
+
+- [x] Record the verified Pair A baseline without modifying it.
+- [x] Audit Pythia/Pytheia, D3lfoi, governance, quorum, node observer, oracle, and v0550 boundaries.
+- [x] Implement authenticated synthetic evidence intake, deterministic reserve/accounting policy, immutable proposals, replay/stale/reorg/circuit-breaker/rollback/concurrency tests, schemas, and public vectors.
+- [x] Preserve v0550 authorization protections and run their existing regression suites locally.
+- [x] Hosted M1 matrix on commit `9cf8a6bdc2d94715f0b3027d79be38e6d936a376`, run [48178904454](https://github.com/Tsipchain/thronos-V3.6/actions/runs/48178904454): **205 passed on Windows and 205 passed on Ubuntu**. This includes the five-iteration independent reservation/signing-claim process test and the ten-iteration checkpoint-CAS process test. Observer foundation run [48178904681](https://github.com/Tsipchain/thronos-V3.6/actions/runs/48178904681) passed. Every workflow job set the production financial flags to `0`.
+- [x] Resolved the Windows observer teardown errors from run `48177617530` by explicitly committing or rolling back and closing every observer SQLite connection. The rerun above passes without teardown errors.
+- [x] The separate Windows reservation regression failure in run `48177617378` did not recur in the five-iteration test in run `48178904454`; the strict one-winner assertion was retained and diagnostic tracebacks were added. The original one-off `PermissionError` was not reproduced, so its root cause is not claimed as conclusively established. Keep the existing repeated process regression in Windows/Linux CI; no concurrency control or assertion was weakened.
+- [ ] Provision independently operated observer public-key fingerprints and signed registry.
+- [ ] Implement and pin the production mTLS adapter to the existing independent witness under a distinct evidence namespace.
+- [ ] Connect an authenticated monotonic circuit-breaker provider after D3lfoi URL-secret authentication is removed.
+
+M2 is design-ready but implementation remains blocked on the three unchecked integration gates above. Until they pass, M1 is synthetic-only and must not feed a financial authorization path. The separate review branch is `codex/headless-m1-v0560-20261209` and Draft PR #1003 targets PR #1002's head branch; PR #1002 remains Draft and unchanged. The original one-off Windows reservation `PermissionError` remains unreproduced rather than root-caused; no M1 result authorizes signing. All production financial flags remain `0`. No Pair A reinitialization, host modification, wallet access, signing, broadcast, merge, or deployment occurred.

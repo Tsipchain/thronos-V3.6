@@ -1,0 +1,75 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://thronoschain.org/schemas/settlement-evidence-m1.schema.json",
+  "title": "THRONOS M1 signed read-only settlement evidence",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "source_id", "key_id", "network", "service_id", "sequence", "previous_digest", "observed_at", "expires_at", "payload", "signature_b64"],
+  "properties": {
+    "schema": {"const": "thronos/settlement-evidence/v0.5.6.0-m1"},
+    "source_id": {"type": "string", "pattern": "^[a-z0-9][a-z0-9._:-]{1,95}$"},
+    "key_id": {"type": "string", "pattern": "^[a-z0-9][a-z0-9._:-]{1,95}$"},
+    "network": {"const": "regtest"},
+    "service_id": {"type": "string", "pattern": "^[a-z0-9][a-z0-9._:-]{1,95}$"},
+    "sequence": {"type": "integer", "minimum": 1},
+    "previous_digest": {"$ref": "#/$defs/sha256"},
+    "observed_at": {"type": "integer", "minimum": 1},
+    "expires_at": {"type": "integer", "minimum": 1},
+    "payload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["service_id", "network", "chain", "outpoint", "reserve", "accounting"],
+      "properties": {
+        "service_id": {"type": "string"},
+        "network": {"const": "regtest"},
+        "chain": {
+          "type": "object", "additionalProperties": false,
+          "required": ["tip_height", "tip_hash", "anchor_height", "anchor_hash"],
+          "properties": {
+            "tip_height": {"type": "integer", "minimum": 0},
+            "tip_hash": {"$ref": "#/$defs/sha256"},
+            "anchor_height": {"type": "integer", "minimum": 0},
+            "anchor_hash": {"$ref": "#/$defs/sha256"}
+          }
+        },
+        "outpoint": {
+          "type": "object", "additionalProperties": false,
+          "required": ["txid", "vout", "amount_sats", "confirmations", "block_height", "block_hash"],
+          "properties": {
+            "txid": {"$ref": "#/$defs/sha256"},
+            "vout": {"type": "integer", "minimum": 0},
+            "amount_sats": {"type": "integer", "minimum": 1},
+            "confirmations": {"type": "integer", "minimum": 0},
+            "block_height": {"type": "integer", "minimum": 0},
+            "block_hash": {"$ref": "#/$defs/sha256"}
+          }
+        },
+        "reserve": {
+          "type": "object", "additionalProperties": false,
+          "required": ["domain_id", "confirmed_sats", "reserved_sats", "observed_tip_hash"],
+          "properties": {
+            "domain_id": {"type": "string"},
+            "confirmed_sats": {"type": "integer", "minimum": 0},
+            "reserved_sats": {"type": "integer", "minimum": 0},
+            "observed_tip_hash": {"$ref": "#/$defs/sha256"}
+          }
+        },
+        "accounting": {
+          "type": "object", "additionalProperties": false,
+          "required": ["domain_id", "payable_sats", "reserved_sats", "version", "observed_tip_hash"],
+          "properties": {
+            "domain_id": {"type": "string"},
+            "payable_sats": {"type": "integer", "minimum": 0},
+            "reserved_sats": {"type": "integer", "minimum": 0},
+            "version": {"type": "integer", "minimum": 1},
+            "observed_tip_hash": {"$ref": "#/$defs/sha256"}
+          }
+        }
+      }
+    },
+    "signature_b64": {"type": "string", "contentEncoding": "base64", "minLength": 88, "maxLength": 88}
+  },
+  "$defs": {
+    "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+  }
+}

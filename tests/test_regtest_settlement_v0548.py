@@ -7,6 +7,7 @@ import multiprocessing
 import os
 import shutil
 import tempfile
+import traceback
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from zipfile import ZipFile
@@ -411,6 +412,7 @@ def _process_reserve(path, artifact_dir, witness_db, bundle, registry, now_text,
         result = journal.reserve(bundle, registry, now=now, executor_id=bundle["intent"]["single_executor_id"], fence=1, request_id=f"race-reserve-{process_id}")
         journal.close(); queue.put(("ok", result["status"]))
     except Exception as exc:
+        traceback.print_exc()
         queue.put(("error", getattr(exc, "code", type(exc).__name__)))
 
 
@@ -421,6 +423,7 @@ def _process_claim(path, artifact_dir, witness_db, auth_ref, queue, process_id):
         result = journal.claim_signing(auth_ref, request_id=f"race-sign-{process_id}")
         journal.close(); queue.put(("ok", result["status"]))
     except Exception as exc:
+        traceback.print_exc()
         queue.put(("error", getattr(exc, "code", type(exc).__name__)))
 
 

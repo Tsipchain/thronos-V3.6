@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://thronoschain.org/schemas/thronos-regtest-authority-rotation-quiescence-v0.5.4.9.json",
+  "title": "THRONOS Regtest authority rotation quiescence attestation v0.5.4.9",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["profile", "rotation_id", "created_at", "authority_id", "epoch", "sequence", "checkpoint_hash", "registry_sha256", "receipt_key_id", "receipt_fingerprint", "pending_count", "pending_digest", "quiescence_hash", "receipt_signature"],
+  "properties": {
+    "profile": {"const": "thronos-regtest-rotation-quiescence-v0.5.4.9"},
+    "rotation_id": {"type": "string", "minLength": 1, "maxLength": 128},
+    "created_at": {"type": "string", "format": "date-time"},
+    "authority_id": {"const": "thronos-earn-regtest-v0548"},
+    "epoch": {"const": 1},
+    "sequence": {"type": "integer", "minimum": 1},
+    "checkpoint_hash": {"$ref": "#/$defs/hash"},
+    "registry_sha256": {"$ref": "#/$defs/hash"},
+    "receipt_key_id": {"const": "thronos-regtest-receipt-v0547"},
+    "receipt_fingerprint": {"const": "sha256:2220387edc8457e92546a5b526b75161be9ed6d8f16d8fae70fa1dcf13027ec6"},
+    "pending_count": {"const": 0},
+    "pending_digest": {"$ref": "#/$defs/hash"},
+    "quiescence_hash": {"$ref": "#/$defs/hash"},
+    "receipt_signature": {"type": "string", "pattern": "^[A-Za-z0-9_-]{86}$"}
+  },
+  "$defs": {"hash": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}}
+}

@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://thronoschain.org/schemas/thronos-regtest-settlement-bundle-v0.5.4.8.json",
+  "title": "THRONOS signed Regtest settlement bundle v0.5.4.8",
+  "type": "object", "additionalProperties": false,
+  "required": ["profile", "schema_version", "network", "intent", "operator_approval", "grant"],
+  "properties": {
+    "profile": {"const": "thronos-regtest-integrated-settlement-bundle-v0.5.4.8"}, "schema_version": {"const": 1}, "network": {"const": "regtest"},
+    "intent": {"$ref": "thronos-regtest-settlement-intent-v0.5.4.8.json"},
+    "operator_approval": {"type": "object", "required": ["profile", "approval_id", "decision", "operator_identity", "operator_key_id", "approved_at", "expires_at", "network", "intent_hash", "binding", "approval_hash", "signature"], "properties": {"profile": {"const": "thronos-regtest-operator-approval-v0.5.4.8"}, "decision": {"const": "approved"}, "network": {"const": "regtest"}, "intent_hash": {"$ref": "#/$defs/hash"}, "approval_hash": {"$ref": "#/$defs/hash"}, "signature": {"type": "string", "minLength": 80}}},
+    "grant": {"type": "object", "required": ["profile", "grant_id", "authority_identity", "authority_key_id", "operator_approval_hash", "intent_hash", "binding_hash", "issued_at", "expires_at", "lease_expires_at", "lease_id", "fence_token", "single_executor_id", "reserve_domain", "signer_identity", "signer_key_id", "receipt_key_id", "transaction", "grant_hash", "signature"], "properties": {"profile": {"const": "thronos-regtest-authority-grant-v0.5.4.8"}, "intent_hash": {"$ref": "#/$defs/hash"}, "binding_hash": {"$ref": "#/$defs/hash"}, "grant_hash": {"$ref": "#/$defs/hash"}, "operator_approval_hash": {"$ref": "#/$defs/hash"}, "signature": {"type": "string", "minLength": 80}, "transaction": {"$ref": "thronos-regtest-settlement-intent-v0.5.4.8.json"}}}
+  },
+  "$defs": {"hash": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}}
+}

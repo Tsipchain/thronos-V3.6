@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://thronoschain.org/schemas/thronos-regtest-settlement-event-v0.5.4.8.json",
+  "title": "THRONOS Regtest settlement event v0.5.4.8",
+  "type": "object", "additionalProperties": false,
+  "required": ["profile", "event_id", "event_state", "event_version", "network", "authorization_ref", "grant_hash", "binding_hash", "receipt_hash", "fence_token", "reserve_domain", "txid", "raw_tx_sha256", "block_hash", "block_height", "confirmations", "tip_hash", "tip_height", "observed_at", "authority_identity", "authority_key_id", "event_hash", "signature"],
+  "properties": {
+    "profile": {"const": "thronos-regtest-settlement-event-v0.5.4.8"}, "event_id": {"type": "string", "minLength": 1}, "event_state": {"enum": ["broadcast", "confirmed", "reconciliation_required"]}, "event_version": {"type": "integer", "minimum": 2}, "network": {"const": "regtest"},
+    "authorization_ref": {"type": "string"}, "grant_hash": {"$ref": "#/$defs/hash"}, "binding_hash": {"$ref": "#/$defs/hash"}, "receipt_hash": {"$ref": "#/$defs/hash"}, "fence_token": {"type": "integer", "minimum": 1}, "reserve_domain": {"type": "string"},
+    "txid": {"$ref": "#/$defs/hex32"}, "raw_tx_sha256": {"$ref": "#/$defs/hex32"}, "block_hash": {"type": ["string", "null"]}, "block_height": {"type": ["integer", "null"]}, "confirmations": {"type": "integer", "minimum": 0}, "tip_hash": {"type": ["string", "null"]}, "tip_height": {"type": ["integer", "null"]},
+    "observed_at": {"type": "string", "format": "date-time"}, "authority_identity": {"type": "string"}, "authority_key_id": {"type": "string"}, "event_hash": {"$ref": "#/$defs/hash"}, "signature": {"type": "string", "minLength": 80}
+  },
+  "$defs": {"hex32": {"type": "string", "pattern": "^[0-9a-f]{64}$"}, "hash": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}}
+}

@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://thronoschain.org/schemas/thronos-regtest-public-key-registry-v0.5.4.8.json",
+  "title": "THRONOS Regtest pinned public key registry v0.5.4.8",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["profile", "schema_version", "network", "source_manifest_sha256", "source_archive_sha256", "keys"],
+  "properties": {
+    "profile": {"const": "thronos-regtest-public-key-registry-v0.5.4.8"},
+    "schema_version": {"const": 1},
+    "network": {"const": "regtest"},
+    "source_manifest_sha256": {"$ref": "#/$defs/hash"},
+    "source_archive_sha256": {"$ref": "#/$defs/hash"},
+    "keys": {"type": "array", "minItems": 3, "maxItems": 3, "uniqueItems": true, "items": {"$ref": "#/$defs/key"}}
+  },
+  "$defs": {
+    "hash": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+    "key": {
+      "type": "object", "additionalProperties": false,
+      "required": ["role", "key_id", "identity", "algorithm", "network", "public_key", "fingerprint", "not_before", "not_after", "status"],
+      "properties": {
+        "role": {"enum": ["authority", "operator", "receipt"]},
+        "key_id": {"type": "string", "minLength": 1}, "identity": {"type": "string", "minLength": 1},
+        "algorithm": {"const": "Ed25519"}, "network": {"const": "regtest"},
+        "public_key": {"type": "string", "pattern": "^[A-Za-z0-9_-]{43}$"},
+        "fingerprint": {"$ref": "#/$defs/hash"}, "not_before": {"type": "string", "format": "date-time"},
+        "not_after": {"type": "string", "format": "date-time"}, "status": {"const": "active"}
+      }
+    }
+  }
+}

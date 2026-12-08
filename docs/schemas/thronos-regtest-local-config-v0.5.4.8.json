@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://thronoschain.org/schemas/thronos-regtest-local-config-v0.5.4.8.json",
+  "title": "THRONOS local Windows or Debian Regtest config v0.5.4.8",
+  "type": "object", "additionalProperties": false,
+  "required": ["authority_id", "epoch", "single_executor_id", "fence_token", "registry_file", "registry_pin_file", "bitcoin_rpc_url", "bitcoin_cookie_file", "signed_transaction_dir"],
+  "properties": {
+    "authority_id": {"type": "string", "minLength": 1}, "epoch": {"type": "integer", "minimum": 1},
+    "single_executor_id": {"type": "string", "minLength": 1}, "fence_token": {"type": "integer", "minimum": 1},
+    "registry_file": {"type": "string", "minLength": 1}, "registry_pin_file": {"type": "string", "minLength": 1},
+    "bitcoin_rpc_url": {"type": "string", "pattern": "^http://(127\\.0\\.0\\.1|\\[::1\\])(:[0-9]{1,5})?$"},
+    "bitcoin_cookie_file": {"type": "string", "minLength": 1}, "bitcoin_wallet": {"enum": ["thronos-regtest-signer", "thronos-debian-watch"]},
+    "authority_private_key_file": {"type": "string"}, "operator_private_key_file": {"type": "string"}, "receipt_private_key_file": {"type": "string"},
+    "journal_file": {"type": "string"}, "signed_transaction_dir": {"type": "string", "minLength": 1},
+    "witness": {"type": "object", "additionalProperties": false, "required": ["url", "ca_file", "ca_sha256", "client_cert", "client_key"], "properties": {
+      "url": {"type": "string", "pattern": "^https://"}, "ca_file": {"type": "string"}, "ca_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$|^REPLACE_WITH_PINNED_CA_PEM_SHA256$"}, "client_cert": {"type": "string"}, "client_key": {"type": "string"}
+    }}
+  }
+}

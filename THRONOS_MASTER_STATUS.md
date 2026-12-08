@@ -92,3 +92,324 @@ CREDIT_ENABLED=0
 ```
 
 The non-public authority seed is not committed. Independent reserve verification, an external rollback witness, signer integration review, actual Regtest signing/broadcast evidence and financial activation remain out of scope. The extension stays Draft until review and CI complete.
+
+## v0.5.4.8 integrated settlement signer — additive Regtest package
+
+Updated: 2026-12-04 (UTC)
+
+This separate package is based on PR #1001 final verified head `5795d848843e9e580dc8783d127a4fae3e3b7cba`. The new branch is `codex/earn-v0548-integrated-settlement-20261204`; it does not change or retarget PRs #997–#1001. PR #1001's fixture and diagnostic journals remain in place. The v0.5.4.8 runtime profile adds a distinct durable execution journal because signing, broadcast, and checkpoint transitions have different retention and crash-recovery requirements from fixture diagnostics.
+
+### Public role registry
+
+The attached v0547 ZIP is pinned by archive, manifest, registry and public-key fingerprints. It contained three raw 32-byte Ed25519 public keys only; no private/encrypted key files were read. The manifest identifies role filenames but does not state legal identities or validity dates. Role labels below are package role names; the one-year validity interval is a local profile policy, not source-manifest evidence.
+
+| Role | Key ID | Pinned public-key SHA256 |
+| --- | --- | --- |
+| Authority | `thronos-regtest-authority-v0547` | `1643f22d947d2a7d9c55f2656faaa6a374f1adbda0d018b2ade31f37d21ae550` |
+| Operator | `thronos-regtest-operator-v0547` | `0c1a896e0f1fe387b13c070ad4204f25d392625952fd29f23f796f926f10b941` |
+| Signer receipt | `thronos-regtest-receipt-v0547` | `2220387edc8457e92546a5b526b75161be9ed6d8f16d8fae70fa1dcf13027ec6` |
+
+Registry JSON SHA256: `842f72c6ed0a2cddb45785a459383e6aba2be5a2730ac9881013616efe052fb4`. Source manifest SHA256: `1f335c6006e165543a202ecb338d0c49f46b47ecf4349385dd081b28964cb36e`. Source ZIP SHA256: `4978438be97cf1b03e5d35be95f4a1f69f607ab2e41e1160e5333f2235ecdb27`.
+
+### Integrated package and gates
+
+* Windows operator/authority and Debian signer CLIs share signed exact-transaction contracts and the pinned public registry. Private/public correspondence is checked locally with encrypted private keys and hidden passphrase prompts; no secret is included in source or build artifacts.
+* Explicit operator approval precedes an authority-signed grant. The grant binds the prepared PSBT and unsigned transaction digests, txid, sole outpoint, network and exact tip, destination/change scripts and amounts, fee cap, signer and reserve domain, lease, executor and fence.
+* SQLite reservation and one-time signing claim use `BEGIN IMMEDIATE`, unique constraints and sequence/hash compare-and-swap. A separate Windows mTLS witness must accept authenticated monotonic checkpoints before the signing claim or settlement transition is usable.
+* Debian verifies the exact PSBT and UTXO with its loopback Bitcoin Core 31.0 node, stages `walletprocesspsbt` output before finalization, and persists the raw signed transaction and receipt. Windows independently verifies the signed bytes, checks `testmempoolaccept`, requires a typed transaction-specific broadcast confirmation, then reconciles at six confirmations. Settlement events are signed and idempotent.
+* Crash recovery never makes a second signing attempt. Missing, stale, ahead, forked or mismatched checkpoints fail closed. Reorg evidence emits `reconciliation_required`; confirmed evidence is not silently rewritten.
+* Synthetic tests use fake Core RPC and do not contact either user's Regtest node. No real PSBT signing, transaction broadcast, merge or deployment was performed. The live Regtest workflow remains a separately gated operator procedure.
+* The offline Debian bundle can be built in CI. The ISO builder requires an operator-provided Debian ISO, independently trusted SHA256, and `xorriso`; no base ISO was supplied, so no ISO image was produced in this implementation.
+
+### Local verification and hosted CI
+
+Local verification on the task checkout: **55 passed** across the v0.5.4.8 synthetic integration suite and the preserved v0545 execution-authorization / actual-clock suites; Python compilation passed; Debian installer shell syntax passed; `git diff --check` passed; registry hash/fingerprint verification passed. This includes repeated cross-process reservation and one-time signing-claim races, synthetic sign/recovery/broadcast/reconcile flow, six-confirmation event import, expiry, revocation, replay, fencing, CAS and rollback negatives.
+
+Separate Draft PR: [#1002](https://github.com/Tsipchain/thronos-V3.6/pull/1002), stacked on PR #1001's verified head. GitHub Actions run [#47349359731](https://github.com/Tsipchain/thronos-V3.6/actions/runs/47349359731) passed both hosted jobs on implementation head `2fa737a4ea072276e43bd581776493cf7a395f87`: Windows Python 3.12 integration and installer smoke test **passed**; Linux Python 3.12 integration and offline Debian install **passed**. Both jobs ran the synthetic v0548 and preserved v0545 authorization/concurrency suites. Workflow artifacts were uploaded: Windows installer bundle, artifact ID `15850571119` (SHA256 `daf0f6af57069ec9fbbb7ef6c256b7cea7a74eef47ad7ab8c74facdb0eaa3bd7`); Debian offline bundle, artifact ID `15850111668` (SHA256 `87d5c2d46d428f3503d1681dbde7dc4e5be74fef78e05375311b2781217addd6`). The inherited Earn regression workflow run [#47349359441](https://github.com/Tsipchain/thronos-V3.6/actions/runs/47349359441) also passed both Windows durable-authority and Earn account/wallet-link jobs. The new Windows/Linux gate is green; the real local Regtest signer remains disabled pending the operator installation and review gates below.
+
+All production financial flags remain `0`: `EARN_BTC_EXTERNAL_CASHOUT_ENABLED`, `EARN_BTC_AUTOMATIC_PAYOUT_ENABLED`, `BTC_DEPOSIT_DELIVERY_ENABLED`, and `CREDIT_ENABLED`. This Regtest package does not activate production flows.
+
+### Changed files
+
+* `.gitignore`; `.github/workflows/regtest-settlement-v0548.yml`; `THRONOS_MASTER_STATUS.md`.
+* `thronos_regtest_settlement/{__init__,security,registry,protocol,bitcoin,witness,journal,workflow,cli}.py`; `requirements-regtest-runtime.txt`.
+* `config/regtest-v0547/{trusted-regtest-registry.json,trusted-regtest-registry.pin.json}`; `config/regtest-v0548-intent.example.json`; `config/debian-signer-v0548.example.json`; `config/windows-operator-authority-v0548.example.json`.
+* `docs/THRONOS_REGTEST_SETTLEMENT_SIGNER_V0_5_4_8.md`; `docs/examples/thronos-regtest-v0548-verification-vectors.json`; seven `docs/schemas/thronos-regtest-*-v0.5.4.8.json` contracts.
+* `tests/test_regtest_settlement_v0548.py`.
+* `installers/build_v0548_artifacts.py`; `installers/windows/Install-ThronosRegtest.ps1`; `installers/debian/install-offline.sh`; `installers/debian/build-offline-iso.sh`.
+
+### Remaining blockers and production roadmap
+
+The hosted Windows/Linux CI gate must pass before any local signer enablement. Local operators must install the trusted registry, verify private/public correspondence on their respective hosts, provision mutually authenticated witness TLS in separate administrative/backup domains, and independently reverify both Bitcoin Core nodes, the exact tip, UTXO, reserve, and prepared PSBT. The real Regtest workflow still requires a human operator's explicit approval and typed signer/broadcast confirmations. This task does not perform those actions.
+
+BTC Pledge, Bridge deposits, Bridge withdrawals, Earn BTC Cashout, and System Wallet settlement remain separate production release tracks. Each needs its own reserve and accounting domain, independent attestations/witnessing, recovery/reorg policy, security and operations review, staged limits, and explicit production approval. See `docs/THRONOS_REGTEST_SETTLEMENT_SIGNER_V0_5_4_8.md` for the release-specific gates. All remain **NO-GO**.
+
+## v0.5.4.9 controlled Regtest Authority rotation — Draft PR #1002 extension
+
+Updated: 2026-12-04 (UTC)
+
+This change extends the existing Draft PR #1002 branch and keeps its v0.5.4.8 execution backend, diagnostic fixtures, and journals. PRs #997–#1001 remain unchanged. The two installed v0.5.4.8 runtimes were not accessed or modified by Codex.
+
+### Verified public registry
+
+The attached public-only v0549 archive contained exactly three Ed25519 public keys and `registry-manifest.csv`; the manifest SHA256 entries match the included key files. No private/encrypted key or passphrase was read. The new Authority key is pinned under the distinct ID `thronos-regtest-authority-v0549` at `sha256:67d60ed91cf8f74d5cc563454dcfd738db9911aec3b56718ccce43db63ba96ec`. The Operator and Receipt IDs and fingerprints are unchanged.
+
+| Registry evidence | SHA256 |
+| --- | --- |
+| Normalized v0549 registry | `sha256:8b3d6f4d5e67dfb5b4a32e5fbb2831498359d9df1547facb74cff48a5225f992` |
+| Source manifest | `sha256:71edf7334116542fe0beefed37dd4f8d1cc31772e0b1cd313dabb82b44faa4d4` |
+| Source public-only ZIP | `sha256:4611076f2abae7107ab5c2239741ca4dd782d7f55587c9c08f593a257d5ecb9b` |
+
+The v0547 registry remains pinned for historical verification only. Current CLI execution config loading requires v0549, journal reservation enforces the registry/epoch pairing, and retired grants cannot be reserved or executed. Historical grants, receipts and events retain a separate audit-only verifier which explicitly returns `executable: false`.
+
+### Rotation and data preservation
+
+The only allowed migration is authority ID `thronos-earn-regtest-v0548`, epoch 1 to epoch 2. Epoch 2 cannot be bootstrapped. Before certification, the existing Debian signer must have no open reservation, signed, broadcast, or reconciliation work; a Receipt-signed zero-open quiescence checkpoint freezes epoch-1 execution. The Windows operator and new Authority then sign a certificate binding both pinned registries, preserved role identities, the exact source checkpoint, the quiescence evidence, and retired-grant policy. The Windows witness commits first; the existing Debian journal is migrated second with a conditional SQLite update and a durable certificate record. A Receipt-signed epoch-2 migration attestation is verified against the independent witness before launcher activation.
+
+If quiescence SQLite commits before its witness CAS or anchor replace, rerunning `rotation-quiescence` with the exact same rotation ID safely completes only the canonical zero-open checkpoint when the witness is at its exact predecessor or target. If the witness commits before the Debian migration, rerunning the exact certificate safely completes the journal migration. If migration SQLite committed but the anchor replace did not, recovery verifies the saved certificate and repairs the anchor. Any unrelated, behind, ahead, forked or conflicting checkpoint fails closed; ordinary epoch bootstrap cannot reset it. The in-place upgrade scripts reuse the installed virtual environment, stage code and public registry side-by-side, and leave the active launcher untouched until proof verification. They do not overwrite configs, encrypted keys, Bitcoin Core wallets, PSBTs, signer database contents, signed artifacts, or reserve records. Rotation changes only journal checkpoint/migration rows and the independent witness checkpoint.
+
+### Verification and artifacts
+
+Local verification: **66 passed** across the v0.5.4.8 synthetic integration suite, v0.5.4.9 rotation suite, and preserved v0545 actual-clock/concurrency and execution-authorization suites. The prior independent-process checkpoint CAS test repeats ten synchronized races; the new rotation suite repeats eight reserve/quiescence races, both quiescence crash windows, and verifies that a valid anchor is not redundantly replaced. Python compilation, public-registry import/pin verification, Debian shell syntax and `git diff --check` passed. A Debian side-by-side staging smoke test verified v0549 and confirmed sentinel wallet, PSBT, journal, reserve files and the active launcher hashes stayed unchanged.
+
+Direct v0.5.4.9 bundles built locally (SHA256 is for the installer file itself, not an outer Actions archive):
+
+| Package | Size | SHA256 |
+| --- | ---: | --- |
+| Windows ZIP | 4,242,025 bytes | `157a8cfc404ca69679bf62640d2085183bbe3fa77d20d330d034bdc7a89a8325` |
+| Debian tar.gz | 5,583,827 bytes | `95c9dbf220dce1ce0342cfacf1de84edb25f3842aa1ab935ca81f921537fc32a` |
+
+Hosted workflow 47431217335 passed on the authority-rotation fix commit `1abc13de7bd35d623dc32e96ef09d03aa0c2d8d8`: both Windows and Linux passed all 66 tests, built their offline bundles, and passed in-place staging/sentinel checks. The Windows run confirms the anchor replacement race is fixed. Its workflow artifacts are Windows ID `15892593425` and Debian ID `15892473470` (retention through 2027-01-03). The separate Earn Account Regression run 47431217279 also passed its Windows durable-authority job; its Earn account job is tracked independently. Earlier workflow 47430366790 exposed the anchor-file race (1 failed, 64 passed): quiescence rewrote an already-valid local anchor before taking the SQLite writer lock, and that redundant `os.replace` collided with the winning reservation's anchor replacement. The durable checkpoint CAS remained serialized. The fix validates an already-current anchor without rewriting it and repairs only an invalid anchor after confirming exact agreement with the independent witness; a focused regression asserts the valid-anchor path performs only the one final checkpoint write. Workflow 47429980436 had passed its suite but its later repeat was needed to expose this Windows-only race. Workflow 47429587148 initially passed tests but failed bundle creation because the Windows v0549 example was excluded by the credentials ignore rule; the public example and explicit ignore exception were added. No v0549 private/public correspondence check was performed by Codex; that remains a local operator command on Windows and Debian using the encrypted keys.
+
+No live Regtest quiescence, key rotation, Bitcoin transaction signing, broadcast, merge, deployment, or financial flag activation was performed. The nodes, wallets, PSBT, database and reserves remain as locally configured. Production financial flags remain `0`. BTC Pledge, Bridge deposits, Bridge withdrawals, Earn BTC Cashout and System Wallet settlement remain separate **NO-GO** production tracks with distinct reserve/accounting domains and their own release gates.
+
+## v0.5.5.0 controlled Authority and Operator recovery — PR #1002 extension
+
+Updated: 2026-12-05 (UTC)
+
+### Verified registry rotation
+
+The public-only `registry-v0550.zip` was read from the provided workspace attachment. It contains exactly the three public `.b64` role keys and `registry-manifest.csv`; each archive entry digest matches the manifest. The normalized package pin is `sha256:da09c45e69f7126441103512a2753a59b21583dc3e142faa03af5da5f74fe874`; source manifest SHA256 is `sha256:0f99b3fbbd2e970d2e88e88bdf9dcbfa21a168101ef5516d26cae20698a1bfe6`; source ZIP SHA256 is `sha256:849297294208b33c8da925ff3b738ee557f5bebe19da6427e7a5fca9c42d07fd`.
+
+| Role | Active ID | Fingerprint | Result |
+| --- | --- | --- | --- |
+| Authority | `thronos-regtest-authority-v0549` | `sha256:67d60ed91cf8f74d5cc563454dcfd738db9911aec3b56718ccce43db63ba96ec` | Preserved from the verified v0549 public identity |
+| Operator | `thronos-regtest-operator-v0550` | `sha256:a8b2b21997a085b4149d17db8f467a9eee9c45eb7d0f1a98c04119afcae6478a` | New active key ID/fingerprint; old Operator is audit-only |
+| Receipt | `thronos-regtest-receipt-v0547` | `sha256:2220387edc8457e92546a5b526b75161be9ed6d8f16d8fae70fa1dcf13027ec6` | Preserved |
+
+No private or encrypted key files or passphrases were read. The new Operator private/public correspondence check remains a local-only operator check; v0550 archive contains public keys only.
+
+### Recovery gate and local state
+
+The former Authority and Operator credentials cannot prove continuity. The new Authority and Operator signatures are acknowledgments, not evidence that the retired identities authorized recovery. Any initialized signer journal/witness therefore requires a third, independently administered recovery trust anchor, pinned through a governance/recovery source outside both the signer and role-key custody domains. No such fingerprint or signed recovery authorization has been supplied. If the integrated journal/witness is initialized or ambiguous, the migration must stop. The package verifies no state by assumption and does not run migration or activation.
+
+The local facts remain: Windows v0549 candidate staged; Debian v0548 installed; v0549 epoch migration not run; v0548 journal/witness initialization unconfirmed; diagnostic journals, Bitcoin Regtest wallet, reserve, and prepared PSBT remain untouched. `recovery-inspect` classifies only the configured integrated settlement database, its anchor/sidecars/artifact path, and the independent witness. It returns `verified_never_initialized` only when every specified local state path is absent and the witness explicitly reports uninitialized; witness outage, partial paths, divergent checkpoints, unknown state, or unsupported epoch return `unsafe_or_unknown`.
+
+The initialized recovery certificate binds both registry digests, exact checkpoint, 1→2 epoch, recovery ID and expiry, retired/active key IDs and fingerprints, preserved Receipt, Receipt-signed zero-open quiescence evidence, and signatures from the independent anchor plus new Authority/Operator. Only the independent anchor establishes the extra continuity authorization. The target checkpoint must advance once from the exact quiesced checkpoint. A certificate that lacks the separate anchor, is expired, conflicts with current state, or uses old registry identities is rejected. The read-only verifier reports `executable: false`. No independent recovery fingerprint has been supplied or package-pinned; the verifier now rejects every initialized recovery request with `INDEPENDENT_RECOVERY_ANCHOR_NOT_PINNED`, even if the caller passes a self-selected fingerprint alongside the certificate. A future reviewed release must add the anchor only after the external trust source is established. This candidate intentionally contains no command that mutates an initialized journal/witness without the separately authorized atomic recovery service.
+
+### Candidate packaging and CI
+
+The v0550 packages are staged side-by-side under versioned paths. Their installer manifest is verified before extraction; active launchers, configs, encrypted keys, Bitcoin files, historical diagnostics, prepared PSBT, signer database, and reserves are not copied or rewritten. Windows PowerShell 5.1 compatibility changes the Python dependency check to `split(chr(46))`; the new hosted Windows job explicitly asserts Windows PowerShell 5.1 and runs the side-by-side installer with state sentinels. Linux also runs the synthetic recovery, v0549 history, v0548 integration, and preserved Bitcoin authorization regressions and builds/stages the Debian bundle. The existing Earn Account Regression workflow is triggered by this status update and continues its Windows durable-authority plus Earn regression jobs.
+
+Local final-source verification: **75 passed** across v0550 recovery, preserved v0549 rotation, v0548 integrated settlement, and both v0545 authorization/concurrency suites. Python compilation, registry/schema validation, Windows and Debian bundle manifest verification, `git diff --check`, and Debian side-by-side staging passed; sentinel wallet, PSBT, journal, reserve, and active launcher hashes were unchanged. The added trust-boundary regression confirms that a caller cannot self-pin an arbitrary recovery anchor.
+
+Direct v0.5.5.0 installer files rebuilt locally (SHA256 is for the installer file itself, not its outer Actions archive):
+
+| Package | Size | SHA256 |
+| --- | ---: | --- |
+| Windows ZIP | 4,146,068 bytes | `b88176e37e49e5cf6f7fd4cee73ac3a7aca54b1a261306c2821534c87330597f` |
+| Debian tar.gz | 5,491,419 bytes | `034d6e1c050891c14694a59d049d98b249e915180dc0801f44441325f71985d8` |
+
+The package builder excludes Python cache files even after the compile step. Both direct installer manifests cover every package file; Windows contains 52 files and Debian 54. Neither package contains private keys, wallet files, interpreter caches, Bitcoin cookies, PSBTs, signed transactions, or witness TLS keys. Both sample host configs retain the existing logical authority domain and Debian executor ID; Windows and Debian therefore cannot accidentally present mismatched executor identities during a future authorized workflow. The package does not pin an independent recovery-anchor fingerprint. Initialized-state recovery remains a hard stop, regardless of a caller-supplied fingerprint, until an external governance trust source establishes the anchor and a reviewed package update pins it.
+
+Hosted verification on implementation commit `bbf88dce47b65ed74fd8b8d06035220cf5206a44` completed successfully:
+
+- v0550 workflow [47505221484](https://github.com/Tsipchain/thronos-V3.6/actions/runs/47505221484): Windows job `145627860162` **75 passed**, including the explicit Windows PowerShell 5.1 version assertion and side-by-side install/sentinel check; Linux job `145627860385` **75 passed**, including Debian staging and preservation checks.
+- Preserved v0549 workflow [47505221447](https://github.com/Tsipchain/thronos-V3.6/actions/runs/47505221447): Windows job `145627860016` and Linux job `145627860322` each **66 passed**.
+- Earn regression workflow [47505221418](https://github.com/Tsipchain/thronos-V3.6/actions/runs/47505221418): Windows durable-authority job `145627860335` **64 passed**; Earn account job `145627859986` passed both the **126-test BTC/authorization** and **546-test Earn** suites plus provider lifecycle checks.
+- Windows and Debian hosted installer artifacts are IDs `15926144634` and `15925444513` (available through 2027-01-04). The direct installer files inside those outer Actions archives were independently extracted, their internal manifests verified, and their file hashes checked:
+
+| Hosted direct installer | Size | SHA256 |
+| --- | ---: | --- |
+| Windows ZIP | 4,146,459 bytes | `da48e721e58cec989310c47ff19935a90b37501285e8a1719b8fe32c3427fad0` |
+| Debian tar.gz | 5,491,035 bytes | `9d5f7cd09fcb13dd134e4b9891e53d5903c2f266fd490e594e7112f6d868f1a7` |
+
+### Audit before autonomous production settlement work
+
+A bounded source audit was performed without changing unrelated modules or PR branches. Existing components must be extended only after a full interface/data-flow audit; do not build a duplicate agent, quorum, governance, or witness stack around them.
+
+- `pythia_node_manager.py` returns simulated AMM values after server connection failure. Its oracle path currently labels data verified with a fixed confidence value and `_sign_oracle_data` returns a plain SHA256 digest, not a verifiable keyed signature. It is not financial evidence.
+- `pytheia_worker.py` and `pytheia/pytheia_monitor.py` are monitoring/advice components, not settlement authorities. Pythia may coordinate evidence and settlement intent only; deterministic financial policy must remain in separately tested, non-AI policy code.
+- `quorum_consensus_bls.py` contains a simplified placeholder BLS implementation: verification accepts any 64-character signature, and aggregate verification is shape-only. It is not safe for consensus or settlement authorization.
+- `quorum_crypto.py` uses `blspy` for actual signing/verification, but `BLS.generate_key` derives a deterministic key from fixed inputs. Replace/test key generation before any financial use; document scheme/domain/validator-set assumptions.
+- `quorum_agent.py` stores private key material in plaintext `agent_key.json`, automatically signs mempool entries on a five-second loop, and invokes key generation twice while deriving the stored public key from the first secret. Disable this path for financial settlement pending a redesigned, OS/hardware-protected signer.
+- `delphi_admin.py` and D3lfoi helpers accept `ADMIN_SECRET` through query parameters (and request bodies); server logs, browser history and referrers can expose URL values. Remove URL-secret authentication and use short-lived, scoped, header/cookie protections with audit logging.
+
+Production direction is tracked: integrate Pythia as monitoring/oracle/intent coordinator; deterministically evaluate payout policy outside the model; evolve D3lfoi into governance/security oversight; separate authorization, Bitcoin signing, broadcast, and independent witness verification; administer independent signer/quorum nodes; use OS/hardware-protected headless credentials; add restart recovery, rotation, revocation, per-domain limits, circuit breakers, replay defense, and independently verifiable oracle evidence. Human approval remains for governance changes, unusual transactions, and emergency recovery.
+
+BTC Pledge, Bridge deposits, Bridge withdrawals, Earn BTC Cashout, and System Wallet settlement remain separate **NO-GO** release tracks. Keep service-specific reserves/accounting isolated and all production financial flags at `0`. No mainnet execution, financial flag activation, Bitcoin signing/broadcast, merge, or deployment was performed.
+
+## v0.5.5.0 P0 fresh-genesis runtime compatibility — PR #1002 extension
+
+Updated: 2026-12-05 (UTC)
+
+### Bootstrap contract
+
+The P0 fix adds a separately authorized epoch-1 Regtest domain, `thronos-earn-regtest-v0550-fresh`. Fresh genesis is accepted only with the package-pinned v0550 registry, a dual-signed short-lived Operator/Authority bootstrap approval, exact `verified_never_initialized` Debian preflight, and a still-empty Windows witness. The bootstrap binds the unique genesis ID, authority domain, registry digest, role IDs/fingerprints, state evidence, expiry and authorization hash. It commits that identity to both witness and signer journal and every subsequent checkpoint. The first journal transition consumes one exact witness CAS to `journal_bound`.
+
+Historical `thronos-earn-regtest-v0548` epoch 1 remains pinned to v0547; v0550 at epoch 1 cannot be treated as its continuation. The existing v0548 epoch-2 path still requires v0550 and its recovery/rotation contract. Retired registry keys cannot authorize new execution. Fresh approval and grant signatures use v0.5.5.0-specific cryptographic domains and the bundle carries the fresh profile. Expired, replayed, substituted, cross-domain, altered-anchor, witness-divergent and rollback states fail closed. No check was removed to accommodate fresh genesis.
+
+The local evidence supplied for the physical hosts reports Windows and Debian v0550 installed, all three existing key correspondences verified, TLS 1.3 mTLS verified, Windows witness empty with zero rotations, Debian `verified_never_initialized`, zero open reservations, and no genesis/signing/broadcast. This implementation preserves the Authority `sha256:67d60ed9…ba96ec`, Operator `sha256:a8b2b219…e6478a`, and Receipt `sha256:2220387e…27ec6` fingerprints. It requires no new key provisioning or wallet recreation and stages the candidate side by side.
+
+The explicit bootstrap procedure and scripts are in `docs/THRONOS_REGTEST_FRESH_GENESIS_V0_5_5_0.md`, `installers/windows/Initialize-ThronosRegtestFreshGenesis-v0550.ps1`, and the Debian preflight/initialization scripts. Windows verifies the typed registry-digest phrase and empty local witness before signing; Debian verifies the exact signed genesis and absent journal paths before its one-time journal bind. Any initialized or ambiguous state follows the independent recovery-anchor stop and cannot use fresh-genesis signatures as continuity proof.
+
+### Verification and headless milestone
+
+The new synthetic integration suite exercises fresh bootstrap approval, reservation, fake-Core signing, receipt, broadcast, six-confirmation reconciliation, idempotent event import, restart, exact crash recovery, replay, independent witness rollback detection, local anchor tampering, registry substitution, expiry, and historical/fresh cross-domain rejection. It also confirms fresh approval/grant signatures fail verification under the historical v0548 signature domains.
+
+Local final-source verification: **84 passed** across the fresh-genesis suite, v0550 recovery, v0549 rotation, v0548 integration, and preserved v0545 execution-authorization/concurrency suites. Python compilation, Debian script syntax checks and `git diff --check` passed. The existing all-flags-off workflow settings are retained.
+
+Hosted verification on code commit `35f8b874d85e47f94660019b21e0daa39c2f2f02` completed successfully:
+
+- v0550 workflow [47564389111](https://github.com/Tsipchain/thronos-V3.6/actions/runs/47564389111): Windows job `145812721830` and Linux job `145812721483` each passed **84 tests**. Windows explicitly ran under PowerShell 5.1, staged the candidate side by side, and verified state/launcher sentinels. Linux built/staged the Debian package and verified sentinels.
+- v0549 compatibility workflow [47564388803](https://github.com/Tsipchain/thronos-V3.6/actions/runs/47564388803): Windows job `145812721144` and Linux job `145812721359` both passed.
+- Earn regression workflow [47564388709](https://github.com/Tsipchain/thronos-V3.6/actions/runs/47564388709): Windows durable-authority job `145812721093` passed **64 tests**; Earn account job `145812720707` passed **126 BTC/authorization tests** and **546 Earn tests**, including provider lifecycle checks.
+- The Windows and Debian v0550 offline installer artifacts are available as workflow artifacts `15951208791` and `15951630449` (retained through 2027-01-04).
+
+The v0.5.6.0 headless-service milestone is documented in `docs/THRONOS_HEADLESS_SETTLEMENT_SIGNER_MILESTONE_V0_5_6_0.md`. It audits and reuses Pythia/Pytheia, D3lfoi, quorum and governance modules before extending them; separates AI intent coordination from deterministic policy and transaction authorization; and specifies independently administered OS/hardware-protected signer services, revocation, limits, circuit breakers, replay defense and restart recovery. Pythia oracle output, simplified BLS verification, deterministic quorum key derivation, automatic plaintext quorum signing, and D3lfoi URL-secret authentication remain blocked from financial use pending remediation.
+
+No local bootstrap, live Regtest signing, Bitcoin broadcast, mainnet execution, financial flag activation, merge or deployment was performed. BTC Pledge, Bridge deposits, Bridge withdrawals, Earn BTC Cashout and System Wallet settlement remain separate NO-GO release tracks with distinct reserve and accounting domains.
+
+## v0.5.5.0 Pair A wallet identity compatibility — PR #1002 extension
+
+Updated: 2026-12-06 (UTC)
+
+### Pair A state and defect
+
+The operator reports that Pair A's physical-host setup completed authorized fresh v0550 genesis: epoch 1, checkpoint sequence 1, Windows witness and Debian journal synchronized, Regtest Core 31.0 at height 131, and the isolated reserve remains 1,000,000 test satoshis. Dedicated restricted RPC credentials are installed; four read-only probes passed and six forbidden methods returned HTTP 403. The existing wallet was backed up locally. No Bitcoin signing or broadcast occurred.
+
+The runtime then rejected the already existing wallet because `sign_psbt` and `recover_signing` each hardcoded `thronos-regtest-signer`, while Pair A's actual wallet is named `thronos-regtest-singer`. The fix preserves validation and binds the exact wallet name to the authority domain in the package: fresh `thronos-earn-regtest-v0550-fresh` accepts only `thronos-regtest-singer`; historical `thronos-earn-regtest-v0548` accepts only its original `thronos-regtest-signer`. Missing domains, substitutions, and other names fail before journal or RPC access. The fresh Debian sample config now reflects the existing wallet name. No authorization schema, registry, genesis identity, transaction binding, lease, fence, recovery rule, or RPC allowlist was changed.
+
+### Tests and minimal update
+
+Added synthetic checks for both fresh sign and recovery paths through the existing wallet name, exact rejection of legacy/unknown wallet substitutions before reaching RPC or journal, wallet-scoped loopback RPC routing and unchanged method allowlist, and preservation of the fresh genesis ID/registry digest/checkpoint through recovery. Existing v0548 signer tests continue to exercise the legacy pinned wallet.
+
+The separate offline Debian package changes only the staged v0550 `workflow.py`. Its updater checks the internal manifest, preserves a backup, atomically replaces the one module, verifies the two pinned domain/name pairs and rejection of an unknown name, and restores the original module if verification fails. A rollback script is included. It does not update config or touch genesis, journal, witness, wallet, PSBT, keys, or reserves. It requires neither a full installation nor key rotation or genesis initialization.
+
+Local verification: Python compilation, Debian script syntax, offline package manifest/SHA256 verification, and synthetic side-by-side apply/rollback smoke with wallet/journal/witness/PSBT/reserve sentinels passed.
+
+Minimal offline update package built locally:
+
+| Package | Bytes | SHA256 |
+| --- | ---: | --- |
+| `thronos-regtest-wallet-identity-update-v0.5.5.0-p0-debian.tar.gz` | 9,043 | `aa106145bd2cc05ff241f04c902a81ddeb4d4f9a7295624605bbd26a950b9cf7` |
+
+Hosted verification on implementation commit `6ec8c0e25a06c24e84a520808856612719a1706d` completed successfully:
+
+- v0550 workflow [47658839519](https://github.com/Tsipchain/thronos-V3.6/actions/runs/47658839519): Windows PowerShell 5.1 job `146111453998` and Linux job `146111454286` each passed **87 tests**. The Linux job also built, installed, and rolled back the minimal package in a sentinel staging directory without changing wallet, journal, witness, PSBT or reserve files.
+- v0549 compatibility workflow [47658839508](https://github.com/Tsipchain/thronos-V3.6/actions/runs/47658839508): Windows job `146111453967` and Linux job `146111453735` both passed.
+- Earn regression workflow [47658839552](https://github.com/Tsipchain/thronos-V3.6/actions/runs/47658839552): Windows durable-authority job `146111454039` passed; Earn account job `146111454270` passed **126 BTC/authorization tests** and **546 Earn tests**.
+- The updated Windows and Debian v0550 packages are workflow artifacts `15991357399` and `15991607193`; the separate minimal Pair A wallet update is artifact `15991462793` (retained through 2027-01-05).
+
+Production flags remain OFF. No genesis initialization, Bitcoin signing, broadcast, mainnet execution, merge, or deployment was performed by Codex.
+
+
+## v0.5.5.0 P1 — root-owned Pair A Debian wallet-identity update and checksum reconciliation
+
+Updated: 2026-12-06 (UTC)
+
+The actual Pair A Debian runtime is installed root-owned at `/opt/thronos/fresh`, with its existing `.venv` in that directory. The previous P0 updater supported only a user-owned staged package layout and explicitly rejected root execution, so it could not update this installed runtime.
+
+The P1 package adds separate root-only apply and rollback scripts pinned to the existing `/opt/thronos/fresh` runtime. They support the two known module placements beneath that root, reject symlinks, ambiguity, non-root ownership and any tree/module write access by `thronossigner`, and require the existing root-owned venv. The updater creates a root-only backup outside the runtime tree, replaces only `workflow.py` with same-directory atomic rename, preserves file owner/group/mode/ACL/xattrs, checks owner/group/mode after replacement, then performs import and both valid/invalid wallet-identity checks under `thronossigner`. The rollback verifies its retained SHA256 and restores the original module atomically, followed by an import check under the signer account. Neither script changes the runtime venv or state files. The existing user-owned updater remains available only for its former layout.
+
+### Previous P0 package checksum reconciliation
+
+The previously published P0 values are distinct and must not be presented as one checksum:
+
+| Source | Direct inner archive | Size | SHA256 |
+| --- | --- | ---: | --- |
+| GitHub Actions artifact `15991462793` (user-verified correct outer ZIP digest) | Debian `.tar.gz` inside outer ZIP | 9,046 bytes | `3e0c34a5b9c148b96029842a8c540d816f2f980dd351495175f58e5df4e8ce9a` |
+| Earlier local P0 build, as recorded above | Debian `.tar.gz` | 9,043 bytes | `aa106145bd2cc05ff241f04c902a81ddeb4d4f9a7295624605bbd26a950b9cf7` |
+
+The inner files are not byte-identical; the outer ZIP checksum does not certify that the inner tarball matches the local one. Inspection found the old builder used default gzip/PAX tar metadata and copied host filesystem metadata, making byte-for-byte output non-reproducible. Those differences are a plausible source of the size/hash drift, but the two hashes alone cannot establish that the extracted payloads were otherwise equivalent. Treat P0 as superseded and do not install it.
+
+P1 changes the builder to fixed gzip timestamp/name, USTAR entries, sorted paths, normalized uid/gid/names, modes and timestamps, and writes a direct-file SHA256 sidecar. Hosted Linux attempt `47665215500` (commit `62c0d385...`) built a matching 11,218-byte candidate with SHA256 `0a450c35c567ba8d1c9e34fbf177c4eb055742ce9e11cf8cab2f40ec5ab9703d`, then correctly stopped before replacement because the disposable runtime root inherited a signer-writable mode. Attempt `47665588831` (commit `e6a630a...`) built a matching 11,266-byte candidate with SHA256 `9420e4752fb3dfc434fd977b86a6b03942a75a65dc6ac4f6d318d779a8a9e3e6`, then correctly stopped before replacement because hosted `/opt` is root-owned sticky and reports writable to `test -w`. Neither failed root step changed a module or uploaded its candidate; both candidates are superseded. The fixture now sets all intermediate runtime directory modes explicitly. The updater accepts `/opt` write bits only when `/opt` is root-owned and sticky (so another user cannot remove root-owned `/opt/thronos`); `/opt/thronos`, `/opt/thronos/fresh`, and all module directories remain strictly non-writable by the signer. Hosted attempt `47665894051` (commit `8de6ddb...`) also stopped before replacement: the runner's `/opt` is group/world-writable without sticky protection, which the production updater correctly rejects. No target module changed. CI now runs the same root-owned layout under a dedicated `/tmp` fixture using an explicit test-only path mode constrained to that namespace; the production default remains fixed at `/opt/thronos/fresh` and keeps the unsafe `/opt` rejection. The current local P1 build after this change reproduced byte-for-byte twice: **11,678 bytes**, SHA256 `ec66ff943b1e68a76fcbce2e56ba15b6931ca02f0f9c03761540dceff3bff340`. Hosted attempt `47666438615` (commit `cc30fe0...`) stopped before invoking the updater because the test fixture's root-only `0700` ancestor blocked the unprivileged shell's state glob. No workflow.py replacement occurred. The fixture correction gives the root-owned test top mode `0711` (traverse without write) and runs sentinel hashing inside the privileged shell. Final hosted run [47666663207](https://github.com/Tsipchain/thronos-V3.6/actions/runs/47666663207) built the P1 tarball twice on Linux; both direct files were **11,678 bytes** with SHA256 `ec66ff943b1e68a76fcbce2e56ba15b6931ca02f0f9c03761540dceff3bff340`, matching the local archive and sidecar exactly. It applied and rolled back the module in the root-owned `/tmp` fixture, preserved owner/group/mode `0:986:640`, verified import and permitted/forbidden wallet identities as `thronossigner`, and confirmed runtime code remained unwritable to that account. The test preserved all genesis, journal, witness, registry, wallet, PSBT and reserve sentinels. The direct archive and sidecar are included in Actions artifact `15995440523`; the artifact’s outer ZIP digest is separate from the direct tarball checksum. Windows PowerShell 5.1 staging and all **87 tests** passed on Windows; the same **87 tests** passed on Linux. No Pair A physical host was accessed or changed.
+
+Pair A remains at fresh-genesis epoch 1, checkpoint sequence 1. Its existing wallet, restricted RPC credentials, journal, witness, registry and reserve are not altered by this implementation. Production financial flags remain off. No genesis initialization, signing, broadcast, merge or deployment was performed.
+
+
+## v0.5.5.0 P1-R1 — Pair A interpreter path validation and root-owned updater
+
+Updated: 2026-12-06 (UTC)
+
+### Verified runtime layout and correction
+
+Pair A supplied completed Debian host diagnostics. The production virtual environment is /opt/thronos/fresh/.venv, a symlink to /opt/thronos/v0548/.venv; its bin/python resolves through python3 to /usr/bin/python3, then to root-owned /usr/bin/python3.13. The resolved interpreter is Python 3.13.5, owned by root:root with mode 0755. Every displayed path component is root-owned. The signer-account write probe returned exit code 1 for /usr/bin/python3.13, and the earlier scan of shared venv writable paths returned no paths.
+
+The P1-R1 updater now validates this exact resolved path chain and the ownership/mode of interpreter, venv and import dependencies before it touches the module. It runs the isolated import and wallet identity checks as thronossigner, rejects signer-writable dependency paths, and retains the production runtime root at /opt/thronos/fresh. It performs same-directory atomic replacement while preserving the original owner, group, mode, ACLs and extended attributes, and keeps a root-only backup whose SHA256 must match before rollback. Rollback restores atomically and repeats the signer import checks. The existing venv and all symlinks remain unchanged. The privileged helper is not made writable to the signer, and the previous non-root layout updater remains separate.
+
+### Test-fixture findings
+
+The first hosted attempts exposed test-environment assumptions, not reasons to relax runtime checks. Ubuntu did not provide the required /usr/bin/python3.13; CI now uses Debian Trixie with the matching Python 3.13.5 path. Other fixture corrections were: install wheels inside an isolated venv rather than relying on unsupported pip flags; resolve dependencies for the matching Debian platform rather than excluding the cffi wheel with cross-target tags; start the import probe at / so checkout ownership does not contaminate the root-owned path check; skip only Python's <stdin> and <string> pseudo-origins; and make the rollback sentinel a valid importable module. These corrections preserve the production path, ownership, import-origin, signer write-access, atomicity and rollback checks.
+
+### Package and hosted verification
+
+The final offline Debian package was built reproducibly, compared byte-for-byte across builds, checked against its sidecar, and independently extracted from the hosted artifact. The direct inner tarball is 15,551 bytes, SHA256 b1aec4dfeba860e4e849d0f79ab1ae05a9c32e541b3655d0ff3c53151dcd12ad. This is the direct tarball checksum, not the outer Actions ZIP checksum. Artifact 16004929927 contains that tarball and its SHA256 sidecar; the outer ZIP SHA256 is 992dd4ad81cc9d317d50754a5315746fccb9aba3c05c34a37985f0151e41247d.
+
+Hosted runs on implementation head 8f8f2e870dec366094a5f80cb41d14227e701c1c all passed:
+
+- v0550 run [47693943793](https://github.com/Tsipchain/thronos-V3.6/actions/runs/47693943793): Windows PowerShell 5.1 integration job 146222516746 passed 87 tests; Linux integration/offline-upgrade job 146222516700 passed 87 tests; dedicated Pair A root updater job 146222516419 passed on Debian Trixie / Python 3.13.5, including package build, exact path validation, signer import, atomic apply, SHA-verified rollback and state/link preservation.
+- v0549 compatibility run [47693943929](https://github.com/Tsipchain/thronos-V3.6/actions/runs/47693943929): Windows job 146222517076 and Linux job 146222516834 each passed 66 tests.
+- Earn regression run [47693943859](https://github.com/Tsipchain/thronos-V3.6/actions/runs/47693943859): Windows durable-authority job 146222516717 passed 64 tests; Earn regression job 146222517010 passed 126 BTC/authorization tests and 546 Earn tests, with provider lifecycle checks.
+
+Changed files for P1-R1: .github/workflows/regtest-settlement-v0550.yml; installers/debian/validate-wallet-identity-python-v0550.sh; installers/debian/apply-wallet-identity-root-v0550.sh; installers/debian/rollback-wallet-identity-root-v0550.sh; installers/build_wallet_identity_update.py; docs/THRONOS_REGTEST_WALLET_IDENTITY_UPDATE_V0_5_5_0.md; and this status record.
+
+The package and automation are for operator-reviewed offline installation only. Codex did not access or modify Pair A hosts. Pair A epoch 1/checkpoint 1, wallet, restricted RPC credentials, journal, witness, registry, PSBT and reserve remain as reported. No signing, broadcast, genesis initialization, financial flag activation, merge or deployment was performed. Production flags remain OFF.
+
+
+## v0.5.5.0 P1-R2 — visible transaction confirmation for offline VM operation
+
+Updated: 2026-12-08 (UTC)
+
+### Pair A finding and bounded correction
+
+Pair A reported that the existing exact transaction confirmation was blocked by hidden terminal input and unreliable Hyper-V clipboard transfer. P1-R2 changes only the interactive CLI confirmation path and supplies a minimal atomic Debian module update. Public transaction confirmation now requires an interactive TTY and uses visible terminal input. Private Authority, Operator and Receipt passphrases remain on hidden `getpass` input; a getpass echo-fallback warning fails closed. No passphrase is displayed or accepted through the public confirmation prompt.
+
+Before confirmation, the CLI verifies the signed bundle and displays the transaction-bound summary, including the complete outpoint, network/domain, destination and payout, change output, fee policy, full unsigned txid, PSBT digest, reserve domain, fence, grant identity and expiry. The offline-friendly phrase is `SIGN <16 uppercase hex characters>` or `RECOVER SIGN <16 uppercase hex characters>`. Its 64-bit value is domain-separated and derived from the action, canonical full-intent hash, signed grant hash and full txid. It is a human typing aid, not authorization or a secret. After acceptance, the unchanged signing workflow still receives and validates its original full-txid confirmation phrase. Grant lifetime remains 120 seconds. Approval, reservation, registry, lease, fence, journal, witness, one-time signing claim and recovery controls remain required; no automatic approval or signing path was added.
+
+### Offline Debian update
+
+The update is for the existing root-owned `/opt/thronos/fresh` runtime and replaces only `thronos_regtest_settlement/cli.py`. It validates the existing pinned interpreter/venv layout and imports as `thronossigner`, requires runtime code to remain non-writable by the signer, uses same-directory atomic replacement while preserving ownership/mode/ACL/xattrs, and stores a root-only backup. Rollback validates the backup SHA256 before atomic restoration and repeats signer import checks. The venv, symlinks, wallet, credentials, genesis, journal, witness, registry, PSBT, keys and reserves are outside the update payload and remain untouched.
+
+Local deterministic package: `thronos-regtest-visible-confirmation-update-v0.5.5.0-p1-r2-debian.tar.gz`, **17,396 bytes**, direct-file SHA256 `6f0a431c0cf34ca0068a41f62e9114477d5285d7d556a6824a166d048640b3a9`. The sidecar verifies successfully, and two independent local builds were byte-identical. This checksum is for the inner installer tarball, not an outer Actions artifact ZIP.
+
+### Verification and release state
+
+The local targeted regression command passed **94 tests**, including fresh-genesis, settlement, CLI confirmation, authority rotation/recovery and authorization suites. Python compilation, shell syntax, workflow YAML parsing and `git diff --check` passed. Hosted CI on commit `e4f5b99c0735a9e5778eadaf4ca0e19398ba798f` passed: v0550 run [48049578537](https://github.com/Tsipchain/thronos-V3.6/actions/runs/48049578537) passed **94 tests on Windows and 94 on Linux**, including the Windows PowerShell 5.1 update path and Debian Trixie/Python 3.13.5 root-owned P1-R2 apply/rollback, exact path/dependency checks, hostile environment rejection, SHA mismatch rejection and state/metadata/symlink preservation. v0549 run [48049578514](https://github.com/Tsipchain/thronos-V3.6/actions/runs/48049578514) passed **66 tests on Windows and Linux**; Earn run [48049578494](https://github.com/Tsipchain/thronos-V3.6/actions/runs/48049578494) passed **64 Windows durable-authority tests and 546 Earn regression tests**.
+
+Hosted artifact `16160929243` contains the direct installer and sidecar. The direct inner tarball is **17,396 bytes**, SHA256 `6f0a431c0cf34ca0068a41f62e9114477d5285d7d556a6824a166d048640b3a9`; the sidecar verified. The outer Actions ZIP is 18,029 bytes with SHA256 `da8a7cde8215f10f1d7bb3fa7be0fa45173f7d6cef17076731bc3509d5feca24`. The inner installer checksum is identical to the reproducible local package checksum.
+
+Changed files for P1-R2: `.github/workflows/regtest-settlement-v0550.yml`; `thronos_regtest_settlement/cli.py`; `tests/test_regtest_cli_confirmation_v0550.py`; `installers/build_visible_confirmation_update.py`; `installers/debian/validate-visible-confirmation-python-v0550.sh`; `installers/debian/apply-visible-confirmation-root-v0550.sh`; `installers/debian/rollback-visible-confirmation-root-v0550.sh`; `docs/THRONOS_REGTEST_CONFIRMATION_USABILITY_P1_R2.md`; and this status record.
+
+This remains a Draft PR update pending hosted CI and operator review. No Pair A host was accessed or changed; no genesis initialization, signing, broadcast, merge, deployment or production financial flag activation was performed. Production flags remain OFF.
+
+
+## v0.5.5.0 P1-R3 — delayed broadcast of durably signed Pair A transaction
+
+Updated: 2026-12-08 (UTC)
+
+Pair A confirmed that the Regtest transaction was signed during the 120-second grant interval, but offline VHDX transfer took longer than the grant lifetime. P1-R3 keeps expiry enforcement on `sign_psbt` and permits a later Windows broadcast only after verifying the original signed grant and approval against the pinned registry, executor, fence, lease, transaction intent, and reserve domain; the Receipt signature and in-window issuance time; the exact raw transaction parse and SHA256; and the witness checkpoint's authority/epoch/genesis/registry binding, sequence floor, and journal hash commitment to the receipt and transaction digest. An already advanced witness is accepted only with its exact signed and version-checked settlement event in the outbox. Missing, revoked, conflicting, stale, replayed, substituted or rollback evidence fails closed.
+
+The operator still types the explicit full-txid broadcast confirmation, and Windows Core must accept the bytes through `testmempoolaccept` before `sendrawtransaction`. The command now displays the verified transaction summary and witness sequence before confirmation. It does not invoke Bitcoin signing or request a replacement grant. The existing Authority signature remains on the separate settlement event. Reconciliation retains six-confirmation, block/tip consistency, idempotency and reorg checks. No change was made to Pair A's grant, keys, signed transaction, receipt, outbox, witness, wallet, journal, registry, reserve or host state.
+
+The exact Pair A commands and artifact checks are in `docs/THRONOS_REGTEST_DELAYED_BROADCAST_P1_R3.md`. The expected txid is `1422ef74008939b5ab2072814de8ffc78cf508560fe3ac47f95b69514a6897be`; the exported 222-byte raw transaction SHA256 is `8bbb476e0a5a30ca94030d07ad1d2abfe54c6406778e47e97ff7666800c43e57`; the receipt is 1,198 bytes. Runbook commands are documented but were not executed by Codex.
+
+Minimal offline Windows update ZIP: **31,807 bytes**, direct-file SHA256 `ed1850a272fa03226aea28deedee9391c24656f6c2e4666abdb0a2b1fdf03588`. The sidecar verifies and two independent local builds matched byte-for-byte. The package contains only the updated `cli.py`, `witness.py`, and `workflow.py`, Windows PowerShell apply/rollback scripts, and the runbook. The updater verifies its internal manifest, preserves target ACLs, atomically replaces each module on the existing volume, performs an import smoke test with the existing v0550 venv, and restores originals if application checks fail. Rollback validates saved module SHA256 values and refuses to overwrite later modifications. It does not read or alter Pair A runtime state during packaging. Hosted artifact `16201152707` contains the same 31,807-byte ZIP and sidecar; the direct file was extracted and byte-for-byte verified against the local package. The outer artifact ZIP SHA256 is `0243c8b1692e6713308506d2079e5e59f5d7883a2bdbe841ccb529fa4bdd10ef` and is not the direct package checksum.
+
+Local verification: **111 passed** across fresh genesis, signed lifecycle, settlement, CLI confirmation, authority recovery/rotation, and preserved v0545 execution-authorization/concurrency suites. Focused delayed-broadcast checks cover an in-window signed receipt after expiry, explicit broadcast confirmation mismatch, `testmempoolaccept` ordering, no second signing call, replay idempotency, executor/fence/registry substitution, late receipt, raw digest and receipt-signature mismatch, missing/forged/revoked/rolled-back witness evidence, corrupted outbox events, and expired-grant signing rejection. Python compilation and `git diff --check` passed.
+
+Hosted CI passed on implementation head `70ad1f5ceee595f1fc8e8b7919ccac2a6045beae`: v0550 run [48135237226](https://github.com/Tsipchain/thronos-V3.6/actions/runs/48135237226) passed **111 tests on Windows and 111 on Linux**; the Windows job used Windows PowerShell 5.1 and passed update apply, import validation, tampered-backup rejection, and SHA-verified rollback. The same run passed the P1-R1 and P1-R2 updater jobs. v0549 run [48135237166](https://github.com/Tsipchain/thronos-V3.6/actions/runs/48135237166) passed Windows and Linux integration. Earn run [48135237170](https://github.com/Tsipchain/thronos-V3.6/actions/runs/48135237170) passed **64 durable-authority tests**, **126 BTC/authorization tests**, and **546 Earn tests**. All three workflow runs concluded successfully.
+
+Changed files for P1-R3: `.github/workflows/regtest-settlement-v0550.yml`; `THRONOS_MASTER_STATUS.md`; `thronos_regtest_settlement/{cli,witness,workflow}.py`; `tests/test_regtest_signed_lifecycle_v0550.py`; `tests/test_regtest_fresh_genesis_v0550.py`; `tests/test_regtest_settlement_v0548.py`; `installers/build_broadcast_lifecycle_update.py`; `installers/windows/Apply-ThronosRegtest-BroadcastLifecycle-P1R3.ps1`; `installers/windows/Rollback-ThronosRegtest-BroadcastLifecycle-P1R3.ps1`; and `docs/THRONOS_REGTEST_DELAYED_BROADCAST_P1_R3.md`.
+
+P1-R3 remains in Draft PR #1002. Production flags remain OFF. No Pair A host changes, genesis initialization, signing, broadcast, merge or deployment were performed.

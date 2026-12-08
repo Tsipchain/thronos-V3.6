@@ -15,6 +15,8 @@ data/
 node_modules/
 *.log
 .DS_Store
+.artifact-wheelhouse/
+/artifacts/
 
 # Large binaries
 *.png
@@ -34,7 +36,15 @@ node_modules/
 !docs/schemas/earn-btc-execution-authorization-v0.5.4.5-regtest.json
 !docs/examples/earn-btc-execution-authorization-v0.5.4.5-regtest.json
 !docs/examples/earn-btc-execution-authorization-v0.5.4.5-vectors.json
+!docs/schemas/thronos-regtest-*.json
+!docs/examples/thronos-regtest-*.json
+!config/regtest-v0547/*.json
+!config/*v0548*.json
+!config/windows-operator-authority-v0548.example.json
+!config/windows-operator-authority-v0549.example.json
+!config/windows-operator-authority-v0550-fresh.example.json
 **/vehicle_key.json
 **/private_key*.json
 .env
 .env.local
+!config/windows-operator-authority-v0550.example.json

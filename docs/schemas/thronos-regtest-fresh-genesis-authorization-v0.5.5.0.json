@@ -1,0 +1,50 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://thronoschain.org/schemas/thronos-regtest-fresh-genesis-authorization-v0.5.5.0.json",
+  "title": "THRONOS v0.5.5.0 Fresh Regtest Genesis Authorization",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "profile", "bootstrap_id", "network", "authority_id", "authority_domain_id", "epoch",
+    "registry_sha256", "state_evidence", "debian_preflight", "created_at", "expires_at",
+    "operator_key_id", "operator_fingerprint", "authority_key_id", "authority_fingerprint",
+    "authorization_hash", "operator_signature", "authority_signature"
+  ],
+  "properties": {
+    "profile": {"const": "thronos-regtest-fresh-genesis-authorization-v0.5.5.0"},
+    "bootstrap_id": {"type": "string", "minLength": 1, "maxLength": 128},
+    "network": {"const": "regtest"},
+    "authority_id": {"const": "thronos-earn-regtest-v0550-fresh"},
+    "authority_domain_id": {"const": "thronos-earn-regtest-v0550-fresh"},
+    "epoch": {"const": 1},
+    "registry_sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+    "state_evidence": {
+      "type": "object", "additionalProperties": false,
+      "required": ["classification", "journal_absent", "journal_anchor_absent", "journal_wal_shm_absent", "artifact_directory_absent", "witness_state", "authority_rotations", "open_reservations"],
+      "properties": {
+        "classification": {"const": "verified_never_initialized"},
+        "journal_absent": {"const": true}, "journal_anchor_absent": {"const": true},
+        "journal_wal_shm_absent": {"const": true}, "artifact_directory_absent": {"const": true},
+        "witness_state": {"const": "uninitialized"}, "authority_rotations": {"const": 0}, "open_reservations": {"const": 0}
+      }
+    },
+    "debian_preflight": {
+      "type": "object", "additionalProperties": false,
+      "required": ["state", "candidate_for_fresh_genesis", "open_reservations", "witness_state"],
+      "properties": {
+        "state": {"const": "verified_never_initialized"},
+        "candidate_for_fresh_genesis": {"const": true},
+        "open_reservations": {"const": 0}, "witness_state": {"const": "uninitialized"}
+      }
+    },
+    "created_at": {"type": "string", "format": "date-time"},
+    "expires_at": {"type": "string", "format": "date-time"},
+    "operator_key_id": {"type": "string", "minLength": 1},
+    "operator_fingerprint": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+    "authority_key_id": {"type": "string", "minLength": 1},
+    "authority_fingerprint": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+    "authorization_hash": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+    "operator_signature": {"type": "string", "minLength": 80},
+    "authority_signature": {"type": "string", "minLength": 80}
+  }
+}

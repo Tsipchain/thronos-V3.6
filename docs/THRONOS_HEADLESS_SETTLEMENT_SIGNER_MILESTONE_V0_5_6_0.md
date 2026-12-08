@@ -55,3 +55,7 @@ Start with an interface and threat-model audit of the existing Pythia/Pytheia, D
 | System Wallet settlement | Explicit treasury policy, role separation, dual controls, accounting reconciliation and emergency stop |
 
 Each service retains its own reserve and accounting domain. Passing one track does not enable another.
+
+## M1 implementation record
+
+The bounded M1 implementation and audit are documented in `docs/THRONOS_HEADLESS_SETTLEMENT_SIGNER_M1_V0_5_6_0.md`. It adds signed public evidence validation and immutable proposal persistence over the existing BTC observer database, with a separate monotonic witness adapter contract. It does not activate the signer or change the Pair A settlement baseline. M1 remains synthetic until independent source key pins, authenticated witness integration, and a safe governance circuit-breaker provider are provisioned.

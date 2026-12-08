@@ -1,0 +1,87 @@
+name: THRONOS headless settlement M1
+
+on:
+  pull_request:
+    paths:
+      - "services/settlement_intent_m1.py"
+      - "services/btc_observer.py"
+      - "pythia_node_manager.py"
+      - "tests/test_settlement_intent_m1.py"
+      - "tests/test_btc_observer.py"
+      - "tests/test_pythia_btc_reserve.py"
+      - "tests/test_pythia_wallet_settlement_quote.py"
+      - "tests/test_earn_thr_linked_wallet_preflight.py"
+      - "tests/test_regtest_fresh_genesis_v0550.py"
+      - "tests/test_regtest_signed_lifecycle_v0550.py"
+      - "tests/test_regtest_settlement_v0548.py"
+      - "tests/test_regtest_cli_confirmation_v0550.py"
+      - "tests/test_regtest_authority_rotation_v0549.py"
+      - "tests/test_regtest_authority_recovery_v0550.py"
+      - "tests/test_btc_actual_clock_authorization_v1.py"
+      - "tests/test_btc_execution_authorization_v0545.py"
+      - "schemas/settlement-*-m1.schema.json"
+      - "docs/THRONOS_HEADLESS_SETTLEMENT_SIGNER_M1_V0_5_6_0.md"
+      - "docs/THRONOS_HEADLESS_SETTLEMENT_SIGNER_MILESTONE_V0_5_6_0.md"
+      - "docs/examples/settlement-intent-m1-vector.json"
+      - "THRONOS_MASTER_STATUS.md"
+      - ".github/workflows/headless-settlement-m1.yml"
+  push:
+    branches:
+      - "codex/headless-m1-v0560-*"
+    paths:
+      - "services/settlement_intent_m1.py"
+      - "services/btc_observer.py"
+      - "pythia_node_manager.py"
+      - "tests/test_settlement_intent_m1.py"
+      - "tests/test_btc_observer.py"
+      - "tests/test_pythia_btc_reserve.py"
+      - "tests/test_pythia_wallet_settlement_quote.py"
+      - "tests/test_earn_thr_linked_wallet_preflight.py"
+      - "tests/test_regtest_fresh_genesis_v0550.py"
+      - "tests/test_regtest_signed_lifecycle_v0550.py"
+      - "tests/test_regtest_settlement_v0548.py"
+      - "tests/test_regtest_cli_confirmation_v0550.py"
+      - "tests/test_regtest_authority_rotation_v0549.py"
+      - "tests/test_regtest_authority_recovery_v0550.py"
+      - "tests/test_btc_actual_clock_authorization_v1.py"
+      - "tests/test_btc_execution_authorization_v0545.py"
+      - "schemas/settlement-*-m1.schema.json"
+      - "docs/THRONOS_HEADLESS_SETTLEMENT_SIGNER_M1_V0_5_6_0.md"
+      - "docs/THRONOS_HEADLESS_SETTLEMENT_SIGNER_MILESTONE_V0_5_6_0.md"
+      - "docs/examples/settlement-intent-m1-vector.json"
+      - "THRONOS_MASTER_STATUS.md"
+      - ".github/workflows/headless-settlement-m1.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  regression:
+    name: ${{ matrix.os }} read-only settlement M1 regressions
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    env:
+      EARN_BTC_EXTERNAL_CASHOUT_ENABLED: "0"
+      EARN_BTC_AUTOMATIC_PAYOUT_ENABLED: "0"
+      BTC_DEPOSIT_DELIVERY_ENABLED: "0"
+      CREDIT_ENABLED: "0"
+      BRIDGE_WITHDRAW_ENABLED: "0"
+      SYSTEM_WALLET_SETTLEMENT_ENABLED: "0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements-regtest-runtime.txt
+      - name: Install isolated regression dependencies
+        run: python -m pip install --disable-pip-version-check pytest jsonschema "cryptography>=41,<51"
+      - name: Compile M1 and existing observer/coordinator
+        run: python -m compileall -q services/settlement_intent_m1.py services/btc_observer.py pythia_node_manager.py
+      - name: Run M1, preserved v0550 authorization, observer, reserve, quote and Earn regressions
+        run: python -m pytest tests/test_settlement_intent_m1.py tests/test_regtest_fresh_genesis_v0550.py tests/test_regtest_signed_lifecycle_v0550.py tests/test_regtest_settlement_v0548.py tests/test_regtest_cli_confirmation_v0550.py tests/test_regtest_authority_rotation_v0549.py tests/test_regtest_authority_recovery_v0550.py tests/test_btc_actual_clock_authorization_v1.py tests/test_btc_execution_authorization_v0545.py tests/test_btc_observer.py tests/test_pythia_btc_reserve.py tests/test_pythia_wallet_settlement_quote.py tests/test_earn_thr_linked_wallet_preflight.py -q

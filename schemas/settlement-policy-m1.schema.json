@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://thronoschain.org/schemas/settlement-policy-m1.schema.json",
+  "title": "THRONOS M1 deterministic service policy",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["policy_id", "version", "service_id", "network", "reserve_domain", "accounting_domain", "destination_script_allowlist", "change_script_allowlist", "trusted_bootstrap_tip_height", "trusted_bootstrap_tip_hash", "min_confirmations", "min_independent_sources", "max_evidence_age_seconds", "max_evidence_ttl_seconds", "max_payout_sats", "max_fee_sats", "min_reserve_after_sats"],
+  "properties": {
+    "policy_id": {"type": "string", "pattern": "^[a-z0-9][a-z0-9._:-]{1,95}$"},
+    "version": {"type": "string", "pattern": "^[a-z0-9][a-z0-9._:-]{1,95}$"},
+    "service_id": {"type": "string", "pattern": "^[a-z0-9][a-z0-9._:-]{1,95}$"},
+    "network": {"const": "regtest"},
+    "reserve_domain": {"type": "string", "pattern": "^[a-z0-9][a-z0-9._:-]{1,95}$"},
+    "accounting_domain": {"type": "string", "pattern": "^[a-z0-9][a-z0-9._:-]{1,95}$"},
+    "destination_script_allowlist": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"type": "string", "pattern": "^(?:[0-9a-f]{2})+$"}},
+    "change_script_allowlist": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"type": "string", "pattern": "^(?:[0-9a-f]{2})+$"}},
+    "trusted_bootstrap_tip_height": {"type": "integer", "minimum": 0},
+    "trusted_bootstrap_tip_hash": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "min_confirmations": {"type": "integer", "minimum": 1},
+    "min_independent_sources": {"type": "integer", "minimum": 2},
+    "max_evidence_age_seconds": {"type": "integer", "minimum": 1, "maximum": 600},
+    "max_evidence_ttl_seconds": {"type": "integer", "minimum": 1, "maximum": 600},
+    "max_payout_sats": {"type": "integer", "minimum": 0},
+    "max_fee_sats": {"type": "integer", "minimum": 0},
+    "min_reserve_after_sats": {"type": "integer", "minimum": 0}
+  }
+}

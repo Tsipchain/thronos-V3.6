@@ -111,6 +111,23 @@ class PythiaNodeManager:
         logger.info(f"📡 Node ID: {self.node_status.node_id}")
         logger.info("🚀 Status: ACTIVE")
 
+    def propose_settlement_intent_m1(
+        self, monitor: Any, candidate: Any, evidence_sources: List[Any], *,
+        circuit_breaker: Any, now: int,
+    ) -> Any:
+        """Delegate a read-only proposal to the deterministic M1 monitor.
+
+        Pythia supplies neither evidence signatures nor policy decisions here.
+        The monitor verifies pinned sources and enforces the static policy; this
+        method cannot approve, reserve, sign, broadcast, or settle a proposal.
+        """
+        if not hasattr(monitor, "propose_from_sources"):
+            raise TypeError("M1 deterministic settlement monitor required")
+        return monitor.propose_from_sources(
+            candidate, evidence_sources,
+            circuit_breaker=circuit_breaker, now=now,
+        )
+
     def _load_state(self):
         """Load previous node state"""
         if self.node_state_path.exists():

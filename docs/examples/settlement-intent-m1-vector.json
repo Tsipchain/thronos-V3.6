@@ -1,0 +1,129 @@
+{
+  "canonicalization": "UTF-8 JSON, sorted keys, compact separators, ASCII escaping, no NaN or Infinity.",
+  "description": "Synthetic public-only Ed25519 evidence verification vector. Private test seeds are intentionally omitted.",
+  "expected_intent": {
+    "accounting_domain": "earn-btc-payable-regtest",
+    "change_sats": 874500,
+    "change_script_hex": "00142222222222222222222222222222222222222222",
+    "destination_script_hex": "00141111111111111111111111111111111111111111",
+    "fee_sats": 500,
+    "input_amount_sats": 1000000,
+    "input_outpoint": {
+      "txid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "vout": 0
+    },
+    "max_fee_sats": 1000,
+    "network": "regtest",
+    "payout_sats": 125000,
+    "reserve_domain": "earn-btc-reserve-regtest",
+    "service_id": "earn-btc-cashout-regtest"
+  },
+  "expected_intent_hash": "46040517bda1fc633792ae1868955169b18b739e7ae7ed31ba25e5933bb3916e",
+  "sources": [
+    {
+      "envelope": {
+        "expires_at": 1800000030,
+        "key_id": "observer-key-1",
+        "network": "regtest",
+        "observed_at": 1800000000,
+        "payload": {
+          "accounting": {
+            "domain_id": "earn-btc-payable-regtest",
+            "observed_tip_hash": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+            "payable_sats": 500000,
+            "reserved_sats": 0,
+            "version": 1
+          },
+          "chain": {
+            "anchor_hash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "anchor_height": 136,
+            "tip_hash": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+            "tip_height": 137
+          },
+          "network": "regtest",
+          "outpoint": {
+            "amount_sats": 1000000,
+            "block_hash": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "block_height": 132,
+            "confirmations": 6,
+            "txid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "vout": 0
+          },
+          "reserve": {
+            "confirmed_sats": 1000000,
+            "domain_id": "earn-btc-reserve-regtest",
+            "observed_tip_hash": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+            "reserved_sats": 0
+          },
+          "service_id": "earn-btc-cashout-regtest"
+        },
+        "previous_digest": "0000000000000000000000000000000000000000000000000000000000000000",
+        "schema": "thronos/settlement-evidence/v0.5.6.0-m1",
+        "sequence": 1,
+        "service_id": "earn-btc-cashout-regtest",
+        "signature_b64": "t35bR1p30aOT5rsS/ht77UxUlxe+/22OcIFJsGqOM3C+DLfKqV/Kt38lqgStl/NqgOBZ9Sf+HcZLnegmqXRcCg==",
+        "source_id": "observer-1"
+      },
+      "expected_evidence_digest": "8a3b4b179e94bc45e7f2decf1ccfc63cfe8ca9a7a7c334c6abaf1661725e9a2a",
+      "fingerprint_sha256": "aeba85caeee5c90240d8b5de6f1c18b6ba859c4bb86434f8c8b8fc876bd2754d",
+      "independence_domain": "operator-domain-1",
+      "key_id": "observer-key-1",
+      "public_key_b64": "myTi8Z0NSfxbO332OiyZvWNtkByFPeUw3Z+AQBOXFVY=",
+      "signing_bytes_b64": "eyJleHBpcmVzX2F0IjoxODAwMDAwMDMwLCJrZXlfaWQiOiJvYnNlcnZlci1rZXktMSIsIm5ldHdvcmsiOiJyZWd0ZXN0Iiwib2JzZXJ2ZWRfYXQiOjE4MDAwMDAwMDAsInBheWxvYWQiOnsiYWNjb3VudGluZyI6eyJkb21haW5faWQiOiJlYXJuLWJ0Yy1wYXlhYmxlLXJlZ3Rlc3QiLCJvYnNlcnZlZF90aXBfaGFzaCI6ImRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGQiLCJwYXlhYmxlX3NhdHMiOjUwMDAwMCwicmVzZXJ2ZWRfc2F0cyI6MCwidmVyc2lvbiI6MX0sImNoYWluIjp7ImFuY2hvcl9oYXNoIjoiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYiIsImFuY2hvcl9oZWlnaHQiOjEzNiwidGlwX2hhc2giOiJkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkIiwidGlwX2hlaWdodCI6MTM3fSwibmV0d29yayI6InJlZ3Rlc3QiLCJvdXRwb2ludCI6eyJhbW91bnRfc2F0cyI6MTAwMDAwMCwiYmxvY2tfaGFzaCI6ImNjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2MiLCJibG9ja19oZWlnaHQiOjEzMiwiY29uZmlybWF0aW9ucyI6NiwidHhpZCI6ImFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWEiLCJ2b3V0IjowfSwicmVzZXJ2ZSI6eyJjb25maXJtZWRfc2F0cyI6MTAwMDAwMCwiZG9tYWluX2lkIjoiZWFybi1idGMtcmVzZXJ2ZS1yZWd0ZXN0Iiwib2JzZXJ2ZWRfdGlwX2hhc2giOiJkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkIiwicmVzZXJ2ZWRfc2F0cyI6MH0sInNlcnZpY2VfaWQiOiJlYXJuLWJ0Yy1jYXNob3V0LXJlZ3Rlc3QifSwicHJldmlvdXNfZGlnZXN0IjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMCIsInNjaGVtYSI6InRocm9ub3Mvc2V0dGxlbWVudC1ldmlkZW5jZS92MC41LjYuMC1tMSIsInNlcXVlbmNlIjoxLCJzZXJ2aWNlX2lkIjoiZWFybi1idGMtY2FzaG91dC1yZWd0ZXN0Iiwic291cmNlX2lkIjoib2JzZXJ2ZXItMSJ9",
+      "source_id": "observer-1"
+    },
+    {
+      "envelope": {
+        "expires_at": 1800000030,
+        "key_id": "observer-key-2",
+        "network": "regtest",
+        "observed_at": 1800000000,
+        "payload": {
+          "accounting": {
+            "domain_id": "earn-btc-payable-regtest",
+            "observed_tip_hash": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+            "payable_sats": 500000,
+            "reserved_sats": 0,
+            "version": 1
+          },
+          "chain": {
+            "anchor_hash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "anchor_height": 136,
+            "tip_hash": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+            "tip_height": 137
+          },
+          "network": "regtest",
+          "outpoint": {
+            "amount_sats": 1000000,
+            "block_hash": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "block_height": 132,
+            "confirmations": 6,
+            "txid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "vout": 0
+          },
+          "reserve": {
+            "confirmed_sats": 1000000,
+            "domain_id": "earn-btc-reserve-regtest",
+            "observed_tip_hash": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+            "reserved_sats": 0
+          },
+          "service_id": "earn-btc-cashout-regtest"
+        },
+        "previous_digest": "0000000000000000000000000000000000000000000000000000000000000000",
+        "schema": "thronos/settlement-evidence/v0.5.6.0-m1",
+        "sequence": 1,
+        "service_id": "earn-btc-cashout-regtest",
+        "signature_b64": "zM0Z79FONFpwf5WI2CBYHjPcbdVdb6zGDJuD1dEHQoyavguEhtVvhfSa4CY9llI0JXmiCi6XeOzW4KvXyczoDQ==",
+        "source_id": "observer-2"
+      },
+      "expected_evidence_digest": "43b578b09c4ea39a26455588eedbdfa1e7f279bbb62221c1d9058d2dff24626d",
+      "fingerprint_sha256": "84de5f77baf13576c309f9991fcd59a5c484299d0afcb3c12231a3f93c665193",
+      "independence_domain": "operator-domain-2",
+      "key_id": "observer-key-2",
+      "public_key_b64": "E/cZYeEYCukqO/sNGjz5W+TfViaI7pRtfmY3UupJuic=",
+      "signing_bytes_b64": "eyJleHBpcmVzX2F0IjoxODAwMDAwMDMwLCJrZXlfaWQiOiJvYnNlcnZlci1rZXktMiIsIm5ldHdvcmsiOiJyZWd0ZXN0Iiwib2JzZXJ2ZWRfYXQiOjE4MDAwMDAwMDAsInBheWxvYWQiOnsiYWNjb3VudGluZyI6eyJkb21haW5faWQiOiJlYXJuLWJ0Yy1wYXlhYmxlLXJlZ3Rlc3QiLCJvYnNlcnZlZF90aXBfaGFzaCI6ImRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGQiLCJwYXlhYmxlX3NhdHMiOjUwMDAwMCwicmVzZXJ2ZWRfc2F0cyI6MCwidmVyc2lvbiI6MX0sImNoYWluIjp7ImFuY2hvcl9oYXNoIjoiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYiIsImFuY2hvcl9oZWlnaHQiOjEzNiwidGlwX2hhc2giOiJkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkIiwidGlwX2hlaWdodCI6MTM3fSwibmV0d29yayI6InJlZ3Rlc3QiLCJvdXRwb2ludCI6eyJhbW91bnRfc2F0cyI6MTAwMDAwMCwiYmxvY2tfaGFzaCI6ImNjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2MiLCJibG9ja19oZWlnaHQiOjEzMiwiY29uZmlybWF0aW9ucyI6NiwidHhpZCI6ImFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWEiLCJ2b3V0IjowfSwicmVzZXJ2ZSI6eyJjb25maXJtZWRfc2F0cyI6MTAwMDAwMCwiZG9tYWluX2lkIjoiZWFybi1idGMtcmVzZXJ2ZS1yZWd0ZXN0Iiwib2JzZXJ2ZWRfdGlwX2hhc2giOiJkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkIiwicmVzZXJ2ZWRfc2F0cyI6MH0sInNlcnZpY2VfaWQiOiJlYXJuLWJ0Yy1jYXNob3V0LXJlZ3Rlc3QifSwicHJldmlvdXNfZGlnZXN0IjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMCIsInNjaGVtYSI6InRocm9ub3Mvc2V0dGxlbWVudC1ldmlkZW5jZS92MC41LjYuMC1tMSIsInNlcXVlbmNlIjoxLCJzZXJ2aWNlX2lkIjoiZWFybi1idGMtY2FzaG91dC1yZWd0ZXN0Iiwic291cmNlX2lkIjoib2JzZXJ2ZXItMiJ9",
+      "source_id": "observer-2"
+    }
+  ],
+  "vector_version": "1"
+}

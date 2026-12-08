@@ -152,8 +152,136 @@ class BtcObserverStore:
                     key TEXT PRIMARY KEY,
                     value INTEGER NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS btc_m1_evidence_cursor (
+                    source_id TEXT PRIMARY KEY,
+                    sequence INTEGER NOT NULL CHECK(sequence > 0),
+                    evidence_digest TEXT NOT NULL CHECK(length(evidence_digest) = 64),
+                    proposal_hash TEXT NOT NULL CHECK(length(proposal_hash) = 64),
+                    tip_height INTEGER NOT NULL CHECK(tip_height >= 0),
+                    tip_hash TEXT NOT NULL CHECK(length(tip_hash) = 64),
+                    anchor_height INTEGER NOT NULL CHECK(anchor_height >= 0),
+                    anchor_hash TEXT NOT NULL CHECK(length(anchor_hash) = 64),
+                    observed_at INTEGER NOT NULL CHECK(observed_at > 0)
+                );
+                CREATE TABLE IF NOT EXISTS btc_m1_settlement_proposals (
+                    proposal_hash TEXT PRIMARY KEY CHECK(length(proposal_hash) = 64),
+                    intent_hash TEXT NOT NULL CHECK(length(intent_hash) = 64),
+                    evidence_bundle_hash TEXT NOT NULL CHECK(length(evidence_bundle_hash) = 64),
+                    payload_json TEXT NOT NULL,
+                    created_at INTEGER NOT NULL CHECK(created_at > 0)
+                );
+                CREATE TRIGGER IF NOT EXISTS btc_m1_proposal_no_update
+                    BEFORE UPDATE ON btc_m1_settlement_proposals
+                    BEGIN SELECT RAISE(ABORT, 'm1_proposal_immutable'); END;
+                CREATE TRIGGER IF NOT EXISTS btc_m1_proposal_no_delete
+                    BEFORE DELETE ON btc_m1_settlement_proposals
+                    BEGIN SELECT RAISE(ABORT, 'm1_proposal_immutable'); END;
                 """
             )
+
+    def m1_evidence_cursor(self, source_id: str) -> dict[str, Any] | None:
+        """Return the last verified M1 source checkpoint, if one exists."""
+        source_id = _text(source_id, "invalid_m1_evidence_source", 96)
+        with self._connect() as con:
+            row = con.execute(
+                "SELECT * FROM btc_m1_evidence_cursor WHERE source_id=?", (source_id,)
+            ).fetchone()
+        return dict(row) if row else None
+
+    def all_m1_evidence_cursors(self) -> list[dict[str, Any]]:
+        with self._connect() as con:
+            rows = con.execute(
+                "SELECT * FROM btc_m1_evidence_cursor ORDER BY source_id"
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def commit_m1_settlement_proposal(
+        self, advances: list[Mapping[str, Any]], proposal: Mapping[str, Any]
+    ) -> None:
+        """Atomically compare-and-advance evidence cursors and append a proposal.
+
+        This is a local CAS, not an independent rollback witness. M2 must bind
+        this state to the separately administered v0550 witness before any
+        authorization, reservation, or signing claim can be made.
+        """
+        required = {
+            "proposal_hash", "intent_hash", "evidence_bundle_hash", "payload_json", "created_at"
+        }
+        if set(proposal) != required:
+            raise BtcObserverError("invalid_m1_settlement_proposal")
+        if not advances:
+            raise BtcObserverError("missing_m1_evidence_cursor_advance")
+        with self._connect() as con:
+            con.execute("BEGIN IMMEDIATE")
+            try:
+                for advance in advances:
+                    source_id = _text(advance["source_id"], "invalid_m1_evidence_source", 96)
+                    row = con.execute(
+                        "SELECT sequence, evidence_digest, proposal_hash FROM btc_m1_evidence_cursor WHERE source_id=?",
+                        (source_id,),
+                    ).fetchone()
+                    expected_sequence = advance["expected_sequence"]
+                    expected_digest = advance["expected_digest"]
+                    expected_proposal_hash = advance["expected_proposal_hash"]
+                    if row is None:
+                        if (expected_sequence is not None or expected_digest is not None
+                                or expected_proposal_hash is not None):
+                            raise BtcObserverError("m1_evidence_cursor_cas_conflict")
+                    elif (expected_sequence is None or expected_digest is None
+                          or expected_proposal_hash is None
+                          or int(row["sequence"]) != int(expected_sequence)
+                          or str(row["evidence_digest"]) != str(expected_digest)
+                          or str(row["proposal_hash"]) != str(expected_proposal_hash)):
+                        raise BtcObserverError("m1_evidence_cursor_cas_conflict")
+
+                for advance in advances:
+                    con.execute(
+                        """INSERT INTO btc_m1_evidence_cursor
+                               (source_id, sequence, evidence_digest, proposal_hash, tip_height, tip_hash,
+                                anchor_height, anchor_hash, observed_at)
+                           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                           ON CONFLICT(source_id) DO UPDATE SET
+                               sequence=excluded.sequence,
+                               evidence_digest=excluded.evidence_digest,
+                               proposal_hash=excluded.proposal_hash,
+                               tip_height=excluded.tip_height,
+                               tip_hash=excluded.tip_hash,
+                               anchor_height=excluded.anchor_height,
+                               anchor_hash=excluded.anchor_hash,
+                               observed_at=excluded.observed_at""",
+                        (advance["source_id"], advance["sequence"], advance["evidence_digest"],
+                         proposal["proposal_hash"],
+                         advance["tip_height"], advance["tip_hash"], advance["anchor_height"],
+                         advance["anchor_hash"], advance["observed_at"]),
+                    )
+                con.execute(
+                    """INSERT INTO btc_m1_settlement_proposals
+                           (proposal_hash, intent_hash, evidence_bundle_hash, payload_json, created_at)
+                       VALUES (?, ?, ?, ?, ?)""",
+                    (proposal["proposal_hash"], proposal["intent_hash"],
+                     proposal["evidence_bundle_hash"], proposal["payload_json"],
+                     proposal["created_at"]),
+                )
+                con.commit()
+            except Exception:
+                con.rollback()
+                raise
+
+    def get_m1_settlement_proposal(self, proposal_hash: str) -> dict[str, Any] | None:
+        proposal_hash = _hash256(proposal_hash, "invalid_m1_proposal_hash")
+        with self._connect() as con:
+            row = con.execute(
+                "SELECT * FROM btc_m1_settlement_proposals WHERE proposal_hash=?",
+                (proposal_hash,),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def latest_m1_settlement_proposal(self) -> dict[str, Any] | None:
+        with self._connect() as con:
+            row = con.execute(
+                "SELECT * FROM btc_m1_settlement_proposals ORDER BY rowid DESC LIMIT 1"
+            ).fetchone()
+        return dict(row) if row else None
 
     @staticmethod
     def _row(row: sqlite3.Row) -> ObservedDeposit:

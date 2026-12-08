@@ -1,0 +1,63 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://thronoschain.org/schemas/settlement-intent-proposal-m1.schema.json",
+  "title": "THRONOS M1 immutable settlement intent proposal",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "proposal_state", "intent_hash", "policy_id", "policy_version", "service_id", "network", "reserve_domain", "accounting_domain", "evidence_bundle_hash", "evidence_sources", "tip_height", "tip_hash", "source_checkpoints", "created_at", "intent", "authorization_grant", "reservation", "execution"],
+  "properties": {
+    "schema": {"const": "thronos/settlement-intent-proposal/v0.5.6.0-m1"},
+    "proposal_state": {"const": "proposed_only"},
+    "intent_hash": {"$ref": "#/$defs/sha256"},
+    "policy_id": {"type": "string"},
+    "policy_version": {"type": "string"},
+    "service_id": {"type": "string"},
+    "network": {"const": "regtest"},
+    "reserve_domain": {"type": "string"},
+    "accounting_domain": {"type": "string", "not": {"const": ""}},
+    "evidence_bundle_hash": {"$ref": "#/$defs/sha256"},
+    "evidence_sources": {"type": "array", "minItems": 2, "uniqueItems": true, "items": {"type": "string"}},
+    "tip_height": {"type": "integer", "minimum": 0},
+    "tip_hash": {"$ref": "#/$defs/sha256"},
+    "source_checkpoints": {
+      "type": "array", "minItems": 2, "items": {
+        "type": "object", "additionalProperties": false,
+        "required": ["source_id", "expected_sequence", "expected_digest", "expected_proposal_hash", "sequence", "evidence_digest", "tip_height", "tip_hash", "anchor_height", "anchor_hash", "observed_at"],
+        "properties": {
+          "source_id": {"type": "string"},
+          "expected_sequence": {"type": ["integer", "null"], "minimum": 1},
+          "expected_digest": {"type": ["string", "null"], "pattern": "^[0-9a-f]{64}$"},
+          "expected_proposal_hash": {"type": ["string", "null"], "pattern": "^[0-9a-f]{64}$"},
+          "sequence": {"type": "integer", "minimum": 1},
+          "evidence_digest": {"$ref": "#/$defs/sha256"},
+          "tip_height": {"type": "integer", "minimum": 0},
+          "tip_hash": {"$ref": "#/$defs/sha256"},
+          "anchor_height": {"type": "integer", "minimum": 0},
+          "anchor_hash": {"$ref": "#/$defs/sha256"},
+          "observed_at": {"type": "integer", "minimum": 1}
+        }
+      }
+    },
+    "created_at": {"type": "integer", "minimum": 1},
+    "intent": {
+      "type": "object", "additionalProperties": false,
+      "required": ["service_id", "network", "reserve_domain", "accounting_domain", "input_outpoint", "input_amount_sats", "payout_sats", "change_sats", "fee_sats", "max_fee_sats", "destination_script_hex", "change_script_hex"],
+      "properties": {
+        "service_id": {"type": "string"}, "network": {"const": "regtest"},
+        "reserve_domain": {"type": "string"}, "accounting_domain": {"type": "string"},
+        "input_outpoint": {"type": "object", "additionalProperties": false, "required": ["txid", "vout"], "properties": {"txid": {"$ref": "#/$defs/sha256"}, "vout": {"type": "integer", "minimum": 0}}},
+        "input_amount_sats": {"type": "integer", "minimum": 1},
+        "payout_sats": {"type": "integer", "minimum": 1},
+        "change_sats": {"type": "integer", "minimum": 0},
+        "fee_sats": {"type": "integer", "minimum": 0},
+        "max_fee_sats": {"type": "integer", "minimum": 0},
+        "destination_script_hex": {"type": "string", "pattern": "^(?:[0-9a-f]{2})+$"},
+        "change_script_hex": {"type": "string", "pattern": "^(?:[0-9a-f]{2})+$"}
+      }
+    },
+    "authorization_grant": {"type": "null"},
+    "reservation": {"type": "null"},
+    "execution": {"type": "null"}
+  },
+  "$defs": {"sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"}}
+}

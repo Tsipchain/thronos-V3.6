@@ -44,6 +44,7 @@ function Restore-One([string]$Target, [string]$Backup, $Record) {
     Set-Acl -LiteralPath $temp -AclObject $acl
     [IO.File]::SetAttributes($temp, [IO.FileAttributes][int]$Record.Attributes)
     Replace-Atomically $temp $Target
+    Set-Acl -LiteralPath $Target -AclObject $acl
     if ((Get-Sha256 $Target) -ne [string]$Record.OriginalSha256) { throw "Restored file hash mismatch: $Target" }
     if ((Get-Acl -LiteralPath $Target).Sddl -ne [string]$Record.AclSddl) { throw "Restored ACL mismatch: $Target" }
   } finally {

@@ -60,6 +60,7 @@ function Restore-One([string]$Target, [string]$Backup, $Record) {
     $acl.SetSecurityDescriptorSddlForm([string]$Record.AclSddl)
     Set-Acl -LiteralPath $temp -AclObject $acl
     Replace-Atomically $temp $Target
+    Set-Acl -LiteralPath $Target -AclObject $acl
     [IO.File]::SetAttributes($Target, [IO.FileAttributes][int]$Record.Attributes)
     if ((Get-Sha256 $Target) -ne [string]$Record.OriginalSha256) {
       throw "Restored file hash mismatch: $Target"
@@ -149,6 +150,7 @@ try {
       Set-Acl -LiteralPath $temp -AclObject $acl
       [IO.File]::SetLastWriteTimeUtc($temp, [DateTime]::UtcNow.AddSeconds(3))
       Replace-Atomically $temp $target
+      Set-Acl -LiteralPath $target -AclObject $acl
       [IO.File]::SetAttributes($target, [IO.FileAttributes][int]$record.Attributes)
       if ((Get-Sha256 $target) -ne $record.UpdatedSha256) { throw "Updated module checksum mismatch: $($record.Path)" }
       if ((Get-Acl -LiteralPath $target).Sddl -ne $record.AclSddl) { throw "Module ACL changed during replacement: $($record.Path)" }

@@ -10,16 +10,17 @@ import sys
 import warnings
 from pathlib import Path
 
+from .bitcoin import verify_signed_raw
 from .journal import DurableJournal
 from .registry import (ROLE_IDENTITIES, assert_private_matches, import_public_registry_zip, key_for_role,
                        load_current_pinned_registry, load_historical_pinned_registry, load_pinned_registry,
                        registry_release)
 from .security import ContractError, canonical_json, strict_json, utc_now
-from .protocol import intent_hash, verify_bundle
+from .protocol import intent_hash, verify_bundle, verify_signed_receipt
 from .workflow import (broadcast_transaction, create_operator_approval, import_events, issue_authority_bundle,
                        load_json, make_journal, make_registry, make_witness, private_key_for_role,
                        reconcile_transaction, recover_signing, sign_psbt, write_json_atomic)
-from .witness import SQLiteWitness, build_genesis, serve_witness
+from .witness import SQLiteWitness, build_genesis, read_checkpoint_readonly, serve_witness
 from .bootstrap import (FRESH_AUTHORITY_ID, create_fresh_genesis_authorization,
                         fresh_genesis_checkpoint, verify_fresh_genesis_authorization)
 
@@ -334,10 +335,32 @@ def command_broadcast(args) -> None:
     _check_flags()
     if not args.enable_regtest: raise ContractError("REGTEST_GATE_REQUIRED", "real broadcast operation requires --enable-regtest")
     config = load_json(args.config); registry = make_registry(config); bundle = load_json(args.bundle); receipt = load_json(args.receipt)
-    key = _role_key(config, registry, "authority", "authority_private_key_file")
-    typed = _type_confirmation(f"Windows Core testmempoolaccept runs first. Type exactly 'BROADCAST REGTEST {bundle['intent']['unsigned_txid']}': ")
+    witness_database = config.get("witness_database")
+    if not witness_database: raise ContractError("WITNESS_DATABASE_PATH_MISSING", "Windows broadcaster must pin its existing independent witness database")
+    witness_checkpoint = read_checkpoint_readonly(witness_database)
+    intent = _verified_cli_intent(config, registry, bundle, allow_expired=True)
+    verify_signed_receipt(receipt, registry, bundle)
     raw_tx = Path(args.signed_tx).read_bytes()
-    result = broadcast_transaction(config, bundle, receipt, raw_tx, key, registry, explicit_confirmation=typed, outbox_path=args.outbox)
+    raw_meta = verify_signed_raw(raw_tx, intent)
+    if receipt.get("raw_tx_sha256") != raw_meta["raw_tx_sha256"]:
+        raise ContractError("RECEIPT_RAW_TX_MISMATCH", "receipt does not bind supplied signed transaction")
+    print("\nReview the verified signed Regtest transaction before continuing:")
+    print(f"  authority domain: {config.get('authority_id', 'unspecified legacy domain')}")
+    print(f"  input: {intent['input_outpoint']['txid']}:{intent['input_outpoint']['vout']} ({intent['input_amount_sat']} sats)")
+    print(f"  destination: {intent['destination_address']} — {intent['payout_sat']} sats")
+    print(f"  change: {intent['change_address']} — {intent['change_amount_sat']} sats")
+    print(f"  fee: {intent['fee_sat']} sats (maximum {intent['max_fee_sat']} sats)")
+    print(f"  unsigned txid: {intent['unsigned_txid']}")
+    print(f"  raw transaction SHA256: {raw_meta['raw_tx_sha256']}")
+    print(f"  reserve: {intent['reserve_sat']} sats in {intent['reserve_domain']}; fence {intent['fence_token']}")
+    print(f"  witness: epoch {witness_checkpoint.get('epoch')} / sequence {witness_checkpoint.get('sequence')} / {witness_checkpoint.get('status')}")
+    typed = _type_confirmation(
+        f"Review the signed transaction. Core will run testmempoolaccept before any send. "
+        f"Type exactly 'BROADCAST REGTEST {intent['unsigned_txid']}': "
+    )
+    key = _role_key(config, registry, "authority", "authority_private_key_file")
+    result = broadcast_transaction(config, bundle, receipt, raw_tx, key, registry, explicit_confirmation=typed,
+                                   witness_checkpoint=witness_checkpoint, outbox_path=args.outbox)
     print(json.dumps(result, indent=2))
 
 

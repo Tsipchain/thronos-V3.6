@@ -1,0 +1,148 @@
+param(
+  [Parameter(Mandatory = $true)][string]$BundleRoot,
+  [string]$InstallRoot = "$env:LOCALAPPDATA\Programs\ThronosRegtestSettlement"
+)
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version 2.0
+
+$Allowed = @(
+  'thronos_regtest_settlement/cli.py',
+  'thronos_regtest_settlement/witness.py',
+  'thronos_regtest_settlement/workflow.py'
+)
+
+function Get-Sha256([string]$Path) {
+  return (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
+}
+
+function Assert-NoReparse([string]$Path) {
+  $full = [IO.Path]::GetFullPath($Path)
+  $root = [IO.Path]::GetPathRoot($full)
+  $current = $root
+  $tail = $full.Substring($root.Length)
+  foreach ($part in $tail.Split([char]'\', [StringSplitOptions]::RemoveEmptyEntries)) {
+    $current = Join-Path $current $part
+    if (Test-Path -LiteralPath $current) {
+      $item = Get-Item -LiteralPath $current -Force
+      if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+        throw "Refusing a reparse point in the install or package path: $current"
+      }
+    }
+  }
+}
+
+function Restore-One([string]$Target, [string]$Backup, $Record) {
+  $temp = Join-Path (Split-Path -Parent $Target) ('.p1r3-restore-' + [Guid]::NewGuid().ToString('N'))
+  try {
+    [IO.File]::Copy($Backup, $temp, $false)
+    $acl = New-Object System.Security.AccessControl.FileSecurity
+    $acl.SetSecurityDescriptorSddlForm([string]$Record.AclSddl)
+    Set-Acl -LiteralPath $temp -AclObject $acl
+    [IO.File]::Replace($temp, $Target, $null, $true)
+    [IO.File]::SetAttributes($Target, [IO.FileAttributes][int]$Record.Attributes)
+    if ((Get-Sha256 $Target) -ne [string]$Record.OriginalSha256) {
+      throw "Restored file hash mismatch: $Target"
+    }
+    $actualSddl = (Get-Acl -LiteralPath $Target).Sddl
+    if ($actualSddl -ne [string]$Record.AclSddl) { throw "Restored ACL mismatch: $Target" }
+  } finally {
+    if (Test-Path -LiteralPath $temp) { Remove-Item -LiteralPath $temp -Force }
+  }
+}
+
+$bundle = (Resolve-Path -LiteralPath $BundleRoot).Path
+$install = [IO.Path]::GetFullPath($InstallRoot)
+$packageRoot = Join-Path $install 'package-v0.5.5.0'
+$moduleRoot = Join-Path $packageRoot 'thronos_regtest_settlement'
+$python = Join-Path $install '.venv\Scripts\python.exe'
+$backupRoot = Join-Path $install 'p1-r3-rollback'
+$manifest = Join-Path $bundle 'SHA256SUMS'
+
+Assert-NoReparse $bundle
+Assert-NoReparse $install
+if (-not (Test-Path -LiteralPath $manifest -PathType Leaf)) { throw 'Package SHA256SUMS is missing.' }
+if (-not (Test-Path -LiteralPath $python -PathType Leaf)) { throw 'Existing v0.5.5.0 virtual environment is missing.' }
+if (-not (Test-Path -LiteralPath $moduleRoot -PathType Container)) { throw 'Existing v0.5.5.0 module directory is missing.' }
+if (Test-Path -LiteralPath $backupRoot) { throw "Rollback directory already exists; preserve and inspect it: $backupRoot" }
+
+$entries = @{}
+foreach ($line in Get-Content -LiteralPath $manifest) {
+  if ($line -notmatch '^([0-9a-f]{64})  ([A-Za-z0-9_./-]+)$') { throw 'Malformed SHA256SUMS row.' }
+  $relative = $Matches[2]
+  if ($Allowed -notcontains $relative -or $entries.ContainsKey($relative)) { throw "Unexpected or duplicate package file: $relative" }
+  $source = Join-Path $bundle ($relative.Replace('/', '\'))
+  Assert-NoReparse $source
+  if (-not (Test-Path -LiteralPath $source -PathType Leaf)) { throw "Package source is missing: $relative" }
+  if ((Get-Sha256 $source) -ne $Matches[1]) { throw "Package source checksum mismatch: $relative" }
+  $entries[$relative] = $source
+}
+if ($entries.Count -ne $Allowed.Count) { throw 'Package does not contain the exact three-module update set.' }
+
+$records = @()
+foreach ($relative in $Allowed) {
+  $target = Join-Path $packageRoot ($relative.Replace('/', '\'))
+  Assert-NoReparse $target
+  if (-not (Test-Path -LiteralPath $target -PathType Leaf)) { throw "Installed module is missing: $relative" }
+  $item = Get-Item -LiteralPath $target -Force
+  $records += [pscustomobject]@{
+    Path = $relative
+    OriginalSha256 = (Get-Sha256 $target)
+    UpdatedSha256 = (Get-Sha256 $entries[$relative])
+    AclSddl = (Get-Acl -LiteralPath $target).Sddl
+    Attributes = [int]$item.Attributes
+  }
+}
+
+New-Item -ItemType Directory -Path $backupRoot | Out-Null
+try {
+  foreach ($record in $records) {
+    $backup = Join-Path $backupRoot ($record.Path.Replace('/', '\') + '.before')
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $backup) | Out-Null
+    $target = Join-Path $packageRoot ($record.Path.Replace('/', '\'))
+    [IO.File]::Copy($target, $backup, $false)
+    if ((Get-Sha256 $backup) -ne $record.OriginalSha256) { throw "Backup checksum mismatch: $($record.Path)" }
+  }
+  $records | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $backupRoot 'rollback.json') -Encoding UTF8
+
+  foreach ($record in $records) {
+    $target = Join-Path $packageRoot ($record.Path.Replace('/', '\'))
+    $temp = Join-Path (Split-Path -Parent $target) ('.p1r3-stage-' + [Guid]::NewGuid().ToString('N'))
+    try {
+      [IO.File]::Copy($entries[$record.Path], $temp, $false)
+      $acl = New-Object System.Security.AccessControl.FileSecurity
+      $acl.SetSecurityDescriptorSddlForm([string]$record.AclSddl)
+      Set-Acl -LiteralPath $temp -AclObject $acl
+      [IO.File]::SetLastWriteTimeUtc($temp, [DateTime]::UtcNow.AddSeconds(3))
+      [IO.File]::Replace($temp, $target, $null, $true)
+      [IO.File]::SetAttributes($target, [IO.FileAttributes][int]$record.Attributes)
+      if ((Get-Sha256 $target) -ne $record.UpdatedSha256) { throw "Updated module checksum mismatch: $($record.Path)" }
+      if ((Get-Acl -LiteralPath $target).Sddl -ne $record.AclSddl) { throw "Module ACL changed during replacement: $($record.Path)" }
+    } finally {
+      if (Test-Path -LiteralPath $temp) { Remove-Item -LiteralPath $temp -Force }
+    }
+  }
+
+  $oldPythonPath = $env:PYTHONPATH
+  try {
+    $env:PYTHONPATH = $packageRoot
+    & $python -c 'from thronos_regtest_settlement import cli, witness, workflow; assert hasattr(witness, "read_checkpoint_readonly"); assert callable(workflow.broadcast_transaction); assert callable(cli.command_broadcast)'
+    if ($LASTEXITCODE -ne 0) { throw 'Updated settlement modules failed the existing-venv import smoke test.' }
+  } finally { $env:PYTHONPATH = $oldPythonPath }
+  Write-Host "P1-R3 modules atomically updated under $moduleRoot"
+  Write-Host "Rollback data and SHA256-checked originals: $backupRoot"
+  Write-Host 'The update did not access the witness database or transaction artifacts.'
+} catch {
+  $rollback = Join-Path $backupRoot 'rollback.json'
+  if (Test-Path -LiteralPath $rollback) {
+    $saved = @(Get-Content -LiteralPath $rollback -Raw | ConvertFrom-Json)
+    [array]::Reverse($saved)
+    foreach ($record in $saved) {
+      $target = Join-Path $packageRoot ($record.Path.Replace('/', '\'))
+      $backup = Join-Path $backupRoot ($record.Path.Replace('/', '\') + '.before')
+      if ((Test-Path -LiteralPath $target) -and (Test-Path -LiteralPath $backup) -and (Get-Sha256 $backup) -eq $record.OriginalSha256) {
+        if ((Get-Sha256 $target) -eq $record.UpdatedSha256) { Restore-One $target $backup $record }
+      }
+    }
+  }
+  throw
+}

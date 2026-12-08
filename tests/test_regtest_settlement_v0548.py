@@ -247,7 +247,8 @@ def test_complete_synthetic_sign_broadcast_six_confirmation_and_settlement(tmp_p
     assert receipt["raw_tx_sha256"] == hashlib.sha256(core.signed_raw).hexdigest()
     outbox = tmp_path / "windows-outbox.json"
     broadcast = workflow.broadcast_transaction(config, bundle, receipt, core.signed_raw, keys["authority"], registry,
-        explicit_confirmation=f"BROADCAST REGTEST {bundle['intent']['unsigned_txid']}", outbox_path=outbox)
+        explicit_confirmation=f"BROADCAST REGTEST {bundle['intent']['unsigned_txid']}",
+        witness_checkpoint=witness.read(), outbox_path=outbox)
     assert broadcast["status"] == "broadcast" and core.sent
     applied = workflow.import_events(config, outbox, registry, witness)
     assert applied[0]["event_state"] == "broadcast"

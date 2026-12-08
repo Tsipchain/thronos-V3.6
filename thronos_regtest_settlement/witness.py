@@ -205,6 +205,28 @@ class SQLiteWitness:
                 raise
 
 
+def read_checkpoint_readonly(path: str | Path) -> dict[str, Any]:
+    """Read an existing Windows witness checkpoint without creating or changing state."""
+    witness_path = Path(path)
+    if not witness_path.is_file():
+        raise ContractError("WITNESS_DATABASE_MISSING", "pinned independent witness database is missing")
+    uri = witness_path.resolve().as_uri() + "?mode=ro"
+    try:
+        db = sqlite3.connect(uri, uri=True, timeout=5)
+        try:
+            row = db.execute("SELECT payload_json FROM witness_state WHERE id=1").fetchone()
+        finally:
+            db.close()
+    except sqlite3.Error as exc:
+        raise ContractError("WITNESS_READ_FAILED", "pinned witness checkpoint could not be read without writes") from exc
+    if row is None:
+        raise ContractError("WITNESS_NOT_INITIALIZED", "independent witness checkpoint is missing")
+    checkpoint = strict_json(row[0])
+    if not isinstance(checkpoint, dict):
+        raise ContractError("WITNESS_RESPONSE_INVALID", "independent witness checkpoint is not an object")
+    return checkpoint
+
+
 def build_genesis(authority_id: str, epoch: int = 1) -> dict[str, Any]:
     if epoch != 1:
         raise ContractError("WITNESS_BOOTSTRAP_EPOCH_FORBIDDEN", "only epoch 1 may be initialized; later epochs require a signed rotation certificate")

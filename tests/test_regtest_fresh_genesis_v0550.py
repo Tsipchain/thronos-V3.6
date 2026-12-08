@@ -106,7 +106,8 @@ def test_fresh_genesis_full_synthetic_settlement_flow(tmp_path, monkeypatch):
     outbox = tmp_path / "windows-outbox.json"
     broadcast = workflow.broadcast_transaction(config, bundle, receipt, core.signed_raw,
         keys["authority"], registry,
-        explicit_confirmation=f"BROADCAST REGTEST {bundle['intent']['unsigned_txid']}", outbox_path=outbox)
+        explicit_confirmation=f"BROADCAST REGTEST {bundle['intent']['unsigned_txid']}",
+        witness_checkpoint=witness.read(), outbox_path=outbox)
     assert broadcast["status"] == "broadcast" and core.sent
     assert workflow.import_events(config, outbox, registry, witness)[0]["event_state"] == "broadcast"
     reconciled = workflow.reconcile_transaction(config, bundle, receipt, core.signed_raw,

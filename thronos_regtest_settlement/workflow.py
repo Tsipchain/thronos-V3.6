@@ -13,7 +13,7 @@ from typing import Any, Mapping
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from .bitcoin import BROADCAST_METHODS, SIGNER_METHODS, CoreRpc, verify_core_decoded_psbt, verify_core_state, verify_psbt, verify_signed_raw, verify_signed_stage
-from .journal import DurableJournal
+from .journal import DurableJournal, JOURNAL_DOMAIN
 from .protocol import (approve_intent, issue_grant, make_receipt, make_settlement_event, txid_from_raw,
                        verify_bundle, verify_settlement_event, verify_signed_receipt)
 from .registry import assert_private_matches, key_for_role, load_current_pinned_registry, load_pinned_registry
@@ -243,24 +243,144 @@ def _next_event_version(outbox: Mapping[str, Any], grant_id: str) -> int:
     return max(versions, default=1) + 1  # signer receipt occupies event version 1
 
 
+def _verify_receipt_signing_window(receipt: Mapping[str, Any], bundle: Mapping[str, Any], *, now) -> None:
+    grant = bundle["grant"]
+    issued = parse_time(receipt["issued_at"])
+    grant_start = parse_time(grant["issued_at"])
+    grant_end = parse_time(grant["expires_at"])
+    lease_end = parse_time(grant["lease_expires_at"])
+    if issued < grant_start or issued >= grant_end or issued >= lease_end or issued > now:
+        raise ContractError("SIGNED_RECEIPT_OUTSIDE_GRANT_WINDOW", "receipt does not prove signing within the original active grant and lease interval")
+    expected = {
+        "grant_hash": grant["grant_hash"], "binding_hash": grant["binding_hash"],
+        "authorization_ref": bundle["intent"]["authorization_ref"],
+        "fence_token": grant["fence_token"], "signer_identity": grant["signer_identity"],
+        "signer_key_id": grant["signer_key_id"], "receipt_key_id": grant["receipt_key_id"],
+        "network": "regtest", "unsigned_txid": bundle["intent"]["unsigned_txid"],
+        "signed_txid": bundle["intent"]["unsigned_txid"], "event_state": "signed",
+    }
+    if any(receipt.get(field) != value for field, value in expected.items()):
+        raise ContractError("SIGNED_RECEIPT_BINDING_MISMATCH", "signed receipt does not match the authorized transaction, roles, fence, and network")
+
+
+def _verified_transaction_events(bundle: Mapping[str, Any], receipt: Mapping[str, Any], raw_meta: Mapping[str, Any],
+                                 registry: Mapping[str, Any], outbox: Mapping[str, Any]) -> list[dict[str, Any]]:
+    intent, grant = bundle["intent"], bundle["grant"]
+    matches: list[dict[str, Any]] = []
+    ids: set[str] = set()
+    versions: set[int] = set()
+    for row in outbox["events"]:
+        if not isinstance(row, dict):
+            raise ContractError("OUTBOX_INVALID", "settlement outbox entries must be objects")
+        same_auth = row.get("authorization_ref") == intent["authorization_ref"]
+        same_grant = row.get("grant_hash") == grant["grant_hash"]
+        if not (same_auth or same_grant):
+            continue
+        verify_settlement_event(row, registry)
+        if not (same_auth and same_grant
+                and row.get("binding_hash") == grant["binding_hash"]
+                and row.get("receipt_hash") == receipt["receipt_hash"]
+                and row.get("txid") == raw_meta["txid"]
+                and row.get("raw_tx_sha256") == raw_meta["raw_tx_sha256"]
+                and row.get("fence_token") == grant["fence_token"]
+                and row.get("reserve_domain") == grant["reserve_domain"]):
+            raise ContractError("SETTLEMENT_EVENT_BINDING_MISMATCH", "existing event conflicts with the signed transaction evidence")
+        event_id, version = row["event_id"], int(row["event_version"])
+        if event_id in ids or version in versions:
+            raise ContractError("SETTLEMENT_EVENT_REPLAY_CONFLICT", "outbox has duplicate event IDs or versions for this authorization")
+        ids.add(event_id); versions.add(version); matches.append(dict(row))
+    matches.sort(key=lambda event: int(event["event_version"]))
+    allowed = {"broadcast": {"confirmed", "reconciliation_required"},
+               "reconciliation_required": {"broadcast", "confirmed"},
+               "confirmed": {"reconciliation_required"}}
+    previous_state = None
+    previous_version = 1  # receipt is event version 1
+    for event in matches:
+        if int(event["event_version"]) != previous_version + 1:
+            raise ContractError("SETTLEMENT_EVENT_VERSION_GAP", "outbox settlement versions are not contiguous")
+        if previous_state is None:
+            if event["event_state"] != "broadcast":
+                raise ContractError("SETTLEMENT_EVENT_STATE_INVALID", "first post-signing event must be broadcast")
+        elif event["event_state"] not in allowed[previous_state]:
+            raise ContractError("SETTLEMENT_EVENT_STATE_INVALID", "outbox contains an invalid settlement transition")
+        previous_state = event["event_state"]
+        previous_version = int(event["event_version"])
+    return matches
+
+
+def _verify_broadcast_witness_checkpoint(config: Mapping[str, Any], bundle: Mapping[str, Any], receipt: Mapping[str, Any],
+                                         checkpoint: Mapping[str, Any], registry: Mapping[str, Any],
+                                         events: list[dict[str, Any]]) -> None:
+    if not isinstance(checkpoint, Mapping):
+        raise ContractError("WITNESS_CHECKPOINT_MISSING", "a read-only independent witness checkpoint is required")
+    if (checkpoint.get("profile") != "thronos-independent-regtest-rollback-witness-v0.5.4.8"
+            or checkpoint.get("authority_id") != config["authority_id"]
+            or checkpoint.get("epoch") != int(config.get("epoch", 1))
+            or not isinstance(checkpoint.get("sequence"), int) or checkpoint["sequence"] < 1):
+        raise ContractError("WITNESS_CHECKPOINT_BINDING_INVALID", "witness checkpoint profile, authority, epoch, or sequence is invalid")
+    checkpoint_fields = {key: value for key, value in checkpoint.items() if key != "checkpoint_hash"}
+    if digest_object(JOURNAL_DOMAIN, checkpoint_fields) != checkpoint.get("checkpoint_hash"):
+        raise ContractError("WITNESS_CHECKPOINT_HASH_INVALID", "independent witness checkpoint hash is invalid")
+    grant = bundle["grant"]
+    from .bootstrap import FRESH_AUTHORITY_ID, FRESH_GENESIS_PROFILE
+    if config["authority_id"] == FRESH_AUTHORITY_ID:
+        from .rotation import registry_sha256
+        expected_digest = registry_sha256(registry)
+        if (checkpoint.get("authority_domain_id") != FRESH_AUTHORITY_ID
+                or checkpoint.get("genesis_profile") != FRESH_GENESIS_PROFILE
+                or not checkpoint.get("genesis_id")
+                or checkpoint.get("registry_sha256") != expected_digest
+                or grant.get("authority_domain_id") != FRESH_AUTHORITY_ID
+                or grant.get("registry_sha256") != expected_digest):
+            raise ContractError("WITNESS_GENESIS_BINDING_INVALID", "witness genesis domain and registry do not match the signed grant")
+        minimum_signing_sequence = 5  # genesis binding, reserve, claim, signed-PSBT stage, signed receipt
+    else:
+        minimum_signing_sequence = 4  # legacy genesis, reserve, claim, signed-PSBT stage, signed receipt
+    if checkpoint["sequence"] < minimum_signing_sequence:
+        raise ContractError("WITNESS_CHECKPOINT_ROLLBACK", "witness sequence predates the minimum durable signed-transaction lifecycle")
+    if checkpoint.get("status") == "signed" and checkpoint.get("event_id") == receipt.get("receipt_id"):
+        expected_journal_hash = digest_object(JOURNAL_DOMAIN, {
+            "operation": "signed", "authorization_ref": bundle["intent"]["authorization_ref"],
+            "receipt_hash": receipt["receipt_hash"], "raw_tx_sha256": receipt["raw_tx_sha256"],
+            "previous": checkpoint.get("previous_checkpoint_hash"),
+        })
+        if checkpoint.get("journal_hash") != expected_journal_hash:
+            raise ContractError("DURABLE_SIGNING_EVIDENCE_INVALID", "witness checkpoint does not commit the exact signed receipt and transaction digest")
+        return
+    latest = max(events, key=lambda event: int(event["event_version"]), default=None)
+    if (latest is None or latest.get("event_id") != checkpoint.get("event_id")
+            or latest.get("event_state") != checkpoint.get("status")):
+        raise ContractError("DURABLE_SIGNING_EVIDENCE_MISSING", "witness is no longer at the signing checkpoint and has no matching committed settlement event")
+    expected_journal_hash = digest_object(JOURNAL_DOMAIN, {
+        "operation": latest["event_state"], "event_hash": latest["event_hash"],
+        "previous": checkpoint.get("previous_checkpoint_hash"),
+    })
+    if checkpoint.get("journal_hash") != expected_journal_hash:
+        raise ContractError("WITNESS_EVENT_CHECKPOINT_INVALID", "witness checkpoint does not commit the exact signed settlement event")
+
+
 def broadcast_transaction(config: Mapping[str, Any], bundle: Mapping[str, Any], receipt: Mapping[str, Any], raw_tx: bytes,
                           authority_key: Ed25519PrivateKey, registry: Mapping[str, Any], *, explicit_confirmation: str,
-                          outbox_path: str | Path) -> dict[str, Any]:
+                          witness_checkpoint: Mapping[str, Any], outbox_path: str | Path) -> dict[str, Any]:
     from .security import utc_now
     now = utc_now()
     intent = verify_bundle(bundle, registry, now=now, expected_executor_id=config["single_executor_id"], expected_fence=int(config["fence_token"]),
+                           allow_expired=True,
                            expected_authority_domain_id=config.get("authority_id") if config.get("authority_id") == "thronos-earn-regtest-v0550-fresh" else None)
     verify_signed_receipt(receipt, registry, bundle)
+    _verify_receipt_signing_window(receipt, bundle, now=now)
     raw_meta = verify_signed_raw(raw_tx, intent)
     if receipt["raw_tx_sha256"] != raw_meta["raw_tx_sha256"]:
         raise ContractError("RECEIPT_RAW_TX_MISMATCH", "receipt does not bind supplied signed transaction")
+    outbox = _read_outbox(outbox_path)
+    transaction_events = _verified_transaction_events(bundle, receipt, raw_meta, registry, outbox)
+    _verify_broadcast_witness_checkpoint(config, bundle, receipt, witness_checkpoint, registry, transaction_events)
     authority = key_for_role(registry, "authority", now)
     assert_private_matches(authority_key, authority)
     rpc = make_rpc(config, wallet=None, broadcast=True)
     chain = rpc.call("getblockchaininfo")
     if chain.get("chain") != "regtest": raise ContractError("CORE_NETWORK_MISMATCH", "Windows broadcaster is not on Regtest")
-    outbox = _read_outbox(outbox_path)
-    existing = [e for e in outbox["events"] if e.get("event_state") == "broadcast" and e.get("grant_hash") == bundle["grant"]["grant_hash"]]
+    existing = [e for e in transaction_events if e.get("event_state") == "broadcast"]
     if existing: return {"status": "broadcast", "txid": raw_meta["txid"], "event": existing[-1], "replayed": True}
     already_present = False
     try:
@@ -297,11 +417,15 @@ def reconcile_transaction(config: Mapping[str, Any], bundle: Mapping[str, Any], 
     now = utc_now(); intent = verify_bundle(bundle, registry, now=now,
         expected_executor_id=config["single_executor_id"], expected_fence=int(config["fence_token"]), allow_expired=True,
         expected_authority_domain_id=config.get("authority_id") if config.get("authority_id") == "thronos-earn-regtest-v0550-fresh" else None)
-    verify_signed_receipt(receipt, registry, bundle); evidence = verify_signed_raw(raw_tx, intent)
+    verify_signed_receipt(receipt, registry, bundle); _verify_receipt_signing_window(receipt, bundle, now=now)
+    evidence = verify_signed_raw(raw_tx, intent)
+    if receipt["raw_tx_sha256"] != evidence["raw_tx_sha256"]:
+        raise ContractError("RECEIPT_RAW_TX_MISMATCH", "receipt does not bind supplied signed transaction")
     authority = key_for_role(registry, "authority", now); assert_private_matches(authority_key, authority)
     rpc = make_rpc(config, wallet=None, broadcast=True); chain = rpc.call("getblockchaininfo")
     if chain.get("chain") != "regtest": raise ContractError("CORE_NETWORK_MISMATCH", "Windows reconciler is not on Regtest")
     outbox = _read_outbox(outbox_path)
+    _verified_transaction_events(bundle, receipt, evidence, registry, outbox)
     try:
         returned_raw = bytes.fromhex(rpc.call("getrawtransaction", evidence["txid"], False))
     except ContractError as exc:

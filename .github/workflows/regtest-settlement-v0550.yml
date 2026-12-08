@@ -10,6 +10,7 @@ on:
       - "tests/test_regtest_authority_rotation_v0549.py"
       - "tests/test_regtest_authority_recovery_v0550.py"
       - "tests/test_regtest_fresh_genesis_v0550.py"
+      - "tests/test_regtest_signed_lifecycle_v0550.py"
       - "tests/fixtures/btc_execution_authorization_v0545.py"
       - "tests/fixtures/btc_actual_clock_authorization_v1.py"
       - "tests/test_btc_execution_authorization_v0545.py"
@@ -19,6 +20,7 @@ on:
       - "docs/THRONOS_REGTEST_AUTHORITY_OPERATOR_RECOVERY_V0_5_5_0.md"
       - "docs/THRONOS_REGTEST_FRESH_GENESIS_V0_5_5_0.md"
       - "docs/THRONOS_REGTEST_WALLET_IDENTITY_UPDATE_V0_5_5_0.md"
+      - "docs/THRONOS_REGTEST_DELAYED_BROADCAST_P1_R3.md"
       - "docs/THRONOS_HEADLESS_SETTLEMENT_SIGNER_MILESTONE_V0_5_6_0.md"
       - "docs/schemas/thronos-regtest-*.json"
       - "docs/examples/thronos-regtest-*.json"
@@ -56,8 +58,8 @@ jobs:
           python-version: "3.12"
       - name: Install isolated test dependencies
         run: python -m pip install --disable-pip-version-check pytest jsonschema "cryptography>=41,<51"
-      - name: Run fresh genesis, recovery, interactive confirmation, v0549 audit and preserved regressions
-        run: python -m pytest tests/test_regtest_fresh_genesis_v0550.py tests/test_regtest_settlement_v0548.py tests/test_regtest_cli_confirmation_v0550.py tests/test_regtest_authority_rotation_v0549.py tests/test_regtest_authority_recovery_v0550.py tests/test_btc_actual_clock_authorization_v1.py tests/test_btc_execution_authorization_v0545.py -q
+      - name: Run fresh genesis, signed lifecycle, recovery, interactive confirmation, v0549 audit and preserved regressions
+        run: python -m pytest tests/test_regtest_fresh_genesis_v0550.py tests/test_regtest_signed_lifecycle_v0550.py tests/test_regtest_settlement_v0548.py tests/test_regtest_cli_confirmation_v0550.py tests/test_regtest_authority_rotation_v0549.py tests/test_regtest_authority_recovery_v0550.py tests/test_btc_actual_clock_authorization_v1.py tests/test_btc_execution_authorization_v0545.py -q
       - name: Compile package and build offline Windows v0550 bundle
         shell: pwsh
         run: |
@@ -95,6 +97,70 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Staged v0550 command smoke test failed.' }
           $scriptSource = Get-Content 'installers/windows/Initialize-ThronosRegtestFreshGenesis-v0550.ps1' -Raw
           [void][scriptblock]::Create($scriptSource)
+      - name: Build reproducible offline P1-R3 Windows update
+        shell: pwsh
+        run: |
+          $output = 'artifacts/broadcast-lifecycle-p1-r3'
+          $repro = Join-Path $env:RUNNER_TEMP 'broadcast-lifecycle-p1-r3-repro'
+          python installers/build_broadcast_lifecycle_update.py --output-dir $output
+          python installers/build_broadcast_lifecycle_update.py --output-dir $repro
+          $zip = Get-ChildItem "$output/*.zip" | Select-Object -First 1
+          $reproZip = Get-ChildItem "$repro/*.zip" | Select-Object -First 1
+          if ((Get-FileHash $zip.FullName -Algorithm SHA256).Hash -ne (Get-FileHash $reproZip.FullName -Algorithm SHA256).Hash) { throw 'Independent P1-R3 ZIP builds differ.' }
+          $expected = ((Get-Content "$($zip.FullName).sha256" -Raw).Trim() -split '\s+')[0]
+          if ((Get-FileHash $zip.FullName -Algorithm SHA256).Hash.ToLowerInvariant() -ne $expected) { throw 'P1-R3 direct ZIP sidecar mismatch.' }
+      - name: Apply, validate and SHA-verify rollback with Windows PowerShell 5.1
+        shell: powershell
+        run: |
+          if ($PSVersionTable.PSVersion.Major -ne 5 -or $PSVersionTable.PSVersion.Minor -ne 1) { throw 'P1-R3 compatibility must run under Windows PowerShell 5.1.' }
+          $zip = Get-ChildItem 'artifacts/broadcast-lifecycle-p1-r3/*.zip' | Select-Object -First 1
+          $stage = Join-Path $env:RUNNER_TEMP 'broadcast-lifecycle-p1-r3-stage'
+          $install = Join-Path $env:RUNNER_TEMP 'broadcast-lifecycle-p1-r3-install'
+          Expand-Archive -LiteralPath $zip.FullName -DestinationPath $stage
+          $bundle = Join-Path $stage 'thronos-regtest-broadcast-lifecycle-update-v0.5.5.0-p1-r3-windows'
+          $moduleRoot = Join-Path $install 'package-v0.5.5.0\thronos_regtest_settlement'
+          New-Item -ItemType Directory -Force $moduleRoot | Out-Null
+          python -m venv --system-site-packages (Join-Path $install '.venv')
+          Copy-Item -Recurse 'thronos_regtest_settlement\*' $moduleRoot
+          foreach ($name in @('cli.py', 'witness.py', 'workflow.py')) { Add-Content -LiteralPath (Join-Path $moduleRoot $name) '# P1-R3 rollback sentinel' }
+          $before = @{}
+          $acls = @{}
+          foreach ($name in @('cli.py', 'witness.py', 'workflow.py')) {
+            $path = Join-Path $moduleRoot $name
+            $before[$name] = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
+            $acls[$name] = (Get-Acl -LiteralPath $path).Sddl
+          }
+          $apply = Join-Path $bundle 'Apply-ThronosRegtest-BroadcastLifecycle-P1R3.ps1'
+          & $apply -BundleRoot $bundle -InstallRoot $install
+          foreach ($name in @('cli.py', 'witness.py', 'workflow.py')) {
+            $path = Join-Path $moduleRoot $name
+            if (Select-String -LiteralPath $path -Pattern 'P1-R3 rollback sentinel' -Quiet) { throw "Updated file retained old content: $name" }
+            if ((Get-Acl -LiteralPath $path).Sddl -ne $acls[$name]) { throw "ACL changed on apply: $name" }
+          }
+          $rollbackRoot = Join-Path $install 'p1-r3-rollback'
+          $backup = Join-Path $rollbackRoot 'thronos_regtest_settlement\cli.py.before'
+          $copy = Join-Path $env:RUNNER_TEMP 'p1-r3-cli-before.sha-verified'
+          Copy-Item -LiteralPath $backup -Destination $copy
+          Add-Content -LiteralPath $backup 'tamper'
+          $updatedHash = (Get-FileHash -LiteralPath (Join-Path $moduleRoot 'cli.py') -Algorithm SHA256).Hash.ToLowerInvariant()
+          $rollback = Join-Path $bundle 'Rollback-ThronosRegtest-BroadcastLifecycle-P1R3.ps1'
+          $rejected = $false
+          try { & $rollback -InstallRoot $install } catch { $rejected = $true }
+          if (-not $rejected) { throw 'Rollback accepted a backup with a mismatched SHA256.' }
+          if ((Get-FileHash -LiteralPath (Join-Path $moduleRoot 'cli.py') -Algorithm SHA256).Hash.ToLowerInvariant() -ne $updatedHash) { throw 'Rejected rollback changed the installed file.' }
+          Copy-Item -LiteralPath $copy -Destination $backup -Force
+          & $rollback -InstallRoot $install
+          foreach ($name in @('cli.py', 'witness.py', 'workflow.py')) {
+            $path = Join-Path $moduleRoot $name
+            if ((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant() -ne $before[$name]) { throw "Rollback did not restore original bytes: $name" }
+            if ((Get-Acl -LiteralPath $path).Sddl -ne $acls[$name]) { throw "ACL changed on rollback: $name" }
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: thronos-regtest-broadcast-lifecycle-update-v0550-p1-r3-windows
+          path: artifacts/broadcast-lifecycle-p1-r3/*
+          if-no-files-found: error
+          retention-days: 30
       - uses: actions/upload-artifact@v4
         with:
           name: thronos-regtest-settlement-v0550-windows
@@ -118,8 +184,8 @@ jobs:
           python-version: "3.12"
       - name: Install isolated test dependencies
         run: python -m pip install --disable-pip-version-check pytest jsonschema "cryptography>=41,<51"
-      - name: Run fresh genesis, recovery, interactive confirmation, v0549 audit and preserved regressions
-        run: python -m pytest tests/test_regtest_fresh_genesis_v0550.py tests/test_regtest_settlement_v0548.py tests/test_regtest_cli_confirmation_v0550.py tests/test_regtest_authority_rotation_v0549.py tests/test_regtest_authority_recovery_v0550.py tests/test_btc_actual_clock_authorization_v1.py tests/test_btc_execution_authorization_v0545.py -q
+      - name: Run fresh genesis, signed lifecycle, recovery, interactive confirmation, v0549 audit and preserved regressions
+        run: python -m pytest tests/test_regtest_fresh_genesis_v0550.py tests/test_regtest_signed_lifecycle_v0550.py tests/test_regtest_settlement_v0548.py tests/test_regtest_cli_confirmation_v0550.py tests/test_regtest_authority_rotation_v0549.py tests/test_regtest_authority_recovery_v0550.py tests/test_btc_actual_clock_authorization_v1.py tests/test_btc_execution_authorization_v0545.py -q
       - name: Compile package and build offline Debian v0550 bundle
         run: |
           python -m compileall -q thronos_regtest_settlement installers/build_v0548_artifacts.py installers/build_wallet_identity_update.py installers/build_visible_confirmation_update.py

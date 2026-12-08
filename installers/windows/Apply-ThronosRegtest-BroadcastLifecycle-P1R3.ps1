@@ -23,6 +23,18 @@ function Get-Sha256([string]$Path) {
   return (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
 }
 
+function Replace-Atomically([string]$Source, [string]$Target) {
+  $parent = Split-Path -Parent $Target
+  $swapBackup = [IO.Path]::Combine([string]$parent, ('.p1r3-swap-' + [Guid]::NewGuid().ToString('N')))
+  $completed = $false
+  try {
+    [IO.File]::Replace($Source, $Target, $swapBackup, $true)
+    $completed = $true
+  } finally {
+    if ($completed -and (Test-Path -LiteralPath $swapBackup)) { Remove-Item -LiteralPath $swapBackup -Force }
+  }
+}
+
 function Assert-NoReparse([string]$Path) {
   $full = [IO.Path]::GetFullPath($Path)
   $root = [IO.Path]::GetPathRoot($full)
@@ -47,7 +59,7 @@ function Restore-One([string]$Target, [string]$Backup, $Record) {
     $acl = New-Object System.Security.AccessControl.FileSecurity
     $acl.SetSecurityDescriptorSddlForm([string]$Record.AclSddl)
     Set-Acl -LiteralPath $temp -AclObject $acl
-    [IO.File]::Replace($temp, $Target, $null, $true)
+    Replace-Atomically $temp $Target
     [IO.File]::SetAttributes($Target, [IO.FileAttributes][int]$Record.Attributes)
     if ((Get-Sha256 $Target) -ne [string]$Record.OriginalSha256) {
       throw "Restored file hash mismatch: $Target"
@@ -136,7 +148,7 @@ try {
       $acl.SetSecurityDescriptorSddlForm([string]$record.AclSddl)
       Set-Acl -LiteralPath $temp -AclObject $acl
       [IO.File]::SetLastWriteTimeUtc($temp, [DateTime]::UtcNow.AddSeconds(3))
-      [IO.File]::Replace($temp, $target, $null, $true)
+      Replace-Atomically $temp $target
       [IO.File]::SetAttributes($target, [IO.FileAttributes][int]$record.Attributes)
       if ((Get-Sha256 $target) -ne $record.UpdatedSha256) { throw "Updated module checksum mismatch: $($record.Path)" }
       if ((Get-Acl -LiteralPath $target).Sddl -ne $record.AclSddl) { throw "Module ACL changed during replacement: $($record.Path)" }

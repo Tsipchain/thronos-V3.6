@@ -171,7 +171,7 @@ try {
   $oldPythonPath = $env:PYTHONPATH
   try {
     $env:PYTHONPATH = $packageRoot
-    & $python -c 'from thronos_regtest_settlement import cli, witness, workflow; assert hasattr(witness, "read_checkpoint_readonly"); assert callable(workflow.broadcast_transaction); assert callable(cli.command_broadcast)'
+    & $python -c 'from thronos_regtest_settlement import cli, witness, workflow; assert callable(witness.read_checkpoint_readonly); assert callable(workflow.broadcast_transaction); assert callable(cli.command_broadcast)'
     if ($LASTEXITCODE -ne 0) { throw 'Updated settlement modules failed the existing-venv import smoke test.' }
   } finally { $env:PYTHONPATH = $oldPythonPath }
   Write-Host "P1-R3 modules atomically updated under $moduleRoot"

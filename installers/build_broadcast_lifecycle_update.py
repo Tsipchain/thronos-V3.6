@@ -29,7 +29,10 @@ def build(output_dir: Path) -> tuple[Path, Path]:
     for relative, source in FILES.items():
         if not source.is_file():
             raise SystemExit(f"required package input is missing: {source.relative_to(ROOT)}")
-        payloads[relative] = source.read_bytes()
+        # Git can check these text files out with CRLF on Windows. Normalize
+        # before hashing and zipping so the direct offline package is identical
+        # on Windows and Linux builders.
+        payloads[relative] = source.read_bytes().replace(b"\r\n", b"\n")
     sums = "".join(f"{sha256(payloads[name])}  {name}\n" for name in sorted(payloads)).encode("ascii")
     payloads["SHA256SUMS"] = sums
 

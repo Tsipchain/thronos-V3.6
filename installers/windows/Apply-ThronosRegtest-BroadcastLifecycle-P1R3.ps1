@@ -5,7 +5,15 @@ param(
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2.0
 
-$Allowed = @(
+$AllowedManifest = @(
+  'README.md',
+  'Apply-ThronosRegtest-BroadcastLifecycle-P1R3.ps1',
+  'Rollback-ThronosRegtest-BroadcastLifecycle-P1R3.ps1',
+  'thronos_regtest_settlement/cli.py',
+  'thronos_regtest_settlement/witness.py',
+  'thronos_regtest_settlement/workflow.py'
+)
+$AllowedModules = @(
   'thronos_regtest_settlement/cli.py',
   'thronos_regtest_settlement/witness.py',
   'thronos_regtest_settlement/workflow.py'
@@ -69,17 +77,24 @@ $entries = @{}
 foreach ($line in Get-Content -LiteralPath $manifest) {
   if ($line -notmatch '^([0-9a-f]{64})  ([A-Za-z0-9_./-]+)$') { throw 'Malformed SHA256SUMS row.' }
   $relative = $Matches[2]
-  if ($Allowed -notcontains $relative -or $entries.ContainsKey($relative)) { throw "Unexpected or duplicate package file: $relative" }
+  $isAllowed = $false
+  foreach ($candidate in $AllowedManifest) {
+    if ([string]::Equals($candidate, $relative, [StringComparison]::Ordinal)) { $isAllowed = $true; break }
+  }
+  if (-not $isAllowed -or $entries.ContainsKey($relative)) { throw "Unexpected or duplicate package file: $relative" }
   $source = Join-Path $bundle ($relative.Replace('/', '\'))
   Assert-NoReparse $source
   if (-not (Test-Path -LiteralPath $source -PathType Leaf)) { throw "Package source is missing: $relative" }
   if ((Get-Sha256 $source) -ne $Matches[1]) { throw "Package source checksum mismatch: $relative" }
   $entries[$relative] = $source
 }
-if ($entries.Count -ne $Allowed.Count) { throw 'Package does not contain the exact three-module update set.' }
+if ($entries.Count -ne $AllowedManifest.Count) { throw 'Package manifest does not contain the exact approved payload set.' }
+foreach ($relative in $AllowedModules) {
+  if (-not $entries.ContainsKey($relative)) { throw "Package module is missing from SHA256SUMS: $relative" }
+}
 
 $records = @()
-foreach ($relative in $Allowed) {
+foreach ($relative in $AllowedModules) {
   $target = Join-Path $packageRoot ($relative.Replace('/', '\'))
   Assert-NoReparse $target
   if (-not (Test-Path -LiteralPath $target -PathType Leaf)) { throw "Installed module is missing: $relative" }

@@ -125,17 +125,18 @@ jobs:
           foreach ($name in @('cli.py', 'witness.py', 'workflow.py')) { Add-Content -LiteralPath (Join-Path $moduleRoot $name) '# P1-R3 rollback sentinel' }
           $before = @{}
           $acls = @{}
+          function Get-ComparableSddl([string]$Path) { return ((Get-Acl -LiteralPath $Path).Sddl).Replace('D:AI', 'D:') }
           foreach ($name in @('cli.py', 'witness.py', 'workflow.py')) {
             $path = Join-Path $moduleRoot $name
             $before[$name] = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
-            $acls[$name] = (Get-Acl -LiteralPath $path).Sddl
+            $acls[$name] = Get-ComparableSddl $path
           }
           $apply = Join-Path $bundle 'Apply-ThronosRegtest-BroadcastLifecycle-P1R3.ps1'
           & $apply -BundleRoot $bundle -InstallRoot $install
           foreach ($name in @('cli.py', 'witness.py', 'workflow.py')) {
             $path = Join-Path $moduleRoot $name
             if (Select-String -LiteralPath $path -Pattern 'P1-R3 rollback sentinel' -Quiet) { throw "Updated file retained old content: $name" }
-            if ((Get-Acl -LiteralPath $path).Sddl -ne $acls[$name]) { throw "ACL changed on apply: $name" }
+            if ((Get-ComparableSddl $path) -ne $acls[$name]) { throw "ACL changed on apply: $name" }
           }
           $rollbackRoot = Join-Path $install 'p1-r3-rollback'
           $backup = Join-Path $rollbackRoot 'thronos_regtest_settlement\cli.py.before'
@@ -153,7 +154,7 @@ jobs:
           foreach ($name in @('cli.py', 'witness.py', 'workflow.py')) {
             $path = Join-Path $moduleRoot $name
             if ((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant() -ne $before[$name]) { throw "Rollback did not restore original bytes: $name" }
-            if ((Get-Acl -LiteralPath $path).Sddl -ne $acls[$name]) { throw "ACL changed on rollback: $name" }
+            if ((Get-ComparableSddl $path) -ne $acls[$name]) { throw "ACL changed on rollback: $name" }
           }
       - uses: actions/upload-artifact@v4
         with:

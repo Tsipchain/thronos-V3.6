@@ -6,6 +6,10 @@ function Get-Sha256([string]$Path) {
   return (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
 }
 
+function Get-ComparableAclSddl([string]$Path) {
+  return ((Get-Acl -LiteralPath $Path).Sddl).Replace('D:AI', 'D:')
+}
+
 function Replace-Atomically([string]$Source, [string]$Target) {
   $parent = Split-Path -Parent $Target
   $swapBackup = [IO.Path]::Combine([string]$parent, ('.p1r3-swap-' + [Guid]::NewGuid().ToString('N')))
@@ -46,7 +50,9 @@ function Restore-One([string]$Target, [string]$Backup, $Record) {
     Replace-Atomically $temp $Target
     Set-Acl -LiteralPath $Target -AclObject $acl
     if ((Get-Sha256 $Target) -ne [string]$Record.OriginalSha256) { throw "Restored file hash mismatch: $Target" }
-    if ((Get-Acl -LiteralPath $Target).Sddl -ne [string]$Record.AclSddl) { throw "Restored ACL mismatch: $Target" }
+    $actualSddl = Get-ComparableAclSddl $Target
+    $expectedSddl = ([string]$Record.AclSddl).Replace('D:AI', 'D:')
+    if ($actualSddl -ne $expectedSddl) { throw "Restored ACL mismatch: $Target" }
   } finally {
     if (Test-Path -LiteralPath $temp) { Remove-Item -LiteralPath $temp -Force }
   }

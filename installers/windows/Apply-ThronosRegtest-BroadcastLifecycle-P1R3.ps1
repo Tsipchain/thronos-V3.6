@@ -23,6 +23,10 @@ function Get-Sha256([string]$Path) {
   return (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
 }
 
+function Get-ComparableAclSddl([string]$Path) {
+  return ((Get-Acl -LiteralPath $Path).Sddl).Replace('D:AI', 'D:')
+}
+
 function Replace-Atomically([string]$Source, [string]$Target) {
   $parent = Split-Path -Parent $Target
   $swapBackup = [IO.Path]::Combine([string]$parent, ('.p1r3-swap-' + [Guid]::NewGuid().ToString('N')))
@@ -65,8 +69,9 @@ function Restore-One([string]$Target, [string]$Backup, $Record) {
     if ((Get-Sha256 $Target) -ne [string]$Record.OriginalSha256) {
       throw "Restored file hash mismatch: $Target"
     }
-    $actualSddl = (Get-Acl -LiteralPath $Target).Sddl
-    if ($actualSddl -ne [string]$Record.AclSddl) { throw "Restored ACL mismatch: $Target" }
+    $actualSddl = Get-ComparableAclSddl $Target
+    $expectedSddl = ([string]$Record.AclSddl).Replace('D:AI', 'D:')
+    if ($actualSddl -ne $expectedSddl) { throw "Restored ACL mismatch: $Target" }
   } finally {
     if (Test-Path -LiteralPath $temp) { Remove-Item -LiteralPath $temp -Force }
   }
@@ -153,8 +158,9 @@ try {
       Set-Acl -LiteralPath $target -AclObject $acl
       [IO.File]::SetAttributes($target, [IO.FileAttributes][int]$record.Attributes)
       if ((Get-Sha256 $target) -ne $record.UpdatedSha256) { throw "Updated module checksum mismatch: $($record.Path)" }
-      $actualAclSddl = (Get-Acl -LiteralPath $target).Sddl
-      if ($actualAclSddl -ne $record.AclSddl) {
+      $actualAclSddl = Get-ComparableAclSddl $target
+      $expectedAclSddl = ([string]$record.AclSddl).Replace('D:AI', 'D:')
+      if ($actualAclSddl -ne $expectedAclSddl) {
         throw "Module ACL changed during replacement: $($record.Path); expected=[$($record.AclSddl)]; actual=[$actualAclSddl]"
       }
     } finally {

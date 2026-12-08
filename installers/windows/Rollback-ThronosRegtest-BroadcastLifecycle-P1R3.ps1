@@ -11,7 +11,8 @@ function Assert-NoReparse([string]$Path) {
   $root = [IO.Path]::GetPathRoot($full)
   $current = $root
   $tail = $full.Substring($root.Length)
-  foreach ($part in $tail.Split([char]'\', [StringSplitOptions]::RemoveEmptyEntries)) {
+  foreach ($part in ($tail -split '[\\/]')) {
+    if ([string]::IsNullOrEmpty($part)) { continue }
     $current = Join-Path $current $part
     if (Test-Path -LiteralPath $current) {
       $item = Get-Item -LiteralPath $current -Force

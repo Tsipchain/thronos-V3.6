@@ -49,6 +49,8 @@ python -m pytest tests/test_settlement_intent_m1.py tests/test_regtest_fresh_gen
 
 The suite covers signature and key-status rejection, invalid scope, stale/expired/future evidence, reserve/accounting separation, amount and script policy, source disagreement, source replay and sequence gaps, reorg/rollback, open circuit breaker, immutable persistence, interrupted local/witness commit recovery, database rollback against the independent witness, and concurrent duplicate proposals. The same suite is configured on Windows and Ubuntu with all financial flags explicitly set to `0`.
 
+Hosted verification on commit `9cf8a6bdc2d94715f0b3027d79be38e6d936a376`: M1 run [48178904454](https://github.com/Tsipchain/thronos-V3.6/actions/runs/48178904454) passed all **205 tests on Windows and Ubuntu**; BTC observer foundation run [48178904681](https://github.com/Tsipchain/thronos-V3.6/actions/runs/48178904681) passed. The earlier Windows observer teardown failure was fixed by explicitly closing SQLite handles. A separate earlier reservation-process `PermissionError` did not recur in the five-iteration reservation and ten-iteration checkpoint-CAS tests; its original root cause remains unconfirmed, and the strict winner assertions remain intact.
+
 ## Operator integration sequence (synthetic only)
 
 1. Construct `BtcObserverStore` using the already configured observer database; do not point it at settlement journals or create a new governance database.
@@ -70,8 +72,8 @@ No live source keys, deployment registry, mTLS witness adapter, authenticated ci
 - [x] Keep production flags off and leave v0550 signing, broadcast, lease, fence, journal and settlement code unchanged.
 - [ ] Enroll independently administered production evidence source keys and witness certificate pins.
 - [ ] Connect an authenticated, monotonic governance circuit-breaker provider after D3lfoi authentication remediation.
-- [ ] Run hosted Windows and Linux CI on the review branch.
+- [x] Run hosted Windows and Linux CI on the review branch; 205 tests passed on each OS, with financial flags `0`.
 
 ## M2 readiness
 
-**Design-ready; implementation blocked on the three unchecked integration gates above.** M2 may define an isolated OS-protected credential adapter and service lifecycle only after those gates have owners and test fixtures. It must bind the proposal hash plus exact unsigned transaction and PSBT digests, input outpoint, destination/change scripts, amounts/fee policy, service reserve/accounting domain, registry digest, lease and fence. The existing v0550 operator/authority grant, one-time signing claim, journal, witness CAS, Receipt and settlement contracts remain authoritative. Required M2 evidence is synthetic Windows/Linux crash/restart/concurrency/revocation testing with all production flags `0`; no routine production signing is authorized by M1.
+**Design-ready; implementation blocked on the three unchecked integration gates above.** M2 may define an isolated OS-protected credential adapter and service lifecycle only after those gates have owners and test fixtures. It must bind the proposal hash plus exact unsigned transaction and PSBT digests, input outpoint, destination/change scripts, amounts/fee policy, service reserve/accounting domain, registry digest, lease and fence. The existing v0550 operator/authority grant, one-time signing claim, journal, witness CAS, Receipt and settlement contracts remain authoritative. Required M2 evidence is synthetic Windows/Linux crash/restart/concurrency/revocation testing with all production flags `0`; no routine production signing is authorized by M1. The historic one-off Windows reservation `PermissionError` remains an explicit observation to track: repeated tests now pass, but the original failure was not reproduced with a traceback and is not described as root-caused.

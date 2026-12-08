@@ -30,7 +30,7 @@ function Assert-NoReparse([string]$Path) {
   $tail = $full.Substring($root.Length)
   foreach ($part in ($tail -split '[\\/]')) {
     if ([string]::IsNullOrEmpty($part)) { continue }
-    $current = Join-Path $current $part
+    $current = [IO.Path]::Combine([string]$current, [string]$part)
     if (Test-Path -LiteralPath $current) {
       $item = Get-Item -LiteralPath $current -Force
       if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
@@ -41,7 +41,7 @@ function Assert-NoReparse([string]$Path) {
 }
 
 function Restore-One([string]$Target, [string]$Backup, $Record) {
-  $temp = Join-Path (Split-Path -Parent $Target) ('.p1r3-restore-' + [Guid]::NewGuid().ToString('N'))
+  $temp = [IO.Path]::Combine((Split-Path -Parent ([string]$Target)), ('.p1r3-restore-' + [Guid]::NewGuid().ToString('N')))
   try {
     [IO.File]::Copy($Backup, $temp, $false)
     $acl = New-Object System.Security.AccessControl.FileSecurity
@@ -61,12 +61,13 @@ function Restore-One([string]$Target, [string]$Backup, $Record) {
 
 $bundle = (Resolve-Path -LiteralPath $BundleRoot).Path
 $install = [IO.Path]::GetFullPath($InstallRoot)
-$packageRoot = Join-Path $install 'package-v0.5.5.0'
-$moduleRoot = Join-Path $packageRoot 'thronos_regtest_settlement'
-$python = Join-Path $install '.venv\Scripts\python.exe'
-$backupRoot = Join-Path $install 'p1-r3-rollback'
-$manifest = Join-Path $bundle 'SHA256SUMS'
+$packageRoot = [IO.Path]::Combine([string]$install, 'package-v0.5.5.0')
+$moduleRoot = [IO.Path]::Combine([string]$packageRoot, 'thronos_regtest_settlement')
+$python = [IO.Path]::Combine([string]$install, '.venv\Scripts\python.exe')
+$backupRoot = [IO.Path]::Combine([string]$install, 'p1-r3-rollback')
+$manifest = [IO.Path]::Combine([string]$bundle, 'SHA256SUMS')
 
+Write-Host 'P1-R3 phase: validating package and installation paths.'
 Assert-NoReparse $bundle
 Assert-NoReparse $install
 if (-not (Test-Path -LiteralPath $manifest -PathType Leaf)) { throw 'Package SHA256SUMS is missing.' }
@@ -83,7 +84,9 @@ foreach ($line in Get-Content -LiteralPath $manifest) {
     if ([string]::Equals($candidate, $relative, [StringComparison]::Ordinal)) { $isAllowed = $true; break }
   }
   if (-not $isAllowed -or $entries.ContainsKey($relative)) { throw "Unexpected or duplicate package file: $relative" }
-  $source = Join-Path $bundle ($relative.Replace('/', '\'))
+  $relativePath = [string]$relative
+  Write-Host "P1-R3 phase: validating manifest entry $relativePath"
+  $source = [IO.Path]::Combine([string]$bundle, [string]$relativePath.Replace('/', '\'))
   Assert-NoReparse $source
   if (-not (Test-Path -LiteralPath $source -PathType Leaf)) { throw "Package source is missing: $relative" }
   if ((Get-Sha256 $source) -ne $Matches[1]) { throw "Package source checksum mismatch: $relative" }
@@ -96,7 +99,8 @@ foreach ($relative in $AllowedModules) {
 
 $records = @()
 foreach ($relative in $AllowedModules) {
-  $target = Join-Path $packageRoot ($relative.Replace('/', '\'))
+  $relativePath = [string]$relative
+  $target = [IO.Path]::Combine([string]$packageRoot, [string]$relativePath.Replace('/', '\'))
   Assert-NoReparse $target
   if (-not (Test-Path -LiteralPath $target -PathType Leaf)) { throw "Installed module is missing: $relative" }
   $item = Get-Item -LiteralPath $target -Force
@@ -112,17 +116,20 @@ foreach ($relative in $AllowedModules) {
 New-Item -ItemType Directory -Path $backupRoot | Out-Null
 try {
   foreach ($record in $records) {
-    $backup = Join-Path $backupRoot ($record.Path.Replace('/', '\') + '.before')
+    $recordPath = [string]$record.Path
+    $backup = [IO.Path]::Combine([string]$backupRoot, [string]($recordPath.Replace('/', '\') + '.before'))
     New-Item -ItemType Directory -Force -Path (Split-Path -Parent $backup) | Out-Null
-    $target = Join-Path $packageRoot ($record.Path.Replace('/', '\'))
+    $recordPath = [string]$record.Path
+    $target = [IO.Path]::Combine([string]$packageRoot, [string]$recordPath.Replace('/', '\'))
     [IO.File]::Copy($target, $backup, $false)
     if ((Get-Sha256 $backup) -ne $record.OriginalSha256) { throw "Backup checksum mismatch: $($record.Path)" }
   }
-  $records | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $backupRoot 'rollback.json') -Encoding UTF8
+  $records | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath ([IO.Path]::Combine([string]$backupRoot, 'rollback.json')) -Encoding UTF8
 
   foreach ($record in $records) {
-    $target = Join-Path $packageRoot ($record.Path.Replace('/', '\'))
-    $temp = Join-Path (Split-Path -Parent $target) ('.p1r3-stage-' + [Guid]::NewGuid().ToString('N'))
+    $recordPath = [string]$record.Path
+    $target = [IO.Path]::Combine([string]$packageRoot, [string]$recordPath.Replace('/', '\'))
+    $temp = [IO.Path]::Combine((Split-Path -Parent ([string]$target)), ('.p1r3-stage-' + [Guid]::NewGuid().ToString('N')))
     try {
       [IO.File]::Copy($entries[$record.Path], $temp, $false)
       $acl = New-Object System.Security.AccessControl.FileSecurity
@@ -148,13 +155,14 @@ try {
   Write-Host "Rollback data and SHA256-checked originals: $backupRoot"
   Write-Host 'The update did not access the witness database or transaction artifacts.'
 } catch {
-  $rollback = Join-Path $backupRoot 'rollback.json'
+  $rollback = [IO.Path]::Combine([string]$backupRoot, 'rollback.json')
   if (Test-Path -LiteralPath $rollback) {
     $saved = @(Get-Content -LiteralPath $rollback -Raw | ConvertFrom-Json)
     [array]::Reverse($saved)
     foreach ($record in $saved) {
-      $target = Join-Path $packageRoot ($record.Path.Replace('/', '\'))
-      $backup = Join-Path $backupRoot ($record.Path.Replace('/', '\') + '.before')
+      $recordPath = [string]$record.Path
+      $target = [IO.Path]::Combine([string]$packageRoot, [string]$recordPath.Replace('/', '\'))
+      $backup = [IO.Path]::Combine([string]$backupRoot, [string]($recordPath.Replace('/', '\') + '.before'))
       if ((Test-Path -LiteralPath $target) -and (Test-Path -LiteralPath $backup) -and (Get-Sha256 $backup) -eq $record.OriginalSha256) {
         if ((Get-Sha256 $target) -eq $record.UpdatedSha256) { Restore-One $target $backup $record }
       }

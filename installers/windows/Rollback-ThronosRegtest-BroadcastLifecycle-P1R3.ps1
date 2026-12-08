@@ -13,7 +13,7 @@ function Assert-NoReparse([string]$Path) {
   $tail = $full.Substring($root.Length)
   foreach ($part in ($tail -split '[\\/]')) {
     if ([string]::IsNullOrEmpty($part)) { continue }
-    $current = Join-Path $current $part
+    $current = [IO.Path]::Combine([string]$current, [string]$part)
     if (Test-Path -LiteralPath $current) {
       $item = Get-Item -LiteralPath $current -Force
       if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
@@ -24,7 +24,7 @@ function Assert-NoReparse([string]$Path) {
 }
 
 function Restore-One([string]$Target, [string]$Backup, $Record) {
-  $temp = Join-Path (Split-Path -Parent $Target) ('.p1r3-restore-' + [Guid]::NewGuid().ToString('N'))
+  $temp = [IO.Path]::Combine((Split-Path -Parent ([string]$Target)), ('.p1r3-restore-' + [Guid]::NewGuid().ToString('N')))
   try {
     [IO.File]::Copy($Backup, $temp, $false)
     $acl = New-Object System.Security.AccessControl.FileSecurity
@@ -40,9 +40,9 @@ function Restore-One([string]$Target, [string]$Backup, $Record) {
 }
 
 $install = [IO.Path]::GetFullPath($InstallRoot)
-$packageRoot = Join-Path $install 'package-v0.5.5.0'
-$backupRoot = Join-Path $install 'p1-r3-rollback'
-$manifest = Join-Path $backupRoot 'rollback.json'
+$packageRoot = [IO.Path]::Combine([string]$install, 'package-v0.5.5.0')
+$backupRoot = [IO.Path]::Combine([string]$install, 'p1-r3-rollback')
+$manifest = [IO.Path]::Combine([string]$backupRoot, 'rollback.json')
 Assert-NoReparse $install
 if (-not (Test-Path -LiteralPath $manifest -PathType Leaf)) { throw "SHA-verified P1-R3 rollback record is missing: $manifest" }
 $records = @(Get-Content -LiteralPath $manifest -Raw | ConvertFrom-Json)
@@ -51,8 +51,9 @@ if ($records.Count -ne $allowed.Count) { throw 'Rollback record does not contain
 
 foreach ($record in $records) {
   if ($allowed -notcontains [string]$record.Path) { throw "Unexpected rollback path: $($record.Path)" }
-  $target = Join-Path $packageRoot ($record.Path.Replace('/', '\'))
-  $backup = Join-Path $backupRoot ($record.Path.Replace('/', '\') + '.before')
+  $recordPath = [string]$record.Path
+  $target = [IO.Path]::Combine([string]$packageRoot, [string]$recordPath.Replace('/', '\'))
+  $backup = [IO.Path]::Combine([string]$backupRoot, [string]($recordPath.Replace('/', '\') + '.before'))
   Assert-NoReparse $target
   Assert-NoReparse $backup
   if (-not (Test-Path -LiteralPath $target -PathType Leaf) -or -not (Test-Path -LiteralPath $backup -PathType Leaf)) {
@@ -68,13 +69,14 @@ foreach ($record in $records) {
 $ordered = @($records)
 [array]::Reverse($ordered)
 foreach ($record in $ordered) {
-  $target = Join-Path $packageRoot ($record.Path.Replace('/', '\'))
-  $backup = Join-Path $backupRoot ($record.Path.Replace('/', '\') + '.before')
+  $recordPath = [string]$record.Path
+  $target = [IO.Path]::Combine([string]$packageRoot, [string]$recordPath.Replace('/', '\'))
+  $backup = [IO.Path]::Combine([string]$backupRoot, [string]($recordPath.Replace('/', '\') + '.before'))
   if ((Get-Sha256 $target) -eq [string]$record.OriginalSha256) { continue }
   Restore-One $target $backup $record
 }
 
-$python = Join-Path $install '.venv\Scripts\python.exe'
+$python = [IO.Path]::Combine([string]$install, '.venv\Scripts\python.exe')
 if (-not (Test-Path -LiteralPath $python -PathType Leaf)) { throw 'Existing v0.5.5.0 virtual environment is missing; module files were restored but smoke test could not run.' }
 $oldPythonPath = $env:PYTHONPATH
 try {

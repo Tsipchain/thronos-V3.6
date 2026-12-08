@@ -142,7 +142,8 @@ try {
     [IO.File]::Copy($target, $backup, $false)
     if ((Get-Sha256 $backup) -ne $record.OriginalSha256) { throw "Backup checksum mismatch: $($record.Path)" }
   }
-  $records | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath ([IO.Path]::Combine([string]$backupRoot, 'rollback.json')) -Encoding UTF8
+  $rollbackDocument = [pscustomobject]@{ schema = 'thronos-regtest-p1-r3-rollback-v1'; files = @($records) }
+  ConvertTo-Json -InputObject $rollbackDocument -Depth 5 | Set-Content -LiteralPath ([IO.Path]::Combine([string]$backupRoot, 'rollback.json')) -Encoding UTF8
 
   foreach ($record in $records) {
     $recordPath = [string]$record.Path
@@ -180,7 +181,9 @@ try {
 } catch {
   $rollback = [IO.Path]::Combine([string]$backupRoot, 'rollback.json')
   if (Test-Path -LiteralPath $rollback) {
-    $saved = @(Get-Content -LiteralPath $rollback -Raw | ConvertFrom-Json)
+    $document = Get-Content -LiteralPath $rollback -Raw | ConvertFrom-Json
+    if ($document.schema -ne 'thronos-regtest-p1-r3-rollback-v1') { throw 'Rollback manifest schema is invalid; preserve the saved rollback directory.' }
+    $saved = @($document.files)
     [array]::Reverse($saved)
     foreach ($record in $saved) {
       $recordPath = [string]$record.Path

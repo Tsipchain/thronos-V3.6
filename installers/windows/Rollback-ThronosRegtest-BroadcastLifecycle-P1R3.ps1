@@ -64,7 +64,9 @@ $backupRoot = [IO.Path]::Combine([string]$install, 'p1-r3-rollback')
 $manifest = [IO.Path]::Combine([string]$backupRoot, 'rollback.json')
 Assert-NoReparse $install
 if (-not (Test-Path -LiteralPath $manifest -PathType Leaf)) { throw "SHA-verified P1-R3 rollback record is missing: $manifest" }
-$records = @(Get-Content -LiteralPath $manifest -Raw | ConvertFrom-Json)
+$document = Get-Content -LiteralPath $manifest -Raw | ConvertFrom-Json
+if ($document.schema -ne 'thronos-regtest-p1-r3-rollback-v1') { throw 'Rollback manifest schema is invalid.' }
+$records = @($document.files)
 $allowed = @('thronos_regtest_settlement/cli.py','thronos_regtest_settlement/witness.py','thronos_regtest_settlement/workflow.py')
 if ($records.Count -ne $allowed.Count) { throw 'Rollback record does not contain the exact three-module update set.' }
 

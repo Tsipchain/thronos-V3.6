@@ -365,3 +365,28 @@ Hosted runs on implementation head 8f8f2e870dec366094a5f80cb41d14227e701c1c all 
 Changed files for P1-R1: .github/workflows/regtest-settlement-v0550.yml; installers/debian/validate-wallet-identity-python-v0550.sh; installers/debian/apply-wallet-identity-root-v0550.sh; installers/debian/rollback-wallet-identity-root-v0550.sh; installers/build_wallet_identity_update.py; docs/THRONOS_REGTEST_WALLET_IDENTITY_UPDATE_V0_5_5_0.md; and this status record.
 
 The package and automation are for operator-reviewed offline installation only. Codex did not access or modify Pair A hosts. Pair A epoch 1/checkpoint 1, wallet, restricted RPC credentials, journal, witness, registry, PSBT and reserve remain as reported. No signing, broadcast, genesis initialization, financial flag activation, merge or deployment was performed. Production flags remain OFF.
+
+
+## v0.5.5.0 P1-R2 — visible transaction confirmation for offline VM operation
+
+Updated: 2026-12-08 (UTC)
+
+### Pair A finding and bounded correction
+
+Pair A reported that the existing exact transaction confirmation was blocked by hidden terminal input and unreliable Hyper-V clipboard transfer. P1-R2 changes only the interactive CLI confirmation path and supplies a minimal atomic Debian module update. Public transaction confirmation now requires an interactive TTY and uses visible terminal input. Private Authority, Operator and Receipt passphrases remain on hidden `getpass` input; a getpass echo-fallback warning fails closed. No passphrase is displayed or accepted through the public confirmation prompt.
+
+Before confirmation, the CLI verifies the signed bundle and displays the transaction-bound summary, including the complete outpoint, network/domain, destination and payout, change output, fee policy, full unsigned txid, PSBT digest, reserve domain, fence, grant identity and expiry. The offline-friendly phrase is `SIGN <16 uppercase hex characters>` or `RECOVER SIGN <16 uppercase hex characters>`. Its 64-bit value is domain-separated and derived from the action, canonical full-intent hash, signed grant hash and full txid. It is a human typing aid, not authorization or a secret. After acceptance, the unchanged signing workflow still receives and validates its original full-txid confirmation phrase. Grant lifetime remains 120 seconds. Approval, reservation, registry, lease, fence, journal, witness, one-time signing claim and recovery controls remain required; no automatic approval or signing path was added.
+
+### Offline Debian update
+
+The update is for the existing root-owned `/opt/thronos/fresh` runtime and replaces only `thronos_regtest_settlement/cli.py`. It validates the existing pinned interpreter/venv layout and imports as `thronossigner`, requires runtime code to remain non-writable by the signer, uses same-directory atomic replacement while preserving ownership/mode/ACL/xattrs, and stores a root-only backup. Rollback validates the backup SHA256 before atomic restoration and repeats signer import checks. The venv, symlinks, wallet, credentials, genesis, journal, witness, registry, PSBT, keys and reserves are outside the update payload and remain untouched.
+
+Local deterministic package: `thronos-regtest-visible-confirmation-update-v0.5.5.0-p1-r2-debian.tar.gz`, **17,396 bytes**, direct-file SHA256 `6f0a431c0cf34ca0068a41f62e9114477d5285d7d556a6824a166d048640b3a9`. The sidecar verifies successfully, and two independent local builds were byte-identical. This checksum is for the inner installer tarball, not an outer Actions artifact ZIP.
+
+### Verification and release state
+
+The local targeted regression command passed **94 tests**, including fresh-genesis, settlement, CLI confirmation, authority rotation/recovery and authorization suites. Python compilation, shell syntax, workflow YAML parsing and `git diff --check` passed. The Windows PowerShell 5.1 and Linux full regressions plus the Debian root-owned apply/rollback simulation are configured in hosted CI; hosted results and artifact checksum are pending the pushed PR commit.
+
+Changed files for P1-R2: `.github/workflows/regtest-settlement-v0550.yml`; `thronos_regtest_settlement/cli.py`; `tests/test_regtest_cli_confirmation_v0550.py`; `installers/build_visible_confirmation_update.py`; `installers/debian/validate-visible-confirmation-python-v0550.sh`; `installers/debian/apply-visible-confirmation-root-v0550.sh`; `installers/debian/rollback-visible-confirmation-root-v0550.sh`; `docs/THRONOS_REGTEST_CONFIRMATION_USABILITY_P1_R2.md`; and this status record.
+
+This remains a Draft PR update pending hosted CI and operator review. No Pair A host was accessed or changed; no genesis initialization, signing, broadcast, merge, deployment or production financial flag activation was performed. Production flags remain OFF.

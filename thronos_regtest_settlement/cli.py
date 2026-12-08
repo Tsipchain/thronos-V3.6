@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import sys
+import warnings
 from pathlib import Path
 
 from .journal import DurableJournal
@@ -14,6 +15,7 @@ from .registry import (ROLE_IDENTITIES, assert_private_matches, import_public_re
                        load_current_pinned_registry, load_historical_pinned_registry, load_pinned_registry,
                        registry_release)
 from .security import ContractError, canonical_json, strict_json, utc_now
+from .protocol import intent_hash, verify_bundle
 from .workflow import (broadcast_transaction, create_operator_approval, import_events, issue_authority_bundle,
                        load_json, make_journal, make_registry, make_witness, private_key_for_role,
                        reconcile_transaction, recover_signing, sign_psbt, write_json_atomic)
@@ -30,14 +32,82 @@ def _check_flags() -> None:
 
 
 def _type_confirmation(prompt: str) -> str:
-    return getpass.getpass(prompt)
+    """Read a public confirmation visibly from an interactive terminal."""
+    if not sys.stdin.isatty() or not sys.stdout.isatty():
+        raise ContractError("INTERACTIVE_TTY_REQUIRED", "public transaction confirmation must be typed into a visible terminal")
+    try:
+        return input(prompt)
+    except EOFError as exc:
+        raise ContractError("INTERACTIVE_CONFIRMATION_MISSING", "terminal closed before confirmation was entered") from exc
+
+
+def _read_hidden_passphrase(role: str) -> bytes:
+    """Read an encrypted-key passphrase without permitting getpass echo fallback."""
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", getpass.GetPassWarning)
+            return getpass.getpass(f"Passphrase for local encrypted {role} key (not echoed): ").encode("utf-8")
+    except getpass.GetPassWarning as exc:
+        raise ContractError("PRIVATE_KEY_PASSPHRASE_NOT_HIDDEN", "terminal cannot hide the private-key passphrase; no key was loaded") from exc
+    except EOFError as exc:
+        raise ContractError("PRIVATE_KEY_PASSPHRASE_MISSING", "terminal closed before the private-key passphrase was entered") from exc
+
+
+def transaction_confirmation_code(action: str, intent, grant) -> str:
+    """Make a short, action-specific code over the full signed intent and grant."""
+    if action not in {"sign", "recover-signing"}:
+        raise ContractError("CONFIRMATION_ACTION_INVALID", "short transaction confirmation is limited to signing and signing recovery")
+    binding = {
+        "action": action,
+        "intent_hash": intent_hash(intent),
+        "grant_hash": grant.get("grant_hash"),
+        "unsigned_txid": intent["unsigned_txid"],
+    }
+    encoded = canonical_json(binding)
+    digest = hashlib.sha256(b"THRONOS_REGTEST_MANUAL_CONFIRM_V1\x00" + encoded).hexdigest()
+    return digest[:16].upper()
+
+
+def _verified_cli_intent(config, registry, bundle, *, allow_expired: bool = False):
+    fresh_domain = config.get("authority_id") == FRESH_AUTHORITY_ID
+    return verify_bundle(
+        bundle,
+        registry,
+        now=utc_now(),
+        expected_executor_id=config["single_executor_id"],
+        expected_fence=int(config["fence_token"]),
+        allow_expired=allow_expired,
+        expected_authority_domain_id=FRESH_AUTHORITY_ID if fresh_domain else None,
+    )
+
+
+def _confirm_transaction_manually(config, registry, bundle, *, action: str, allow_expired: bool = False):
+    intent = _verified_cli_intent(config, registry, bundle, allow_expired=allow_expired)
+    grant = bundle["grant"]
+    code = transaction_confirmation_code(action, intent, grant)
+    print("\nReview the verified Regtest transaction before continuing:")
+    print(f"  authority domain: {config.get('authority_id', 'unspecified legacy domain')}")
+    print(f"  input: {intent['input_outpoint']['txid']}:{intent['input_outpoint']['vout']} ({intent['input_amount_sat']} sats; {intent['input_confirmations']} confirmations)")
+    print(f"  destination: {intent['destination_address']} — {intent['payout_sat']} sats")
+    print(f"  change: {intent['change_address']} — {intent['change_amount_sat']} sats")
+    print(f"  fee: {intent['fee_sat']} sats (maximum {intent['max_fee_sat']} sats)")
+    print(f"  unsigned txid: {intent['unsigned_txid']}")
+    print(f"  PSBT digest: {intent['prepared_psbt_sha256']}")
+    print(f"  reserve: {intent['reserve_sat']} sats in {intent['reserve_domain']}; fence {intent['fence_token']}")
+    print(f"  grant: {grant['grant_id']} expires {grant['expires_at']}")
+    label = "SIGN" if action == "sign" else "RECOVER SIGN"
+    phrase = f"{label} {code}"
+    supplied = _type_confirmation(f"Type exactly '{phrase}' to continue: ")
+    if supplied != phrase:
+        raise ContractError("TRANSACTION_CONFIRMATION_MISMATCH", "manual confirmation code did not match the verified transaction and grant")
+    return intent
 
 
 def _role_key(config, registry, role, path_key):
     path = config.get(path_key)
     if not path:
         raise ContractError("LOCAL_KEY_PATH_MISSING", f"config must name {path_key}; private key file stays local")
-    passphrase = getpass.getpass(f"Passphrase for local encrypted {role} key (not echoed): ").encode("utf-8")
+    passphrase = _read_hidden_passphrase(role)
     try:
         return private_key_for_role(path, registry, role, passphrase)
     finally:
@@ -238,9 +308,12 @@ def command_sign(args) -> None:
     _check_flags()
     if not args.enable_regtest: raise ContractError("REGTEST_GATE_REQUIRED", "real signer operation requires --enable-regtest")
     config = load_json(args.config); registry = make_registry(config); bundle = load_json(args.bundle); witness = make_witness(config)
+    intent = _confirm_transaction_manually(config, registry, bundle, action="sign")
     key = _role_key(config, registry, "receipt", "receipt_private_key_file")
-    typed = _type_confirmation(f"Type exactly 'SIGN REGTEST {bundle['intent']['unsigned_txid']}': ")
-    result = sign_psbt(config, bundle, args.psbt, key, registry, explicit_confirmation=typed, witness=witness)
+    # Keep the workflow's full txid check unchanged. The short terminal code
+    # above is only a human-presence prompt, derived from the verified full intent.
+    result = sign_psbt(config, bundle, args.psbt, key, registry,
+                       explicit_confirmation=f"SIGN REGTEST {intent['unsigned_txid']}", witness=witness)
     write_json_atomic(args.receipt_out, result["receipt"])
     print(json.dumps({k: v for k, v in result.items() if k != "receipt"} | {"receipt_file": args.receipt_out}, indent=2))
 
@@ -249,9 +322,10 @@ def command_recover_signing(args) -> None:
     _check_flags()
     if not args.enable_regtest: raise ContractError("REGTEST_GATE_REQUIRED", "real signer recovery requires --enable-regtest")
     config = load_json(args.config); registry = make_registry(config); bundle = load_json(args.bundle); witness = make_witness(config)
+    intent = _confirm_transaction_manually(config, registry, bundle, action="recover-signing", allow_expired=True)
     key = _role_key(config, registry, "receipt", "receipt_private_key_file")
-    typed = _type_confirmation(f"This only finalizes a previously durable signed PSBT; it will not sign again. Type 'RECOVER SIGN REGTEST {bundle['intent']['unsigned_txid']}': ")
-    result = recover_signing(config, bundle, key, registry, explicit_confirmation=typed, witness=witness)
+    result = recover_signing(config, bundle, key, registry,
+                             explicit_confirmation=f"RECOVER SIGN REGTEST {intent['unsigned_txid']}", witness=witness)
     write_json_atomic(args.receipt_out, result["receipt"])
     print(json.dumps({k: v for k, v in result.items() if k != "receipt"} | {"receipt_file": args.receipt_out}, indent=2))
 

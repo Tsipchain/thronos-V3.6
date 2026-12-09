@@ -109,7 +109,7 @@ jobs:
       - name: Compile security, evidence, quorum, and settlement modules
         run: python -m compileall -q services/d3lfoi_security.py services/m1_s1_evidence.py services/m1_s1_witness.py services/settlement_intent_m1.py services/btc_observer.py quorum_crypto.py quorum_consensus_bls.py quorum_agent.py governance/d3lfoi_credentials.py
       - name: Run D3lfoi, signed evidence, mTLS witness, quorum, and observer regressions
-        run: python -m pytest tests/test_d3lfoi_security_s1.py tests/test_m1_s1_evidence_publisher.py tests/test_m1_s1_witness.py tests/test_quorum_security_s1.py tests/test_settlement_intent_m1.py tests/test_btc_observer.py -q
+        run: python -m pytest tests/test_d3lfoi_security_s1.py tests/test_m1_s1_evidence_publisher.py tests/test_m1_s1_witness.py tests/test_quorum_security_s1.py tests/test_settlement_intent_m1.py tests/test_btc_observer.py tests/test_m1_s1_package.py -q
       - name: Run v0550 authorization, recovery, reservation concurrency, and Earn regressions
         run: python -m pytest tests/test_regtest_fresh_genesis_v0550.py tests/test_regtest_signed_lifecycle_v0550.py tests/test_regtest_settlement_v0548.py tests/test_regtest_cli_confirmation_v0550.py tests/test_regtest_authority_rotation_v0549.py tests/test_regtest_authority_recovery_v0550.py tests/test_btc_actual_clock_authorization_v1.py tests/test_btc_execution_authorization_v0545.py tests/test_pythia_btc_reserve.py tests/test_pythia_wallet_settlement_quote.py tests/test_earn_thr_linked_wallet_preflight.py tests/test_earn_account.py -q
       - name: Build deterministic Regtest-only integration package

@@ -6,7 +6,7 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
-from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
+from zipfile import ZIP_STORED, ZipFile, ZipInfo
 
 ROOT = Path(__file__).resolve().parents[1]
 VERSION = "0.5.6.0-m1-s1"
@@ -29,6 +29,7 @@ FILES = (
     "tests/test_btc_actual_clock_authorization_v1.py", "tests/test_btc_execution_authorization_v0545.py",
     "tests/test_pythia_btc_reserve.py", "tests/test_pythia_wallet_settlement_quote.py",
     "tests/test_earn_thr_linked_wallet_preflight.py", "tests/test_earn_account.py",
+    "tests/test_m1_s1_package.py",
     "docs/THRONOS_M1_S1_SECURITY_HARDENING_V0_5_6_0.md",
 )
 PROFILE = {
@@ -57,6 +58,11 @@ def sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+def normalize_text_bytes(data: bytes) -> bytes:
+    """Normalize checked-out text files so Windows and Linux package the same bytes."""
+    return data.replace(b"\r\n", b"\n")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--output", type=Path, default=ROOT / "artifacts" / "thronos-regtest-m1-s1-security-v0.5.6.0.zip")
@@ -68,20 +74,21 @@ def main() -> int:
         source = ROOT / relative
         if not source.is_file():
             raise SystemExit(f"required package file missing: {relative}")
-        entries.append((relative, source.read_bytes()))
+        entries.append((relative, normalize_text_bytes(source.read_bytes())))
     package_manifest = {
         **PROFILE,
         "files": [{"path": name, "sha256": sha256(data)} for name, data in entries],
     }
     entries.append(("PACKAGE_MANIFEST.json", (json.dumps(package_manifest, sort_keys=True, indent=2) + "\n").encode("utf-8")))
-    with ZipFile(output, "w", compression=ZIP_DEFLATED, compresslevel=9) as archive:
+    # ZIP_STORED keeps the release artifact byte-identical across runners and zlib builds.
+    with ZipFile(output, "w", compression=ZIP_STORED) as archive:
         for name, data in sorted(entries):
             info = ZipInfo(name, date_time=(2020, 1, 1, 0, 0, 0))
-            info.compress_type = ZIP_DEFLATED
+            info.compress_type = ZIP_STORED
             info.create_system = 0
             info.external_attr = 0
             info.flag_bits = 0
-            archive.writestr(info, data, compress_type=ZIP_DEFLATED, compresslevel=9)
+            archive.writestr(info, data, compress_type=ZIP_STORED)
     digest = sha256(output.read_bytes())
     sidecar = output.with_suffix(output.suffix + ".sha256")
     sidecar.write_text(f"{digest}  {output.name}\n", encoding="ascii")

@@ -8,6 +8,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from contextlib import contextmanager
+import json
 import sqlite3
 import time
 from typing import Any, Iterator, Mapping, Protocol
@@ -175,6 +176,30 @@ class BtcObserverStore:
                     anchor_hash TEXT NOT NULL CHECK(length(anchor_hash) = 64),
                     observed_at INTEGER NOT NULL CHECK(observed_at > 0)
                 );
+                CREATE TABLE IF NOT EXISTS btc_m1_observer_heads (
+                    source_id TEXT PRIMARY KEY,
+                    sequence INTEGER NOT NULL CHECK(sequence > 0),
+                    evidence_digest TEXT NOT NULL CHECK(length(evidence_digest) = 64),
+                    tip_height INTEGER NOT NULL CHECK(tip_height >= 0),
+                    tip_hash TEXT NOT NULL CHECK(length(tip_hash) = 64)
+                );
+                CREATE TABLE IF NOT EXISTS btc_m1_observer_publications (
+                    source_id TEXT NOT NULL,
+                    sequence INTEGER NOT NULL CHECK(sequence > 0),
+                    previous_digest TEXT NOT NULL CHECK(length(previous_digest) = 64),
+                    evidence_digest TEXT NOT NULL CHECK(length(evidence_digest) = 64),
+                    tip_height INTEGER NOT NULL CHECK(tip_height >= 0),
+                    tip_hash TEXT NOT NULL CHECK(length(tip_hash) = 64),
+                    envelope_json TEXT NOT NULL,
+                    PRIMARY KEY(source_id, sequence),
+                    UNIQUE(source_id, evidence_digest)
+                );
+                CREATE TRIGGER IF NOT EXISTS btc_m1_observer_publication_no_update
+                    BEFORE UPDATE ON btc_m1_observer_publications
+                    BEGIN SELECT RAISE(ABORT, 'M1 observer publications are immutable'); END;
+                CREATE TRIGGER IF NOT EXISTS btc_m1_observer_publication_no_delete
+                    BEFORE DELETE ON btc_m1_observer_publications
+                    BEGIN SELECT RAISE(ABORT, 'M1 observer publications are immutable'); END;
                 CREATE TABLE IF NOT EXISTS btc_m1_settlement_proposals (
                     proposal_hash TEXT PRIMARY KEY CHECK(length(proposal_hash) = 64),
                     intent_hash TEXT NOT NULL CHECK(length(intent_hash) = 64),
@@ -182,6 +207,28 @@ class BtcObserverStore:
                     payload_json TEXT NOT NULL,
                     created_at INTEGER NOT NULL CHECK(created_at > 0)
                 );
+                CREATE TABLE IF NOT EXISTS btc_m1_control_events (
+                    control_id TEXT NOT NULL CHECK(control_id IN ('evidence_registry','circuit_breaker')),
+                    version INTEGER NOT NULL CHECK(version > 0),
+                    digest TEXT NOT NULL CHECK(length(digest) = 64),
+                    payload_json TEXT NOT NULL,
+                    witness_acked INTEGER NOT NULL DEFAULT 0 CHECK(witness_acked IN (0,1)),
+                    PRIMARY KEY(control_id, version),
+                    UNIQUE(control_id, digest)
+                );
+                CREATE TRIGGER IF NOT EXISTS btc_m1_control_event_no_update
+                    BEFORE UPDATE ON btc_m1_control_events
+                    BEGIN SELECT RAISE(ABORT, 'M1 control events are immutable'); END;
+                CREATE TRIGGER IF NOT EXISTS btc_m1_control_event_no_delete
+                    BEFORE DELETE ON btc_m1_control_events
+                    BEGIN SELECT RAISE(ABORT, 'M1 control events are immutable'); END;
+                DROP TRIGGER IF EXISTS btc_m1_control_event_no_update;
+                CREATE TRIGGER IF NOT EXISTS btc_m1_control_event_ack_only
+                    BEFORE UPDATE ON btc_m1_control_events
+                    WHEN OLD.control_id != NEW.control_id OR OLD.version != NEW.version
+                      OR OLD.digest != NEW.digest OR OLD.payload_json != NEW.payload_json
+                      OR OLD.witness_acked != 0 OR NEW.witness_acked != 1
+                    BEGIN SELECT RAISE(ABORT, 'M1 control event acknowledgment is monotonic'); END;
                 CREATE TRIGGER IF NOT EXISTS btc_m1_proposal_no_update
                     BEFORE UPDATE ON btc_m1_settlement_proposals
                     BEGIN SELECT RAISE(ABORT, 'm1_proposal_immutable'); END;
@@ -206,6 +253,132 @@ class BtcObserverStore:
                 "SELECT * FROM btc_m1_evidence_cursor ORDER BY source_id"
             ).fetchall()
         return [dict(row) for row in rows]
+
+    def m1_control_state(self, control_id: str) -> dict[str, Any] | None:
+        if control_id not in {"evidence_registry", "circuit_breaker"}:
+            raise BtcObserverError("invalid_m1_control_id")
+        with self._connect() as con:
+            row = con.execute(
+                "SELECT control_id,version,digest,payload_json,witness_acked FROM btc_m1_control_events WHERE control_id=? ORDER BY version DESC LIMIT 1",
+                (control_id,),
+            ).fetchone()
+        if row is None:
+            return None
+        return {"control_id": row["control_id"], "version": row["version"],
+                "digest": row["digest"], "payload": json.loads(row["payload_json"]),
+                "witness_acked": bool(row["witness_acked"])}
+
+    def acknowledge_m1_control_state(self, control_id: str, version: int, digest: str) -> None:
+        if control_id not in {"evidence_registry", "circuit_breaker"}:
+            raise BtcObserverError("invalid_m1_control_id")
+        with self._connect() as con:
+            cur = con.execute("UPDATE btc_m1_control_events SET witness_acked=1 WHERE control_id=? AND version=? AND digest=? AND witness_acked=0",
+                              (control_id, version, digest))
+            if cur.rowcount != 1:
+                row = con.execute("SELECT witness_acked FROM btc_m1_control_events WHERE control_id=? AND version=? AND digest=?",
+                                  (control_id, version, digest)).fetchone()
+                if row is None or int(row["witness_acked"]) != 1:
+                    raise BtcObserverError("m1_control_acknowledgment_conflict")
+
+    def commit_m1_control_state(self, control_id: str, expected: Mapping[str, Any] | None,
+                                target: Mapping[str, Any]) -> None:
+        """Append a local monotonic control event before witness CAS.
+
+        A pending local event is recoverable only when it exactly matches the
+        signed state and the independent witness is at its immediate parent.
+        """
+        if control_id not in {"evidence_registry", "circuit_breaker"}:
+            raise BtcObserverError("invalid_m1_control_id")
+        target = dict(target)
+        if set(target) != {"version", "digest", "payload"} or not isinstance(target["payload"], Mapping):
+            raise BtcObserverError("invalid_m1_control_target")
+        version = target["version"]
+        digest = target["digest"]
+        if (isinstance(version, bool) or not isinstance(version, int) or version < 1
+                or not isinstance(digest, str) or len(digest) != 64
+                or any(c not in "0123456789abcdef" for c in digest)):
+            raise BtcObserverError("invalid_m1_control_target")
+        payload = dict(target["payload"])
+        previous_digest = payload.get("previous_digest")
+        if not isinstance(previous_digest, str) or len(previous_digest) != 64:
+            raise BtcObserverError("invalid_m1_control_target")
+        with self._connect() as con:
+            con.execute("BEGIN IMMEDIATE")
+            try:
+                row = con.execute(
+                    "SELECT control_id,version,digest,payload_json,witness_acked FROM btc_m1_control_events WHERE control_id=? ORDER BY version DESC LIMIT 1",
+                    (control_id,),
+                ).fetchone()
+                current = ({"control_id": row["control_id"], "version": row["version"],
+                            "digest": row["digest"], "payload": json.loads(row["payload_json"]),
+                            "witness_acked": bool(row["witness_acked"])} if row else None)
+                normalized_expected = None if expected is None else dict(expected)
+                if current is not None and current["version"] == version and current["digest"] == digest and current["payload"] == payload:
+                    con.commit()
+                    return
+                if current != normalized_expected:
+                    raise BtcObserverError("m1_control_high_water_conflict")
+                if current is None:
+                    valid = version == 1 and previous_digest == "0" * 64
+                else:
+                    valid = version == int(current["version"]) + 1 and previous_digest == current["digest"]
+                if not valid:
+                    raise BtcObserverError("m1_control_sequence_invalid")
+                con.execute("INSERT INTO btc_m1_control_events(control_id,version,digest,payload_json,witness_acked) VALUES(?,?,?,?,0)",
+                            (control_id, version, digest, json.dumps(payload, sort_keys=True, separators=(",", ":"))))
+                con.commit()
+            except Exception:
+                con.rollback()
+                raise
+
+    def m1_observer_head(self, source_id: str) -> dict[str, Any] | None:
+        with self._connect() as con:
+            row = con.execute("SELECT * FROM btc_m1_observer_heads WHERE source_id=?", (source_id,)).fetchone()
+        return dict(row) if row else None
+
+    def m1_observer_publication(self, source_id: str, sequence: int) -> dict[str, Any] | None:
+        with self._connect() as con:
+            row = con.execute("SELECT * FROM btc_m1_observer_publications WHERE source_id=? AND sequence=?", (source_id, sequence)).fetchone()
+        return dict(row) if row else None
+
+    def commit_m1_observer_publication(self, *, source_id: str, sequence: int,
+                                       expected_sequence: int, expected_digest: str,
+                                       previous_digest: str, evidence_digest: str,
+                                       tip_height: int, tip_hash: str,
+                                       envelope_json: str) -> None:
+        """Append a signed observer envelope with a durable compare-and-set."""
+        if not source_id or sequence != expected_sequence + 1 or previous_digest != expected_digest:
+            raise BtcObserverError("m1_observer_sequence_invalid")
+        for value, error in ((expected_digest, "invalid_m1_expected_digest"),
+                             (previous_digest, "invalid_m1_previous_digest"),
+                             (evidence_digest, "invalid_m1_evidence_digest"),
+                             (tip_hash, "invalid_m1_tip_hash")):
+            _hash256(value, error)
+        if tip_height < 0:
+            raise BtcObserverError("invalid_m1_tip_height")
+        with self._connect() as con:
+            con.execute("BEGIN IMMEDIATE")
+            try:
+                row = con.execute("SELECT sequence,evidence_digest FROM btc_m1_observer_heads WHERE source_id=?", (source_id,)).fetchone()
+                actual_sequence, actual_digest = (int(row["sequence"]), str(row["evidence_digest"])) if row else (0, "0" * 64)
+                if actual_sequence == sequence and actual_digest == evidence_digest:
+                    con.commit()
+                    return
+                if actual_sequence != expected_sequence or actual_digest != expected_digest:
+                    raise BtcObserverError("m1_observer_head_conflict")
+                con.execute("INSERT INTO btc_m1_observer_publications VALUES(?,?,?,?,?,?,?)",
+                            (source_id, sequence, previous_digest, evidence_digest, tip_height, tip_hash, envelope_json))
+                cur = con.execute("""INSERT INTO btc_m1_observer_heads(source_id,sequence,evidence_digest,tip_height,tip_hash)
+                    VALUES(?,?,?,?,?) ON CONFLICT(source_id) DO UPDATE SET sequence=excluded.sequence,
+                    evidence_digest=excluded.evidence_digest,tip_height=excluded.tip_height,tip_hash=excluded.tip_hash
+                    WHERE btc_m1_observer_heads.sequence=? AND btc_m1_observer_heads.evidence_digest=?""",
+                    (source_id, sequence, evidence_digest, tip_height, tip_hash, expected_sequence, expected_digest))
+                if cur.rowcount != 1:
+                    raise BtcObserverError("m1_observer_head_conflict")
+                con.commit()
+            except Exception:
+                con.rollback()
+                raise
 
     def commit_m1_settlement_proposal(
         self, advances: list[Mapping[str, Any]], proposal: Mapping[str, Any]

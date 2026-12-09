@@ -58,7 +58,7 @@ import fcntl
 import requests
 import redis
 from urllib.parse import urlparse
-from flask import Flask, request, jsonify, send_from_directory, render_template, render_template_string, url_for, send_file, Response, make_response, redirect
+from flask import Flask, request, jsonify, send_from_directory, render_template, render_template_string, url_for, send_file, Response, make_response, redirect, g
 
 try:
     from flask_cors import CORS
@@ -158,6 +158,18 @@ from services.l2e_edu import l2e_edu_bp
 from services.xrpl_bridge import xrpl_bridge_bp
 
 app = Flask(__name__)
+
+
+@app.before_request
+def reject_admin_credentials_in_query_string():
+    """Reject credential-shaped query arguments before any legacy route runs.
+
+    Reverse proxies should also be configured not to log query strings; this
+    guard ensures the application never accepts ADMIN_SECRET from a URL.
+    """
+    from services.d3lfoi_security import reject_admin_secret_query_parameter
+    return reject_admin_secret_query_parameter()
+
 # Allow thronoschain.org (Vercel CDN + Plesk branding site) and all subdomains,
 # plus the Railway/Render service URLs and localhost for development.
 # Uses wildcard fallback when flask_cors is unavailable.
@@ -5878,8 +5890,6 @@ def _require_commerce_or_admin_key(payload_key: str = ""):
         request.headers.get("X-Admin-Secret")
         or request.headers.get("X-API-Key")
         or request.headers.get("Authorization", "").replace("Bearer ", "", 1)
-        or request.args.get("adminSecret")
-        or request.args.get("secret")
         or payload_key
         or ""
     ).strip()
@@ -15319,38 +15329,10 @@ def call_thrai_router(router_url: str, payload: dict) -> dict:
         return {"response": response.text, "status": "secure", "provider": "thronos", "model": "thrai"}
 
 # ─── D3LFOI ADMIN HELPERS ───────────────────────────────────────────────────
-_ADMIN_TOKENS: dict[str, float] = {}
-_ADMIN_TOKEN_TTL_SECONDS = 3600
-
-
-def _generate_admin_token() -> str:
-    return secrets.token_urlsafe(32)
-
-
-def _cache_admin_token(token: str) -> None:
-    if not token:
-        return
-    _ADMIN_TOKENS[token] = time.time() + _ADMIN_TOKEN_TTL_SECONDS
-
-
-def _is_admin_authenticated() -> bool:
-    token = (request.cookies.get("d3lfoi_admin") or "").strip()
-    if not token:
-        return False
-    exp = _ADMIN_TOKENS.get(token)
-    if not exp:
-        return False
-    if exp < time.time():
-        _ADMIN_TOKENS.pop(token, None)
-        return False
-    return True
-
-
 def _admin_token_from_request(payload: dict | None = None) -> str:
     payload = payload if isinstance(payload, dict) else {}
     token = (
         (request.headers.get("X-Admin-Secret") or "").strip()
-        or (request.args.get("secret") or "").strip()
         or str(payload.get("secret") or "").strip()
     )
     if not token:
@@ -15364,13 +15346,22 @@ def require_admin(payload: dict | None = None):
     admin_secret = (os.getenv("ADMIN_SECRET") or ADMIN_SECRET or "").strip()
     if not admin_secret:
         return jsonify({"error": "admin_not_configured", "ok": False}), 503
-    if _is_admin_authenticated():
-        return None
     # Fallback for non-browser operators / curl
     token = _admin_token_from_request(payload)
     if token == admin_secret:
         return None
     return jsonify({"error": "admin_auth_required", "ok": False}), 401
+
+
+def require_d3lfoi_permission(scope: str):
+    """Role gate for D3lfoi/PYTHEIA governance routes; never accepts ADMIN_SECRET."""
+    principal = getattr(g, "d3lfoi_principal", None)
+    if principal is not None:
+        from services.d3lfoi_security import _ROLES
+        if scope in _ROLES.get(principal.role, frozenset()):
+            return None
+    from services.d3lfoi_security import authorize_flask_request
+    return authorize_flask_request(scope)
 
 
 def _ensure_admin_session(session_id: str | None = None, title: str | None = None) -> dict:
@@ -15512,36 +15503,31 @@ def _build_pytheia_runtime_report(state: dict) -> dict:
 @app.route("/api/admin/login", methods=["GET", "POST"])
 def api_admin_login():
     if request.method == "GET":
-        expected = (os.getenv("ADMIN_SECRET") or ADMIN_SECRET or "").strip()
-        return jsonify({"ok": True, "configured": bool(expected), "hint": "Use POST with JSON {secret}", "method": "POST"}), 200
+        return jsonify({"ok": True, "authentication": "role credential", "request_validity_seconds": 60}), 200
+    from services.d3lfoi_security import login_flask_request
+    return login_flask_request()
 
-    data = request.get_json(silent=True) or {}
-    secret = (data.get("secret") or "").strip()
-    expected = (os.getenv("ADMIN_SECRET") or ADMIN_SECRET or "").strip()
 
-    if not expected:
-        return jsonify({"ok": False, "error": "admin_not_configured"}), 503
-
-    if not secret or secret != expected:
-        return jsonify({"ok": False, "error": "invalid_admin_secret"}), 401
-
-    token = _generate_admin_token()
-    _cache_admin_token(token)
-    resp = make_response(jsonify({"ok": True}))
-    resp.set_cookie(
-        "d3lfoi_admin",
-        token,
-        max_age=_ADMIN_TOKEN_TTL_SECONDS,
-        httponly=True,
-        secure=True,
-        samesite="Strict",
-    )
-    return resp
+@app.route("/api/admin/logout", methods=["POST"])
+def api_admin_logout():
+    denied = require_d3lfoi_permission("d3lfoi:read")
+    if denied:
+        return denied
+    from services.d3lfoi_security import get_security_store
+    token = (request.cookies.get("d3lfoi_session") or "").strip()
+    auth = (request.headers.get("Authorization") or "").strip()
+    if auth.startswith("Bearer "):
+        token = auth[7:].strip()
+    get_security_store().logout(token, route=request.path)
+    response = jsonify(ok=True)
+    response.delete_cookie("d3lfoi_session", path="/")
+    response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 @app.route("/api/admin/ai/health", methods=["GET"])
 def api_admin_ai_health():
-    denied = require_admin()
+    denied = require_d3lfoi_permission("d3lfoi:read")
     if denied:
         return denied
 
@@ -15571,7 +15557,7 @@ def api_admin_ai_health():
 
 @app.route("/api/admin/models", methods=["GET"])
 def api_admin_models():
-    denied = require_admin()
+    denied = require_d3lfoi_permission("d3lfoi:read")
     if denied:
         return denied
     snapshot = _load_model_catalog_snapshot()
@@ -15589,7 +15575,7 @@ def api_admin_models():
 @app.route("/api/admin/models/toggle", methods=["POST"])
 def api_admin_models_toggle():
     data = request.get_json(silent=True) or {}
-    denied = require_admin(data)
+    denied = require_d3lfoi_permission("d3lfoi:governance")
     if denied:
         return denied
     model_id = (data.get("model_id") or "").strip()
@@ -15640,7 +15626,7 @@ def _scan_repo_agent_files(limit: int = 120):
 
 @app.route("/api/admin/agents", methods=["GET"])
 def api_admin_agents():
-    denied = require_admin()
+    denied = require_d3lfoi_permission("d3lfoi:read")
     if denied:
         return denied
     now = datetime.utcnow().isoformat(timespec="seconds") + "Z"
@@ -15658,7 +15644,7 @@ def api_admin_agents():
 
 @app.route("/api/admin/pytheia/state", methods=["GET"])
 def api_admin_pytheia_state():
-    denied = require_admin()
+    denied = require_d3lfoi_permission("d3lfoi:read")
     if denied:
         return denied
 
@@ -15676,7 +15662,7 @@ def api_admin_pytheia_state():
 @app.route("/api/admin/pytheia/control", methods=["POST"])
 def api_admin_pytheia_control():
     data = request.get_json(silent=True) or {}
-    denied = require_admin(data)
+    denied = require_d3lfoi_permission("d3lfoi:governance")
     if denied:
         return denied
 
@@ -16343,7 +16329,7 @@ def api_sigbalbot_wallet_snapshots():
 @app.route("/api/admin/ai/chat", methods=["POST"])
 def api_admin_ai_chat():
     data = request.get_json(silent=True) or {}
-    denied = require_admin(data)
+    denied = require_d3lfoi_permission("d3lfoi:chat")
     if denied:
         return denied
 
@@ -16463,7 +16449,7 @@ def api_admin_ai_chat():
 @app.route("/api/admin/ai/voice_hook", methods=["POST"])
 def api_admin_ai_voice_hook():
     data = request.get_json(silent=True) or {}
-    denied = require_admin(data)
+    denied = require_d3lfoi_permission("d3lfoi:chat")
     if denied:
         return denied
 
@@ -16481,10 +16467,9 @@ def api_admin_ai_voice_hook():
         "model_id": data.get("model_id") or "auto",
         "lang": data.get("lang") or "el",
         "session_id": data.get("session_id"),
-        "secret": _admin_token_from_request(data),
         "system_prompt": data.get("system_prompt") or "",
     }
-    with app.test_request_context("/api/admin/ai/chat", method="POST", json=payload, headers={"X-Admin-Secret": _admin_token_from_request(data)}):
+    with app.test_request_context("/api/admin/ai/chat", method="POST", json=payload):
         resp = api_admin_ai_chat()
     if isinstance(resp, tuple):
         body, status = resp
@@ -19811,9 +19796,9 @@ def api_ai_score_v1():
 
 @app.route(f"{API_BASE_PREFIX}/ai/interactions", methods=["GET"])
 def api_ai_interactions_list():
-    secret = request.args.get("secret", "")
-    if secret != ADMIN_SECRET:
-        return jsonify(error="Forbidden"), 403
+    denied = require_d3lfoi_permission("d3lfoi:read")
+    if denied:
+        return denied
 
     provider = request.args.get("provider") or None
     model = request.args.get("model") or None
@@ -19852,9 +19837,9 @@ def api_ai_interactions_list():
 
 @app.route(f"{API_BASE_PREFIX}/ai/metrics/summary", methods=["GET"])
 def api_ai_metrics_summary():
-    secret = request.args.get("secret", "")
-    if secret != ADMIN_SECRET:
-        return jsonify(error="Forbidden"), 403
+    denied = require_d3lfoi_permission("d3lfoi:read")
+    if denied:
+        return denied
 
     provider = request.args.get("provider") or None
     model = request.args.get("model") or None
@@ -20117,6 +20102,10 @@ def api_ai_files_upload():
         wallet = (request.form.get("wallet") or "").strip()
         session_id = (request.form.get("session_id") or "").strip()
         purpose = (request.form.get("purpose") or "chat").strip()
+        if purpose == "d3lfoi_admin_chat":
+            denied = require_d3lfoi_permission("d3lfoi:chat")
+            if denied:
+                return denied
         guest_id = get_or_set_guest_id() if not wallet else None
 
         os.makedirs(AI_UPLOADS_DIR, exist_ok=True)

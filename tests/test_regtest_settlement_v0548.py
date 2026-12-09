@@ -412,8 +412,8 @@ def _process_reserve(path, artifact_dir, witness_db, bundle, registry, now_text,
         result = journal.reserve(bundle, registry, now=now, executor_id=bundle["intent"]["single_executor_id"], fence=1, request_id=f"race-reserve-{process_id}")
         journal.close(); queue.put(("ok", result["status"]))
     except Exception as exc:
-        traceback.print_exc()
-        queue.put(("error", getattr(exc, "code", type(exc).__name__)))
+        queue.put(("error", getattr(exc, "code", type(exc).__name__),
+                   type(exc).__name__, str(exc), traceback.format_exc()))
 
 
 def _process_claim(path, artifact_dir, witness_db, auth_ref, queue, process_id):
@@ -423,11 +423,11 @@ def _process_claim(path, artifact_dir, witness_db, auth_ref, queue, process_id):
         result = journal.claim_signing(auth_ref, request_id=f"race-sign-{process_id}")
         journal.close(); queue.put(("ok", result["status"]))
     except Exception as exc:
-        traceback.print_exc()
-        queue.put(("error", getattr(exc, "code", type(exc).__name__)))
+        queue.put(("error", getattr(exc, "code", type(exc).__name__),
+                   type(exc).__name__, str(exc), traceback.format_exc()))
 
 
-@pytest.mark.parametrize("iteration", range(5))
+@pytest.mark.parametrize("iteration", range(10))
 def test_independent_process_reservation_and_signing_claim_have_one_winner(tmp_path, iteration):
     registry, _, bundle, _, _ = make_bundle()
     witness, config = create_durable_state(tmp_path, registry)
@@ -438,7 +438,9 @@ def test_independent_process_reservation_and_signing_claim_have_one_winner(tmp_p
     for process in workers: process.join(20); assert process.exitcode == 0
     reserve_results = [queue.get(timeout=2) for _ in workers]
     assert sum(result[0] == "ok" for result in reserve_results) == 1, reserve_results
-    assert all(result[1] in {"reserved", "AUTHORIZATION_ALREADY_RESERVED", "AUTHORIZATION_REPLAYED", "LOCAL_ROLLBACK_OR_CRASH_DIVERGENCE", "INDEPENDENT_CHECKPOINT_DIVERGENCE"} for result in reserve_results)
+    assert [result[1] for result in reserve_results if result[0] == "ok"] == ["reserved"], reserve_results
+    reserve_losers = [result for result in reserve_results if result[0] == "error"]
+    assert len(reserve_losers) == 1 and reserve_losers[0][1] in {"AUTHORIZATION_ALREADY_RESERVED", "OUTPOINT_ALREADY_RESERVED", "AUTHORIZATION_REPLAYED"}, reserve_results
     journal = DurableJournal(config["journal_file"], config["signed_transaction_dir"], witness, authority_id=config["authority_id"])
     try:
         assert journal.assert_synchronized()["sequence"] == 1
@@ -450,7 +452,9 @@ def test_independent_process_reservation_and_signing_claim_have_one_winner(tmp_p
     for process in workers: process.join(20); assert process.exitcode == 0
     claim_results = [queue2.get(timeout=2) for _ in workers]
     assert sum(result[0] == "ok" for result in claim_results) == 1, claim_results
-    assert all(result[1] in {"signing_started", "SIGNING_CLAIM_ALREADY_CONSUMED", "LOCAL_ROLLBACK_OR_CRASH_DIVERGENCE", "INDEPENDENT_CHECKPOINT_DIVERGENCE"} for result in claim_results)
+    assert [result[1] for result in claim_results if result[0] == "ok"] == ["signing_started"], claim_results
+    claim_losers = [result for result in claim_results if result[0] == "error"]
+    assert len(claim_losers) == 1 and claim_losers[0][1] == "SIGNING_CLAIM_ALREADY_CONSUMED", claim_results
     journal = DurableJournal(config["journal_file"], config["signed_transaction_dir"], witness, authority_id=config["authority_id"])
     try: assert journal.assert_synchronized()["sequence"] == 2
     finally: journal.close()

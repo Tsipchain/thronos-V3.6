@@ -540,7 +540,7 @@ class PythiaNodeManager:
     # ========================================================================
 
     def oracle_verify_data(self, data_type: str, data: Any) -> Dict[str, Any]:
-        """Oracle service: Verify real-world data"""
+        """Return a non-authoritative receipt; Pythia cannot attest financial evidence."""
         logger.info(f"🔮 Oracle verifying {data_type} data...")
 
         self.node_status.oracle_requests += 1
@@ -549,31 +549,16 @@ class PythiaNodeManager:
             'timestamp': datetime.utcnow().isoformat(),
             'data_type': data_type,
             'verified': False,
+            'financial_trust_eligible': False,
+            'evidence_status': 'independent_signature_required',
             'confidence': 0.0,
             'oracle_signature': '',
         }
-
-        # Simulate verification logic
-        if data_type == 'btc_price':
-            # In production, would fetch from multiple sources
-            verification['verified'] = True
-            verification['confidence'] = 0.95
-        elif data_type == 'amm_price':
-            verification['verified'] = True
-            verification['confidence'] = 0.99
-
-        # Generate oracle signature
-        verification['oracle_signature'] = self._sign_oracle_data(verification)
 
         # Log to oracle ledger
         self._log_oracle_request(verification)
 
         return verification
-
-    def _sign_oracle_data(self, data: Dict[str, Any]) -> str:
-        """Sign oracle data with node's key"""
-        data_str = json.dumps(data, sort_keys=True)
-        return hashlib.sha256(data_str.encode()).hexdigest()
 
     def _log_oracle_request(self, verification: Dict[str, Any]):
         """Log oracle request to ledger"""

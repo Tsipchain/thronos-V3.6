@@ -1,55 +1,75 @@
-name: THRONOS headless settlement M1
+name: THRONOS v0.5.6.0 M1-S1 security and settlement regressions
 
 on:
   pull_request:
     paths:
-      - "services/settlement_intent_m1.py"
-      - "services/btc_observer.py"
+      - "delphi_admin.py"
+      - "governance/**"
       - "pythia_node_manager.py"
+      - "quorum_agent.py"
+      - "quorum_consensus_bls.py"
+      - "quorum_crypto.py"
+      - "requirements*.txt"
+      - "schemas/*m1*.schema.json"
+      - "server.py"
+      - "services/btc_observer.py"
+      - "services/d3lfoi_security.py"
+      - "services/m1_s1_*.py"
+      - "services/settlement_intent_m1.py"
+      - "templates/d3lfoi_admin.html"
+      - "tests/test_d3lfoi_security_s1.py"
+      - "tests/test_m1_s1_*.py"
+      - "tests/test_quorum_security_s1.py"
       - "tests/test_settlement_intent_m1.py"
       - "tests/test_btc_observer.py"
+      - "tests/test_regtest_*.py"
+      - "tests/test_btc_actual_clock_authorization_v1.py"
+      - "tests/test_btc_execution_authorization_v0545.py"
       - "tests/test_pythia_btc_reserve.py"
       - "tests/test_pythia_wallet_settlement_quote.py"
       - "tests/test_earn_thr_linked_wallet_preflight.py"
-      - "tests/test_regtest_fresh_genesis_v0550.py"
-      - "tests/test_regtest_signed_lifecycle_v0550.py"
-      - "tests/test_regtest_settlement_v0548.py"
-      - "tests/test_regtest_cli_confirmation_v0550.py"
-      - "tests/test_regtest_authority_rotation_v0549.py"
-      - "tests/test_regtest_authority_recovery_v0550.py"
-      - "tests/test_btc_actual_clock_authorization_v1.py"
-      - "tests/test_btc_execution_authorization_v0545.py"
-      - "schemas/settlement-*-m1.schema.json"
-      - "docs/THRONOS_HEADLESS_SETTLEMENT_SIGNER_M1_V0_5_6_0.md"
-      - "docs/THRONOS_HEADLESS_SETTLEMENT_SIGNER_MILESTONE_V0_5_6_0.md"
-      - "docs/examples/settlement-intent-m1-vector.json"
+      - "tests/test_earn_account.py"
+      - "thronos_regtest_settlement/journal.py"
+      - "thronos_regtest_settlement/witness.py"
+      - "docs/THRONOS_M1_S1_SECURITY_HARDENING_V0_5_6_0.md"
       - "THRONOS_MASTER_STATUS.md"
+      - "scripts/build_m1_s1_package.py"
       - ".github/workflows/headless-settlement-m1.yml"
   push:
     branches:
-      - "codex/headless-m1-v0560-*"
+      - "codex/headless-m1-s1-security-*"
     paths:
-      - "services/settlement_intent_m1.py"
-      - "services/btc_observer.py"
+      - "delphi_admin.py"
+      - "governance/**"
       - "pythia_node_manager.py"
+      - "quorum_agent.py"
+      - "quorum_consensus_bls.py"
+      - "quorum_crypto.py"
+      - "requirements*.txt"
+      - "schemas/*m1*.schema.json"
+      - "server.py"
+      - "services/btc_observer.py"
+      - "services/d3lfoi_security.py"
+      - "services/m1_s1_*.py"
+      - "services/settlement_intent_m1.py"
+      - "templates/d3lfoi_admin.html"
+      - "tests/test_d3lfoi_security_s1.py"
+      - "tests/test_m1_s1_*.py"
+      - "tests/test_quorum_security_s1.py"
       - "tests/test_settlement_intent_m1.py"
       - "tests/test_btc_observer.py"
+      - "tests/test_regtest_*.py"
+      - "tests/test_btc_actual_clock_authorization_v1.py"
+      - "tests/test_btc_execution_authorization_v0545.py"
       - "tests/test_pythia_btc_reserve.py"
       - "tests/test_pythia_wallet_settlement_quote.py"
       - "tests/test_earn_thr_linked_wallet_preflight.py"
-      - "tests/test_regtest_fresh_genesis_v0550.py"
-      - "tests/test_regtest_signed_lifecycle_v0550.py"
-      - "tests/test_regtest_settlement_v0548.py"
-      - "tests/test_regtest_cli_confirmation_v0550.py"
-      - "tests/test_regtest_authority_rotation_v0549.py"
-      - "tests/test_regtest_authority_recovery_v0550.py"
-      - "tests/test_btc_actual_clock_authorization_v1.py"
-      - "tests/test_btc_execution_authorization_v0545.py"
-      - "schemas/settlement-*-m1.schema.json"
-      - "docs/THRONOS_HEADLESS_SETTLEMENT_SIGNER_M1_V0_5_6_0.md"
-      - "docs/THRONOS_HEADLESS_SETTLEMENT_SIGNER_MILESTONE_V0_5_6_0.md"
-      - "docs/examples/settlement-intent-m1-vector.json"
+      - "tests/test_earn_account.py"
+      - "thronos_regtest_settlement/journal.py"
+      - "thronos_regtest_settlement/witness.py"
+      - "docs/THRONOS_M1_S1_SECURITY_HARDENING_V0_5_6_0.md"
       - "THRONOS_MASTER_STATUS.md"
+      - "scripts/build_m1_s1_package.py"
       - ".github/workflows/headless-settlement-m1.yml"
   workflow_dispatch:
 
@@ -57,20 +77,25 @@ permissions:
   contents: read
 
 jobs:
-  regression:
-    name: ${{ matrix.os }} read-only settlement M1 regressions
+  security-regression:
+    name: ${{ matrix.os }} M1-S1 and preserved settlement/Earn regressions
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
         os: [windows-latest, ubuntu-latest]
     env:
+      # Path.read_text() in preserved source-inspection tests must decode UTF-8
+      # consistently on Windows runners, whose locale may default to cp1252.
+      PYTHONUTF8: "1"
+      BTC_PLEDGE_ENABLED: "0"
+      BRIDGE_DEPOSIT_ENABLED: "0"
+      BRIDGE_WITHDRAW_ENABLED: "0"
+      BTC_DEPOSIT_DELIVERY_ENABLED: "0"
       EARN_BTC_EXTERNAL_CASHOUT_ENABLED: "0"
       EARN_BTC_AUTOMATIC_PAYOUT_ENABLED: "0"
-      BTC_DEPOSIT_DELIVERY_ENABLED: "0"
       CREDIT_ENABLED: "0"
-      BRIDGE_WITHDRAW_ENABLED: "0"
       SYSTEM_WALLET_SETTLEMENT_ENABLED: "0"
     steps:
       - uses: actions/checkout@v4
@@ -80,8 +105,20 @@ jobs:
           cache: pip
           cache-dependency-path: requirements-regtest-runtime.txt
       - name: Install isolated regression dependencies
-        run: python -m pip install --disable-pip-version-check pytest jsonschema "cryptography>=41,<51"
-      - name: Compile M1 and existing observer/coordinator
-        run: python -m compileall -q services/settlement_intent_m1.py services/btc_observer.py pythia_node_manager.py
-      - name: Run M1, preserved v0550 authorization, observer, reserve, quote and Earn regressions
-        run: python -m pytest tests/test_settlement_intent_m1.py tests/test_regtest_fresh_genesis_v0550.py tests/test_regtest_signed_lifecycle_v0550.py tests/test_regtest_settlement_v0548.py tests/test_regtest_cli_confirmation_v0550.py tests/test_regtest_authority_rotation_v0549.py tests/test_regtest_authority_recovery_v0550.py tests/test_btc_actual_clock_authorization_v1.py tests/test_btc_execution_authorization_v0545.py tests/test_btc_observer.py tests/test_pythia_btc_reserve.py tests/test_pythia_wallet_settlement_quote.py tests/test_earn_thr_linked_wallet_preflight.py -q
+        run: python -m pip install --disable-pip-version-check pytest jsonschema "cryptography>=41,<51" Flask flask-cors "chia_rs==0.50.0"
+      - name: Compile security, evidence, quorum, and settlement modules
+        run: python -m compileall -q services/d3lfoi_security.py services/m1_s1_evidence.py services/m1_s1_witness.py services/settlement_intent_m1.py services/btc_observer.py quorum_crypto.py quorum_consensus_bls.py quorum_agent.py governance/d3lfoi_credentials.py
+      - name: Run D3lfoi, signed evidence, mTLS witness, quorum, and observer regressions
+        run: python -m pytest tests/test_d3lfoi_security_s1.py tests/test_m1_s1_evidence_publisher.py tests/test_m1_s1_witness.py tests/test_quorum_security_s1.py tests/test_settlement_intent_m1.py tests/test_btc_observer.py tests/test_m1_s1_package.py -q
+      - name: Run v0550 authorization, recovery, reservation concurrency, and Earn regressions
+        run: python -m pytest tests/test_regtest_fresh_genesis_v0550.py tests/test_regtest_signed_lifecycle_v0550.py tests/test_regtest_settlement_v0548.py tests/test_regtest_cli_confirmation_v0550.py tests/test_regtest_authority_rotation_v0549.py tests/test_regtest_authority_recovery_v0550.py tests/test_btc_actual_clock_authorization_v1.py tests/test_btc_execution_authorization_v0545.py tests/test_pythia_btc_reserve.py tests/test_pythia_wallet_settlement_quote.py tests/test_earn_thr_linked_wallet_preflight.py tests/test_earn_account.py -q
+      - name: Build deterministic Regtest-only integration package
+        run: python scripts/build_m1_s1_package.py --output artifacts/thronos-regtest-m1-s1-security-v0.5.6.0.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: thronos-regtest-m1-s1-security-v0.5.6.0-${{ matrix.os }}
+          path: |
+            artifacts/thronos-regtest-m1-s1-security-v0.5.6.0.zip
+            artifacts/thronos-regtest-m1-s1-security-v0.5.6.0.zip.sha256
+          if-no-files-found: error
+          retention-days: 30

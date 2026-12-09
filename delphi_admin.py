@@ -1,4 +1,4 @@
-"""Delphi (D3lfoi) Admin Blueprint — AI Layer Management Console.
+"""D3lfoi governance and operations blueprint.
 
 Provides admin-only endpoints for:
 - AI layer health monitoring (providers, models, corpus, credits)
@@ -7,8 +7,8 @@ Provides admin-only endpoints for:
 - AI usage statistics and diagnostics
 - Direct admin chat (bypasses credits billing)
 
-All endpoints require ADMIN_SECRET authentication.
-Works on ALL node roles (master, ai_core, worker).
+Endpoints use short-lived, role-scoped D3lfoi sessions. No credential is read
+from an URL or logged. Works on ALL node roles (master, ai_core, worker).
 """
 
 import json
@@ -25,28 +25,18 @@ logger = logging.getLogger("thronos-delphi")
 delphi_bp = Blueprint("delphi", __name__)
 
 
-def _admin_ok() -> bool:
-    """Check admin authentication from request headers/params."""
-    expected = (os.getenv("ADMIN_SECRET") or "").strip()
-    if not expected:
-        return False
-    provided = (
-        request.headers.get("X-Admin-Secret")
-        or request.headers.get("X-API-Key")
-        or request.headers.get("Authorization", "").replace("Bearer ", "", 1)
-        or request.args.get("adminSecret")
-        or request.args.get("secret")
-        or (request.get_json(silent=True) or {}).get("adminSecret")
-        or (request.get_json(silent=True) or {}).get("secret")
-        or ""
-    ).strip()
-    return bool(provided and provided == expected)
-
-
 def _require_admin():
-    if not _admin_ok():
-        return jsonify(ok=False, error="unauthorized"), 401
-    return None
+    """Compatibility name for the route-local role and replay guard."""
+    from services.d3lfoi_security import authorize_flask_request
+
+    path = request.path.rstrip("/")
+    if path.endswith("/chat"):
+        scope = "d3lfoi:chat"
+    elif request.method in {"POST", "PUT", "PATCH", "DELETE"}:
+        scope = "d3lfoi:governance"
+    else:
+        scope = "d3lfoi:read"
+    return authorize_flask_request(scope)
 
 
 # ── Health & Diagnostics ────────────────────────────────────────────────────

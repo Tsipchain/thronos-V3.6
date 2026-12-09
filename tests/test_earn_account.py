@@ -2894,11 +2894,16 @@ class TestWalletUnlockPledgeLedger:
     def test_user_isolation_and_no_secret_fields(self, store, user_a, user_b):
         uid = user_a["earn_user_id"]
         _seed_thc_confirmed(store, uid, "10025.000000")
-        pledge = store.create_wallet_unlock_pledge(uid, idempotency_key="unlock-isolation")
+        # A public random identifier can coincidentally contain a secret-field
+        # word. Pin a value that contains "pin" so this checks field names,
+        # rather than incorrectly treating arbitrary field values as secrets.
+        with patch("services.earn_account.secrets.token_urlsafe", return_value="public-pin-fragment"):
+            pledge = store.create_wallet_unlock_pledge(uid, idempotency_key="unlock-isolation")
         assert store.wallet_unlock_pledges(user_b["earn_user_id"]) == []
-        details = str(store.wallet_unlock_pledges(uid))
+        details = store.wallet_unlock_pledges(uid)
+        assert "pin" in pledge["pledge_id"]
         for forbidden in ("private_key", "seed", "pin", "biometric", "recovery"):
-            assert forbidden not in details.lower()
+            assert all(forbidden not in str(field).lower() for row in details for field in row)
         with pytest.raises(EarnError, match="wallet_unlock_pledge_not_found"):
             store.release_wallet_unlock_pledge(user_b["earn_user_id"], pledge["pledge_id"])
 

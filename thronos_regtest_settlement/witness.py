@@ -72,6 +72,11 @@ class SQLiteWitness:
         self.db.execute("CREATE TABLE IF NOT EXISTS witness_state (id INTEGER PRIMARY KEY CHECK(id=1), profile TEXT NOT NULL, authority_id TEXT NOT NULL, epoch INTEGER NOT NULL, sequence INTEGER NOT NULL, checkpoint_hash TEXT NOT NULL, previous_checkpoint_hash TEXT NOT NULL, payload_json TEXT NOT NULL)")
         self.db.execute("CREATE TABLE IF NOT EXISTS authority_rotations (rotation_id TEXT PRIMARY KEY, certificate_hash TEXT NOT NULL UNIQUE, from_epoch INTEGER NOT NULL UNIQUE, to_epoch INTEGER NOT NULL UNIQUE, previous_checkpoint_hash TEXT NOT NULL, checkpoint_hash TEXT NOT NULL UNIQUE, certificate_json TEXT NOT NULL)")
         self.db.execute("CREATE TABLE IF NOT EXISTS genesis_authorizations (bootstrap_id TEXT PRIMARY KEY, authorization_hash TEXT NOT NULL UNIQUE, authority_id TEXT NOT NULL, epoch INTEGER NOT NULL, registry_sha256 TEXT NOT NULL, checkpoint_hash TEXT NOT NULL UNIQUE, authorization_json TEXT NOT NULL)")
+        # M1 monitoring has its own tables and CAS endpoints. These records are
+        # never read by or translated into v0550 execution authorization state.
+        self.db.execute("CREATE TABLE IF NOT EXISTS m1_evidence_checkpoints (source_id TEXT PRIMARY KEY, sequence INTEGER NOT NULL, evidence_digest TEXT NOT NULL, tip_height INTEGER NOT NULL, tip_hash TEXT NOT NULL, proposal_hash TEXT NOT NULL)")
+        self.db.execute("CREATE TABLE IF NOT EXISTS m1_registry_state (id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL, digest TEXT NOT NULL, root_fingerprint TEXT NOT NULL, previous_digest TEXT NOT NULL)")
+        self.db.execute("CREATE TABLE IF NOT EXISTS m1_circuit_breaker_state (id INTEGER PRIMARY KEY CHECK(id=1), version INTEGER NOT NULL, digest TEXT NOT NULL, payload_json TEXT NOT NULL)")
         row = self.db.execute("SELECT * FROM witness_state WHERE id=1").fetchone()
         if row is None and initialize:
             if genesis is None:
@@ -139,9 +144,16 @@ class SQLiteWitness:
                 if self.db.execute("SELECT 1 FROM genesis_authorizations LIMIT 1").fetchone():
                     raise ContractError("FRESH_GENESIS_AUTHORIZATION_REPLAYED", "bootstrap authorization was already consumed")
                 tables = {row[0] for row in self.db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-                unknown = tables - {"witness_state", "authority_rotations", "genesis_authorizations", "sqlite_sequence"}
+                allowed_tables = {
+                    "witness_state", "authority_rotations", "genesis_authorizations", "sqlite_sequence",
+                    "m1_evidence_checkpoints", "m1_registry_state", "m1_circuit_breaker_state",
+                }
+                unknown = tables - allowed_tables
                 if unknown:
                     raise ContractError("FRESH_GENESIS_STATE_NOT_EMPTY", "witness contains unrecognized durable tables")
+                for table in ("m1_evidence_checkpoints", "m1_registry_state", "m1_circuit_breaker_state"):
+                    if self.db.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone():
+                        raise ContractError("FRESH_GENESIS_STATE_NOT_EMPTY", "M1 evidence state exists; a fresh execution genesis is forbidden")
                 verified = verify_fresh_genesis_authorization(authorization, registry, now=now)
                 genesis = fresh_genesis_checkpoint(authorization, registry, now=now)
                 self.db.execute("INSERT INTO witness_state VALUES(1,?,?,?,?,?,?,?)", (
@@ -204,6 +216,154 @@ class SQLiteWitness:
                 self.db.execute("ROLLBACK")
                 raise
 
+    @staticmethod
+    def _m1_hash(value: object) -> bool:
+        return (isinstance(value, str) and len(value) == 64
+                and all(char in "0123456789abcdef" for char in value))
+
+    def m1_read_checkpoints(self) -> dict[str, dict[str, Any]]:
+        with self.lock:
+            rows = self.db.execute("SELECT source_id,sequence,evidence_digest,tip_height,tip_hash,proposal_hash FROM m1_evidence_checkpoints ORDER BY source_id").fetchall()
+            return {row["source_id"]: {
+                "sequence": row["sequence"], "evidence_digest": row["evidence_digest"],
+                "tip_height": row["tip_height"], "tip_hash": row["tip_hash"],
+                "proposal_hash": row["proposal_hash"],
+            } for row in rows}
+
+    def m1_compare_and_advance_batch(self, expected: Mapping[str, Any], target: Mapping[str, Any], *, proposal_hash: str) -> bool:
+        if not expected or set(expected) != set(target) or not self._m1_hash(proposal_hash):
+            raise ContractError("M1_EVIDENCE_REQUEST_INVALID", "M1 evidence checkpoint batch is malformed")
+        with self.lock:
+            self.db.execute("BEGIN IMMEDIATE")
+            try:
+                current = self.m1_read_checkpoints()
+                for source_id, wanted in expected.items():
+                    actual = current.get(source_id)
+                    desired = target[source_id]
+                    if not isinstance(source_id, str) or not source_id or not isinstance(desired, Mapping):
+                        raise ContractError("M1_EVIDENCE_REQUEST_INVALID", "M1 evidence checkpoint row is malformed")
+                    desired = dict(desired)
+                    if set(desired) != {"sequence", "evidence_digest", "tip_height", "tip_hash", "proposal_hash"}:
+                        raise ContractError("M1_EVIDENCE_REQUEST_INVALID", "M1 evidence checkpoint fields are malformed")
+                    if (not self._m1_hash(desired["evidence_digest"]) or not self._m1_hash(desired["tip_hash"])
+                            or desired["proposal_hash"] != proposal_hash
+                            or not isinstance(desired["sequence"], int) or isinstance(desired["sequence"], bool)
+                            or not isinstance(desired["tip_height"], int) or isinstance(desired["tip_height"], bool)):
+                        raise ContractError("M1_EVIDENCE_REQUEST_INVALID", "M1 evidence checkpoint values are malformed")
+                    if actual == desired:
+                        continue
+                    if actual != wanted:
+                        return self._rollback_false()
+                    expected_sequence = 1 if wanted is None else int(wanted["sequence"]) + 1
+                    if desired["sequence"] != expected_sequence:
+                        raise ContractError("M1_EVIDENCE_SEQUENCE_INVALID", "M1 evidence sequence must advance by one")
+                for source_id, desired in target.items():
+                    self.db.execute(
+                        "INSERT INTO m1_evidence_checkpoints VALUES(?,?,?,?,?,?) "
+                        "ON CONFLICT(source_id) DO UPDATE SET sequence=excluded.sequence,evidence_digest=excluded.evidence_digest,tip_height=excluded.tip_height,tip_hash=excluded.tip_hash,proposal_hash=excluded.proposal_hash",
+                        (source_id, desired["sequence"], desired["evidence_digest"], desired["tip_height"], desired["tip_hash"], desired["proposal_hash"]))
+                self.db.execute("COMMIT")
+                return True
+            except Exception:
+                if self.db.in_transaction:
+                    self.db.execute("ROLLBACK")
+                raise
+
+    def _rollback_false(self) -> bool:
+        self.db.execute("ROLLBACK")
+        return False
+
+    def m1_read_registry_state(self) -> dict[str, Any] | None:
+        with self.lock:
+            row = self.db.execute("SELECT revision,digest,root_fingerprint,previous_digest FROM m1_registry_state WHERE id=1").fetchone()
+            return dict(row) if row else None
+
+    def m1_compare_and_set_registry(self, expected: Mapping[str, Any] | None, target: Mapping[str, Any]) -> bool:
+        fields = {"revision", "digest", "root_fingerprint", "previous_digest"}
+        target = dict(target)
+        if (set(target) != fields or not isinstance(target["revision"], int) or isinstance(target["revision"], bool)
+                or target["revision"] < 1 or any(not self._m1_hash(target[key]) for key in fields - {"revision"})):
+            raise ContractError("M1_REGISTRY_REQUEST_INVALID", "M1 registry checkpoint is malformed")
+        with self.lock:
+            self.db.execute("BEGIN IMMEDIATE")
+            try:
+                current = self.m1_read_registry_state()
+                if current == target:
+                    self.db.execute("COMMIT")
+                    return True
+                if current != (dict(expected) if expected is not None else None):
+                    self.db.execute("ROLLBACK")
+                    return False
+                if current is None:
+                    valid = target["revision"] == 1 and target["previous_digest"] == "0" * 64
+                else:
+                    valid = (target["revision"] == current["revision"] + 1
+                             and target["previous_digest"] == current["digest"]
+                             and target["root_fingerprint"] == current["root_fingerprint"])
+                if not valid:
+                    raise ContractError("M1_REGISTRY_SEQUENCE_INVALID", "M1 registry must advance monotonically under its pinned root")
+                self.db.execute("INSERT INTO m1_registry_state VALUES(1,?,?,?,?) ON CONFLICT(id) DO UPDATE SET revision=excluded.revision,digest=excluded.digest,root_fingerprint=excluded.root_fingerprint,previous_digest=excluded.previous_digest",
+                                (target["revision"], target["digest"], target["root_fingerprint"], target["previous_digest"]))
+                self.db.execute("COMMIT")
+                return True
+            except Exception:
+                if self.db.in_transaction:
+                    self.db.execute("ROLLBACK")
+                raise
+
+    def m1_read_circuit_breaker(self) -> dict[str, Any] | None:
+        with self.lock:
+            row = self.db.execute("SELECT version,digest,payload_json FROM m1_circuit_breaker_state WHERE id=1").fetchone()
+            if not row:
+                return None
+            return {"version": row["version"], "digest": row["digest"], "payload": strict_json(row["payload_json"])}
+
+    def m1_compare_and_set_circuit_breaker(self, expected: Mapping[str, Any] | None, target: Mapping[str, Any]) -> bool:
+        target = dict(target)
+        if set(target) != {"version", "digest", "payload"} or not isinstance(target["payload"], Mapping):
+            raise ContractError("M1_CIRCUIT_BREAKER_REQUEST_INVALID", "M1 circuit breaker state is malformed")
+        payload = dict(target["payload"])
+        if (set(payload) != {"domain", "state", "version", "changed_at", "expires_at", "previous_digest", "reason", "signatures"}
+                or payload.get("domain") != "thronos/m1/circuit-breaker/v1"
+                or payload.get("state") not in {"open", "closed"}
+                or payload.get("version") != target.get("version")
+                or not isinstance(payload.get("signatures"), list)
+                or not isinstance(payload.get("changed_at"), int) or isinstance(payload.get("changed_at"), bool)
+                or not isinstance(payload.get("expires_at"), int) or isinstance(payload.get("expires_at"), bool)
+                or not self._m1_hash(payload.get("previous_digest"))):
+            raise ContractError("M1_CIRCUIT_BREAKER_REQUEST_INVALID", "M1 circuit breaker fields are invalid")
+        body = {key: value for key, value in payload.items() if key != "signatures"}
+        digest = hashlib.sha256(canonical_json(body)).hexdigest()
+        if (not isinstance(target.get("version"), int) or isinstance(target.get("version"), bool)
+                or target["version"] < 1 or digest != target.get("digest")):
+            raise ContractError("M1_CIRCUIT_BREAKER_DIGEST_INVALID", "M1 circuit breaker digest is invalid")
+        with self.lock:
+            self.db.execute("BEGIN IMMEDIATE")
+            try:
+                current = self.m1_read_circuit_breaker()
+                if current == target:
+                    self.db.execute("COMMIT")
+                    return True
+                if current != (dict(expected) if expected is not None else None):
+                    self.db.execute("ROLLBACK")
+                    return False
+                if current is None:
+                    valid = target["version"] == 1 and payload["previous_digest"] == "0" * 64
+                else:
+                    valid = (target["version"] == current["version"] + 1
+                             and payload["previous_digest"] == current["digest"])
+                if not valid:
+                    raise ContractError("M1_CIRCUIT_BREAKER_SEQUENCE_INVALID", "M1 circuit breaker must advance monotonically")
+                encoded = canonical_json(payload).decode("ascii")
+                self.db.execute("INSERT INTO m1_circuit_breaker_state VALUES(1,?,?,?) ON CONFLICT(id) DO UPDATE SET version=excluded.version,digest=excluded.digest,payload_json=excluded.payload_json",
+                                (target["version"], target["digest"], encoded))
+                self.db.execute("COMMIT")
+                return True
+            except Exception:
+                if self.db.in_transaction:
+                    self.db.execute("ROLLBACK")
+                raise
+
 
 def read_checkpoint_readonly(path: str | Path) -> dict[str, Any]:
     """Read an existing Windows witness checkpoint without creating or changing state."""
@@ -239,12 +399,15 @@ def build_genesis(authority_id: str, epoch: int = 1) -> dict[str, Any]:
     return body
 
 
-def serve_witness(database: str, host: str, port: int, cert: str, key: str, client_ca: str, expected_client_cn: str = "thronos-regtest-signer") -> None:
+def build_witness_server(database: str, host: str, port: int, cert: str, key: str, client_ca: str,
+                         expected_client_cn: str = "thronos-regtest-signer", *,
+                         expected_m1_client_cn: str = "thronos-m1-evidence-monitor",
+                         expected_m1_client_sha256: str | None = None) -> ThreadingHTTPServer:
     store = SQLiteWitness(database)
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, fmt: str, *args: Any) -> None:
-            # Only operation codes; do not log payloads or client certificate data.
-            print("witness", self.command, self.path, self.address_string())
+            # Never log URL paths, request bodies, or certificate material.
+            print("witness", self.command, self.address_string())
         def _write(self, status: int, payload: Mapping[str, Any]) -> None:
             data = canonical_json(dict(payload)); self.send_response(status)
             self.send_header("Content-Type", "application/json"); self.send_header("Content-Length", str(len(data))); self.end_headers(); self.wfile.write(data)
@@ -252,7 +415,33 @@ def serve_witness(database: str, host: str, port: int, cert: str, key: str, clie
             cert_info = self.connection.getpeercert()
             common_names = [value for group in cert_info.get("subject", ()) for name, value in group if name == "commonName"]
             return expected_client_cn in common_names
+        def _authorized_m1_client(self) -> bool:
+            cert_info = self.connection.getpeercert()
+            common_names = [value for group in cert_info.get("subject", ()) for name, value in group if name == "commonName"]
+            cert_der = self.connection.getpeercert(binary_form=True)
+            fingerprint = hashlib.sha256(cert_der).hexdigest() if cert_der else ""
+            return (expected_m1_client_sha256 is not None
+                    and expected_m1_client_cn in common_names
+                    and fingerprint == expected_m1_client_sha256.lower().removeprefix("sha256:"))
+        def _body(self, maximum: int = 1_048_576) -> dict[str, Any]:
+            size = int(self.headers.get("Content-Length", "0"))
+            if size <= 0 or size > maximum:
+                raise ContractError("REQUEST_SIZE_INVALID", "witness request body size invalid")
+            payload = strict_json(self.rfile.read(size))
+            if not isinstance(payload, dict):
+                raise ContractError("INVALID_REQUEST", "witness request must be a JSON object")
+            return payload
         def do_GET(self) -> None:
+            if self.path.startswith("/m1/"):
+                if not self._authorized_m1_client(): self._write(403, {"ok": False, "code": "M1_CLIENT_IDENTITY_INVALID"}); return
+                if self.path == "/m1/v1/evidence":
+                    checkpoints = store.m1_read_checkpoints()
+                    self._write(200, {"ok": True, "checkpoints": checkpoints}); return
+                if self.path == "/m1/v1/registry":
+                    self._write(200, {"ok": True, "state": store.m1_read_registry_state()}); return
+                if self.path == "/m1/v1/circuit-breaker":
+                    self._write(200, {"ok": True, "state": store.m1_read_circuit_breaker()}); return
+                self._write(404, {"ok": False}); return
             if not self._authorized_client(): self._write(403, {"ok": False, "code": "CLIENT_IDENTITY_INVALID"}); return
             if self.path != "/v1/checkpoint": self._write(404, {"ok": False}); return
             try:
@@ -263,12 +452,23 @@ def serve_witness(database: str, host: str, port: int, cert: str, key: str, clie
                 return
             self._write(200, {"ok": True, "state": "initialized", "checkpoint": checkpoint})
         def do_POST(self) -> None:
-            if not self._authorized_client(): self._write(403, {"ok": False, "code": "CLIENT_IDENTITY_INVALID"}); return
-            if self.path != "/v1/checkpoint": self._write(404, {"ok": False}); return
             try:
-                size = int(self.headers.get("Content-Length", "0"))
-                if size <= 0 or size > 65536: raise ContractError("REQUEST_SIZE_INVALID", "checkpoint body size invalid")
-                payload = strict_json(self.rfile.read(size))
+                if self.path.startswith("/m1/"):
+                    if not self._authorized_m1_client(): self._write(403, {"ok": False, "code": "M1_CLIENT_IDENTITY_INVALID"}); return
+                    payload = self._body()
+                    if self.path == "/m1/v1/evidence":
+                        ok = store.m1_compare_and_advance_batch(payload["expected"], payload["target"], proposal_hash=payload["proposal_hash"])
+                        self._write(200 if ok else 409, {"ok": ok, "checkpoints": store.m1_read_checkpoints()}); return
+                    if self.path == "/m1/v1/registry":
+                        ok = store.m1_compare_and_set_registry(payload.get("expected"), payload["target"])
+                        self._write(200 if ok else 409, {"ok": ok, "state": store.m1_read_registry_state()}); return
+                    if self.path == "/m1/v1/circuit-breaker":
+                        ok = store.m1_compare_and_set_circuit_breaker(payload.get("expected"), payload["target"])
+                        self._write(200 if ok else 409, {"ok": ok, "state": store.m1_read_circuit_breaker()}); return
+                    self._write(404, {"ok": False}); return
+                if not self._authorized_client(): self._write(403, {"ok": False, "code": "CLIENT_IDENTITY_INVALID"}); return
+                if self.path != "/v1/checkpoint": self._write(404, {"ok": False}); return
+                payload = self._body(65536)
                 checkpoint = store.compare_and_set(payload["expected"], payload["checkpoint"])
                 self._write(200, {"ok": True, "checkpoint": checkpoint})
             except ContractError as exc:
@@ -280,4 +480,17 @@ def serve_witness(database: str, host: str, port: int, cert: str, key: str, clie
     tls.load_cert_chain(certfile=cert, keyfile=key); tls.load_verify_locations(cafile=client_ca); tls.verify_mode = ssl.CERT_REQUIRED
     tls.minimum_version = ssl.TLSVersion.TLSv1_2
     server.socket = tls.wrap_socket(server.socket, server_side=True)
+    return server
+
+
+def serve_witness(database: str, host: str, port: int, cert: str, key: str, client_ca: str,
+                  expected_client_cn: str = "thronos-regtest-signer", *,
+                  expected_m1_client_cn: str = "thronos-m1-evidence-monitor",
+                  expected_m1_client_sha256: str | None = None) -> None:
+    server = build_witness_server(
+        database, host, port, cert, key, client_ca,
+        expected_client_cn=expected_client_cn,
+        expected_m1_client_cn=expected_m1_client_cn,
+        expected_m1_client_sha256=expected_m1_client_sha256,
+    )
     server.serve_forever()

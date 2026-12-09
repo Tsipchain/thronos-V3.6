@@ -24,6 +24,8 @@ from services.settlement_intent_m1 import (
     SettlementIntentCandidate,
     SettlementIntentMonitor,
     SignedEvidenceEnvelope,
+    TRUST_REGISTRY_DOMAIN,
+    GovernanceKey,
     WitnessCheckpoint,
     ZERO_DIGEST,
     canonical_envelope_body,
@@ -39,6 +41,55 @@ TIP = "d" * 64
 BLOCK = "c" * 64
 DESTINATION_SCRIPT = "0014" + "1" * 40
 CHANGE_SCRIPT = "0014" + "2" * 40
+
+
+def make_governance_records(private_keys):
+    records = []
+    for index, key in enumerate(private_keys):
+        public = key.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+        records.append(GovernanceKey(
+            key_id=f"governance-key-{index + 1}",
+            independence_domain=f"governance-domain-{index + 1}",
+            public_key_b64=base64.b64encode(public).decode("ascii"),
+            fingerprint=hashlib.sha256(public).hexdigest(),
+        ))
+    return records
+
+
+def make_registry_manifest(keys, root_key, *, governance_keys=None, revision=1, previous=ZERO_DIGEST):
+    governance_keys = governance_keys or make_governance_records(
+        [Ed25519PrivateKey.generate(), Ed25519PrivateKey.generate()])
+    body = {
+        "schema": "thronos/m1-evidence-key-registry/v1",
+        "revision": revision,
+        "not_before": NOW - 10_000,
+        "expires_at": NOW + 100_000,
+        "previous_digest": previous,
+        "keys": [{
+            "source_id": key.source_id, "key_id": key.key_id,
+            "independence_domain": key.independence_domain,
+            "public_key_b64": key.public_key_b64, "fingerprint": key.fingerprint,
+            "network": key.network, "service_ids": list(key.service_ids),
+            "not_before": key.not_before, "not_after": key.not_after,
+            "status": key.status,
+        } for key in keys],
+        "governance_keys": [{
+            "key_id": key.key_id,
+            "independence_domain": key.independence_domain,
+            "public_key_b64": key.public_key_b64,
+            "fingerprint": key.fingerprint,
+            "status": key.status,
+        } for key in governance_keys],
+    }
+    signing_bytes = TRUST_REGISTRY_DOMAIN + json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("ascii")
+    manifest = {**body, "signature_b64": base64.b64encode(root_key.sign(signing_bytes)).decode("ascii")}
+    root_public = root_key.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+    registry = EvidenceTrustRegistry.from_signed_manifest(
+        manifest, root_public_key_b64=base64.b64encode(root_public).decode("ascii"),
+        pinned_root_fingerprint=hashlib.sha256(root_public).hexdigest(), now=NOW,
+        minimum_revision=revision, expected_previous_digest=previous if revision > 1 else None,
+    )
+    return manifest, registry
 
 
 def _snapshot(**overrides):
@@ -84,7 +135,10 @@ class SyntheticWitness:
 
     def __init__(self):
         self.checkpoints: dict[str, WitnessCheckpoint] = {}
+        self.registry_state = None
+        self.breaker_state = None
         self.fail_once = False
+        self.fail_control_once = False
 
     def source_ids(self):
         return tuple(sorted(self.checkpoints))
@@ -111,6 +165,43 @@ class SyntheticWitness:
                 return False
         for source_id, checkpoint in target.items():
             self.checkpoints[source_id] = checkpoint
+        return True
+
+    def read_m1_registry_state(self):
+        return self.registry_state
+
+    def compare_and_set_m1_registry(self, expected, target):
+        if self.fail_control_once:
+            self.fail_control_once = False
+            return False
+        if self.registry_state == target:
+            return True
+        if self.registry_state != expected:
+            return False
+        if expected is not None and (target["revision"] != expected["revision"] + 1
+                                     or target["root_fingerprint"] != expected["root_fingerprint"]):
+            return False
+        if expected is None and target["revision"] != 1:
+            return False
+        self.registry_state = dict(target)
+        return True
+
+    def read_m1_circuit_breaker(self):
+        return self.breaker_state
+
+    def compare_and_set_m1_circuit_breaker(self, expected, target):
+        if self.fail_control_once:
+            self.fail_control_once = False
+            return False
+        if self.breaker_state == target:
+            return True
+        if self.breaker_state != expected:
+            return False
+        if expected is not None and target["version"] != expected["version"] + 1:
+            return False
+        if expected is None and target["version"] != 1:
+            return False
+        self.breaker_state = dict(target)
         return True
 
 
@@ -153,11 +244,15 @@ def rig(tmp_path):
         max_fee_sats=2_000,
         min_reserve_after_sats=0,
     )
+    root_key = Ed25519PrivateKey.generate()
+    governance_private = [Ed25519PrivateKey.generate(), Ed25519PrivateKey.generate()]
+    governance_records = make_governance_records(governance_private)
+    registry_manifest, trust_registry = make_registry_manifest(public_records, root_key, governance_keys=governance_records)
     store = BtcObserverStore(str(tmp_path / "observer.sqlite3"))
     witness = SyntheticWitness()
     monitor = SettlementIntentMonitor(
         policy=policy,
-        trust_registry=EvidenceTrustRegistry(public_records),
+        trust_registry=trust_registry,
         store=store,
         witness=witness,
     )
@@ -179,6 +274,10 @@ def rig(tmp_path):
     return {
         "keys": private_keys,
         "records": public_records,
+        "root_key": root_key,
+        "governance_private": governance_private,
+        "governance_records": governance_records,
+        "registry_manifest": registry_manifest,
         "policy": policy,
         "store": store,
         "witness": witness,
@@ -187,7 +286,7 @@ def rig(tmp_path):
     }
 
 
-def make_envelopes(rig, *, snapshot=None, now=NOW, sequence=1, previous=None):
+def make_envelopes(rig, *, snapshot=None, now=NOW, sequence=1, previous=None, previous_by_source=None):
     snapshot = snapshot or _snapshot()
     envelopes = []
     for index, private_key in enumerate(rig["keys"]):
@@ -197,7 +296,7 @@ def make_envelopes(rig, *, snapshot=None, now=NOW, sequence=1, previous=None):
             network="regtest",
             service_id=SERVICE,
             sequence=sequence,
-            previous_digest=previous or ZERO_DIGEST,
+            previous_digest=(previous_by_source or {}).get(f"observer-{index + 1}", previous or ZERO_DIGEST),
             observed_at=now,
             expires_at=now + 30,
             payload=snapshot,
@@ -211,11 +310,22 @@ def make_envelopes(rig, *, snapshot=None, now=NOW, sequence=1, previous=None):
     return envelopes
 
 
+def make_breaker(rig, *, state="closed", version=1, changed_at=NOW - 1,
+                 expires_at=NOW + 90, previous=ZERO_DIGEST):
+    unsigned = CircuitBreakerState(state, version, changed_at, expires_at, previous, "synthetic-test", ())
+    signers = rig["governance_private"] if state == "closed" else rig["governance_private"][:1]
+    signatures = tuple({
+        "key_id": f"governance-key-{index + 1}",
+        "signature_b64": base64.b64encode(key.sign(unsigned.signing_bytes())).decode("ascii"),
+    } for index, key in enumerate(signers))
+    return replace(unsigned, signatures=signatures)
+
+
 def propose(rig, envelopes=None, *, circuit=None, now=NOW, candidate=None):
     return rig["monitor"].propose(
         candidate or rig["candidate"],
         envelopes or make_envelopes(rig),
-        circuit_breaker=circuit or CircuitBreakerState("closed", 1, NOW - 1),
+        circuit_breaker=circuit or make_breaker(rig),
         now=now,
     )
 
@@ -292,11 +402,84 @@ def test_authenticated_evidence_negative_vectors(rig, mutation, code):
 
 
 @pytest.mark.parametrize("breaker", [
-    CircuitBreakerState("open", 2, NOW),
+    "open",
 ])
 def test_open_circuit_breaker_stops_proposal(rig, breaker):
+    breaker = make_breaker(rig, state=breaker)
     with pytest.raises(M1Error, match="CIRCUIT_BREAKER_OPEN"):
         propose(rig, circuit=breaker)
+
+
+def test_circuit_breaker_requires_independent_signatures_and_rejects_replay(rig):
+    unsigned = CircuitBreakerState("closed", 1, NOW - 1, NOW + 90, ZERO_DIGEST, "synthetic-test", ())
+    with pytest.raises(M1Error, match="CIRCUIT_BREAKER_APPROVALS_INSUFFICIENT"):
+        propose(rig, circuit=unsigned)
+    valid = make_breaker(rig)
+    bad_signature = replace(valid, signatures=(
+        {"key_id": "governance-key-1", "signature_b64": base64.b64encode(b"\0" * 64).decode()},
+        valid.signatures[1],
+    ))
+    with pytest.raises(M1Error, match="CIRCUIT_BREAKER_SIGNATURE_INVALID"):
+        propose(rig, circuit=bad_signature)
+    propose(rig, circuit=valid)
+    conflicting = make_breaker(rig, version=1, changed_at=NOW)
+    with pytest.raises(M1Error, match="CIRCUIT_BREAKER_ROLLBACK_OR_CONFLICT"):
+        propose(rig, circuit=conflicting)
+
+
+def test_circuit_breaker_revoked_governance_key_is_rejected(rig):
+    propose(rig)
+    registry = rig["monitor"].trust_registry
+    governance = [replace(item, status="revoked") for item in rig["governance_records"]]
+    _, updated = make_registry_manifest(rig["records"], rig["root_key"], governance_keys=governance,
+                                        revision=2, previous=registry.manifest_digest)
+    rig["monitor"].trust_registry = updated
+    with pytest.raises(M1Error, match="CIRCUIT_BREAKER_SIGNER_REVOKED_OR_CONFLICTING"):
+        propose(rig)
+
+
+def test_authenticated_control_high_water_survives_monitor_restart(rig):
+    first_envelopes = make_envelopes(rig)
+    first = propose(rig, first_envelopes)
+    restarted = SettlementIntentMonitor(
+        policy=rig["policy"], trust_registry=rig["monitor"].trust_registry,
+        store=rig["store"], witness=rig["witness"],
+    )
+    next_snapshot = _snapshot()
+    next_snapshot["chain"] = {"tip_height": 138, "tip_hash": "e" * 64,
+                              "anchor_height": 137, "anchor_hash": TIP}
+    next_snapshot["outpoint"]["confirmations"] = 7
+    next_snapshot["reserve"]["observed_tip_hash"] = "e" * 64
+    next_snapshot["accounting"]["observed_tip_hash"] = "e" * 64
+    next_envelopes = make_envelopes(
+        rig, snapshot=next_snapshot, sequence=2,
+        previous_by_source={item.source_id: item.digest for item in first_envelopes},
+    )
+    proposal = restarted.propose(
+        rig["candidate"], next_envelopes, circuit_breaker=make_breaker(rig), now=NOW,
+    )
+    assert proposal.proposal_hash != first.proposal_hash
+    assert rig["witness"].registry_state["revision"] == 1
+    assert rig["witness"].breaker_state["version"] == 1
+
+
+def test_authenticated_control_detects_witness_rollback(rig):
+    propose(rig)
+    rig["witness"].registry_state = None
+    with pytest.raises(M1Error, match="EVIDENCE_TRUST_REGISTRY_ROLLBACK_OR_CONFLICT"):
+        propose(rig)
+
+
+def test_pending_control_cas_recovers_only_exact_signed_state(rig):
+    rig["witness"].fail_control_once = True
+    envelopes = make_envelopes(rig)
+    with pytest.raises(M1Error, match="EVIDENCE_TRUST_REGISTRY_ROLLBACK_OR_CONFLICT"):
+        propose(rig, envelopes)
+    local = rig["store"].m1_control_state("evidence_registry")
+    assert local is not None and local["witness_acked"] is False
+    proposal = propose(rig, envelopes)
+    assert proposal.payload["proposal_state"] == "proposed_only"
+    assert rig["store"].m1_control_state("evidence_registry")["witness_acked"] is True
 
 
 def test_intent_limits_domain_alias_and_script_substitution_fail(rig):
@@ -329,8 +512,12 @@ def test_reorg_rollback_and_sequence_gap_fail_closed(rig):
 
 
 def test_source_key_retirement_and_source_independence_are_enforced(rig):
+    propose(rig)  # pin revision 1 at the independent witness before rotation
     retired = replace(rig["records"][0], status="retired")
-    rig["monitor"].trust_registry = EvidenceTrustRegistry([retired, rig["records"][1]])
+    _, rig["monitor"].trust_registry = make_registry_manifest(
+        [retired, rig["records"][1]], rig["root_key"], governance_keys=rig["governance_records"], revision=2,
+        previous=rig["monitor"].trust_registry.manifest_digest,
+    )
     with pytest.raises(M1Error, match="EVIDENCE_SOURCE_SCOPE_REJECTED"):
         propose(rig)
 
@@ -430,6 +617,38 @@ def test_public_ed25519_verification_vector_and_schemas():
     validate(policy, json.loads(Path("schemas/settlement-policy-m1.schema.json").read_text()))
 
 
+def test_signed_registry_pin_downgrade_substitution_and_revocation(rig):
+    registry = rig["monitor"].trust_registry
+    propose(rig)  # establish the independent registry and circuit-breaker high-water
+    assert registry.authenticated
+    assert registry.manifest_digest == hashlib.sha256(json.dumps(rig["registry_manifest"], sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    with pytest.raises(M1Error, match="EVIDENCE_TRUST_ROOT_PIN_MISMATCH"):
+        EvidenceTrustRegistry.from_signed_manifest(
+            rig["registry_manifest"], root_public_key_b64=base64.b64encode(b"x" * 32).decode(),
+            pinned_root_fingerprint="0" * 64, now=NOW, minimum_revision=1,
+        )
+    with pytest.raises(M1Error, match="EVIDENCE_TRUST_MANIFEST_STALE_OR_DOWNGRADED"):
+        EvidenceTrustRegistry.from_signed_manifest(
+            rig["registry_manifest"],
+            root_public_key_b64=base64.b64encode(rig["root_key"].public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)).decode(),
+            pinned_root_fingerprint=registry.root_fingerprint, now=NOW, minimum_revision=2,
+        )
+    changed = dict(rig["registry_manifest"])
+    changed["keys"] = list(changed["keys"])
+    changed["keys"][0] = dict(changed["keys"][0], status="revoked")
+    with pytest.raises(M1Error, match="EVIDENCE_TRUST_MANIFEST_SIGNATURE_INVALID"):
+        EvidenceTrustRegistry.from_signed_manifest(
+            changed,
+            root_public_key_b64=base64.b64encode(rig["root_key"].public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)).decode(),
+            pinned_root_fingerprint=registry.root_fingerprint, now=NOW, minimum_revision=1,
+        )
+    revoked = replace(rig["records"][0], status="revoked")
+    _, revoked_registry = make_registry_manifest([revoked, rig["records"][1]], rig["root_key"], governance_keys=rig["governance_records"], revision=2, previous=registry.manifest_digest)
+    rig["monitor"].trust_registry = revoked_registry
+    with pytest.raises(M1Error, match="EVIDENCE_SOURCE_SCOPE_REJECTED"):
+        propose(rig)
+
+
 def rig_policy_example():
     return {
         "policy_id": "earn-cashout-policy", "version": "v1",
@@ -452,3 +671,19 @@ def test_pythia_m1_hook_only_delegates_to_deterministic_monitor():
     calls = [node for node in ast.walk(method) if isinstance(node, ast.Call)]
     assert any(isinstance(call.func, ast.Attribute) and call.func.attr == "propose_from_sources" for call in calls)
     assert not any(isinstance(call.func, ast.Attribute) and call.func.attr in {"sign", "broadcast", "authorize", "reserve"} for call in calls)
+
+
+def test_pythia_oracle_cannot_self_attest_financial_evidence():
+    tree = ast.parse(Path("pythia_node_manager.py").read_text(encoding="utf-8"))
+    manager = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "PythiaNodeManager")
+    method = next(node for node in manager.body if isinstance(node, ast.FunctionDef) and node.name == "oracle_verify_data")
+    calls = [node for node in ast.walk(method) if isinstance(node, ast.Call)]
+    assert not any(isinstance(call.func, ast.Attribute) and call.func.attr == "_sign_oracle_data" for call in calls)
+    returned = [node for node in ast.walk(method) if isinstance(node, ast.Dict)]
+    receipt = next(node for node in returned if any(isinstance(key, ast.Constant) and key.value == "financial_trust_eligible" for key in node.keys))
+    fields = {key.value: value for key, value in zip(receipt.keys, receipt.values) if isinstance(key, ast.Constant)}
+    assert isinstance(fields["verified"], ast.Constant) and fields["verified"].value is False
+    assert isinstance(fields["financial_trust_eligible"], ast.Constant) and fields["financial_trust_eligible"].value is False
+    assert isinstance(fields["evidence_status"], ast.Constant) and fields["evidence_status"].value == "independent_signature_required"
+    assert isinstance(fields["confidence"], ast.Constant) and fields["confidence"].value == 0.0
+    assert isinstance(fields["oracle_signature"], ast.Constant) and fields["oracle_signature"].value == ""

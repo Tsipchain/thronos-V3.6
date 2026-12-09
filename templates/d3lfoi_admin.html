@@ -38,12 +38,14 @@
   <div class="wrap">
     <div class="header">
       <h2>D3lfoi / Pytheia Operator Console</h2>
-      <div id="operatorStatus" class="status">locked</div>
+      <div style="text-align:right;"><div id="operatorStatus" class="status">locked</div><button id="logoutBtn" type="button" style="width:auto;display:none;">Logout</button></div>
     </div>
 
     <div id="loginCard" class="card" style="max-width:420px;">
-      <label>Admin Secret</label>
-      <input id="adminSecret" type="password" placeholder="Enter ADMIN_SECRET" />
+      <label>Operator identity</label>
+      <input id="operatorUsername" autocomplete="username" placeholder="Username" />
+      <label style="display:block;margin-top:8px;">Passphrase</label>
+      <input id="operatorPassword" type="password" autocomplete="current-password" placeholder="Passphrase" />
       <button id="loginBtn">Login</button>
       <div id="loginErr" style="color:#ff8e8e;font-size:12px;"></div>
     </div>
@@ -161,7 +163,7 @@
 <script>
 (() => {
   const $ = (id) => document.getElementById(id);
-  const state = { sessionId: null, adminSecret: '', attachments: [] };
+  const state = { sessionId: null, csrfToken: '', attachments: [] };
 
   function append(role, text) {
     const d = document.createElement('div');
@@ -173,7 +175,12 @@
 
   async function api(path, opts = {}) {
     const headers = { ...(opts.headers || {}) };
-    if (state.adminSecret) headers['X-Admin-Secret'] = state.adminSecret;
+    const method = String(opts.method || 'GET').toUpperCase();
+    headers['X-D3lfoi-Timestamp'] = String(Math.floor(Date.now() / 1000));
+    headers['X-D3lfoi-Nonce'] = crypto.randomUUID().replaceAll('-', '') + crypto.randomUUID().replaceAll('-', '');
+    if (method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS') {
+      if (state.csrfToken) headers['X-D3lfoi-CSRF'] = state.csrfToken;
+    }
     const res = await fetch(path, { ...opts, headers, credentials: 'include' });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
@@ -358,29 +365,30 @@
 
   $('loginBtn').addEventListener('click', async () => {
     $('loginErr').textContent = '';
-    state.adminSecret = $('adminSecret').value.trim();
-    if (!state.adminSecret) return;
+    const username = $('operatorUsername').value.trim();
+    const password = $('operatorPassword').value;
+    if (!username || !password) return;
     try {
+      const timestamp = String(Math.floor(Date.now() / 1000));
+      const nonce = crypto.randomUUID().replaceAll('-', '') + crypto.randomUUID().replaceAll('-', '');
       const res = await fetch('/api/admin/login', {
         method: 'POST',
-        headers: {'Content-Type': 'application/json'},
+        headers: {'Content-Type': 'application/json', 'X-D3lfoi-Timestamp': timestamp, 'X-D3lfoi-Nonce': nonce},
         credentials: 'include',
-        body: JSON.stringify({ secret: state.adminSecret })
+        cache: 'no-store',
+        body: JSON.stringify({ username, password })
       });
+      $('operatorPassword').value = '';
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data.ok) {
-        if (data.error === 'invalid_admin_secret') {
-          $('loginErr').textContent = 'Λάθος μυστικό.';
-        } else if (data.error === 'admin_not_configured') {
-          $('loginErr').textContent = 'Admin not configured.';
-        } else {
-          $('loginErr').textContent = data.error || `HTTP ${res.status}`;
-        }
+        $('loginErr').textContent = data.error || `HTTP ${res.status}`;
         return;
       }
+      state.csrfToken = data.csrf_token || '';
       $('loginCard').style.display = 'none';
       $('admin-main').style.display = 'grid';
       $('operatorStatus').textContent = 'operator session active';
+      $('logoutBtn').style.display = 'inline-block';
       await loadModels();
       await loadDelphiHealth();
       await loadAdminModels();
@@ -393,6 +401,15 @@
     } catch (e) {
       $('loginErr').textContent = e.message;
     }
+  });
+
+  $('logoutBtn').addEventListener('click', async () => {
+    try { await api('/api/admin/logout', {method: 'POST'}); } catch (e) {}
+    state.csrfToken = '';
+    $('admin-main').style.display = 'none';
+    $('loginCard').style.display = 'block';
+    $('logoutBtn').style.display = 'none';
+    $('operatorStatus').textContent = 'locked';
   });
 
   $('tabHealth').addEventListener('click', async () => { showTab('health'); await loadDelphiHealth(); });
@@ -433,8 +450,11 @@
     form.append('purpose', 'd3lfoi_admin_chat');
     $('uploadStatus').textContent = 'Uploading...';
     try {
-      const headers = {};
-      if (state.adminSecret) headers['X-Admin-Secret'] = state.adminSecret;
+      const headers = {
+        'X-D3lfoi-Timestamp': String(Math.floor(Date.now() / 1000)),
+        'X-D3lfoi-Nonce': crypto.randomUUID().replaceAll('-', '') + crypto.randomUUID().replaceAll('-', '')
+      };
+      if (state.csrfToken) headers['X-D3lfoi-CSRF'] = state.csrfToken;
       const res = await fetch('/api/ai/files/upload', { method: 'POST', body: form, headers, credentials: 'include' });
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data.ok) throw new Error(data.error || `HTTP ${res.status}`);

@@ -451,3 +451,32 @@ Schemas: `schemas/settlement-evidence-m1.schema.json`, `schemas/settlement-inten
 - [ ] Connect an authenticated monotonic circuit-breaker provider after D3lfoi URL-secret authentication is removed.
 
 M2 is design-ready but implementation remains blocked on the three unchecked integration gates above. Until they pass, M1 is synthetic-only and must not feed a financial authorization path. The separate review branch is `codex/headless-m1-v0560-20261209` and Draft PR #1003 targets PR #1002's head branch; PR #1002 remains Draft and unchanged. The original one-off Windows reservation `PermissionError` remains unreproduced rather than root-caused; no M1 result authorizes signing. All production financial flags remain `0`. No Pair A reinitialization, host modification, wallet access, signing, broadcast, merge, or deployment occurred.
+
+## v0.5.6.0 M1-S1 Security Hardening — separate candidate branch
+
+Updated: 2026-12-09 (UTC)
+
+M1-S1 is being implemented on `codex/headless-m1-s1-security-20261209`, based on the verified PR #1003 M1 head `b71f03e3d31f0cc7999f86eaef24a5df12ba31f6`. It is separate from PR #1003 and PR #1002. Neither earlier branch has been changed. Pair A remains as operator-reported: epoch 1, witness sequence 7, confirmed, zero open reservations. No live host, wallet, PSBT, reserve, journal, witness, registry, or checkpoint was accessed or changed.
+
+### Findings and remediation
+
+- **D3lfoi:** Removed shared-secret URL authentication from the D3lfoi role flow. Added fixed role scopes, salted PBKDF2 credential verifiers, 15-minute sessions, one-time timestamped nonces on reads and writes, CSRF on mutations, revocation/rotation, and hash-linked audit events. Global request middleware rejects ADMIN_SECRET-shaped query parameters; D3lfoi rejects credential-shaped query parameters. The local credential CLI uses hidden `getpass` prompts. Other unrelated legacy APIs still use shared `ADMIN_SECRET` body/header authentication and need their own migration. The audit chain is not externally anchored, so privileged database rollback remains a blocker.
+- **Pythia/evidence:** Legacy simulated/hash-only oracle output is now marked unverified and financially ineligible. M1 evidence publisher obtains read-only Regtest Bitcoin Core observations, binds identity, service/network, chain anchors, outpoint, reserve/accounting domains, sequence, and time bounds, signs through an injected independent OS/hardware key handle, and stores sequence state in the existing observer SQLite database. Root-pinned signed registry and revocation are enforced. Test signing keys are synthetic; real source enrollment remains pending.
+- **Quorum:** Replaced length-only placeholder checks with `chia_rs==0.50.0` BLS12-381 AugSchemeMPL, secure entropy, strict parsing/subgroup verification, augmented rogue-key resistance, and public-key-only validator persistence. The old autonomous agent is inert; automatic mempool signing is disabled. Quorum remains excluded from settlement pending independent cryptographic and protocol review.
+- **Witness/circuit breaker:** Added TLS 1.3 mTLS adapter with CA/server certificate pins and endpoint allowlisting. M1 evidence, registry, and breaker state use distinct tables and monotonic CAS in the existing witness; v0550 execution state remains isolated. Breaker state is signed, time bounded, and version chained. The witness stores the signed record but does not independently verify governance signatures; that and live mTLS enrollment remain blockers.
+- **Windows reservation race:** Reproduced the DB/anchor divergence race on Linux. A new process could validate the journal in the interval after SQLite commit but before the matching witness/anchor update because constructor validation was outside the process lock. A re-entrant OS/process lock now covers construction, consistency validation, every journal checkpoint transition, witness CAS, anchor update, recovery, reservation, and signing-claim commit. The losing worker must return the expected semantic conflict; rollback divergence and `PermissionError` are no longer accepted as normal loser outcomes. Bounded Windows replacement retry remains. The hosted Windows `PermissionError` mechanism is still unconfirmed and requires hosted CI diagnosis.
+
+Implementation details and offline preflight/side-by-side/rollback instructions are in `docs/THRONOS_M1_S1_SECURITY_HARDENING_V0_5_6_0.md`. The deterministic package builder is `scripts/build_m1_s1_package.py`; the candidate profile disables signing, broadcast, genesis initialization, and all listed financial flags.
+
+Local deterministic Regtest package: `artifacts/thronos-regtest-m1-s1-security-v0.5.6.0.zip`, 599,734 bytes, SHA256 `883a5f4afcfe3ae82fcc2ee14a23a6331fc3d71784f90210fa5cdb150f54bd56`; the SHA256 sidecar is generated beside it. Rebuilding twice produced the same digest and `unzip -t` passed. Hosted Windows/Ubuntu copies and artifact checksums remain pending.
+
+### Verification and remaining gates
+
+- [x] Local Linux combined D3lfoi, signed evidence/mTLS witness, quorum, observer, v0550 authorization/recovery, Earn and Pythia regression suite: **480 passed**. The stricter ten-iteration reservation/signing-claim regression passed; a separate focused run also passed **10/10** iterations.
+- [ ] Hosted Windows CI, including Python 3.12 runner environment, repeated strict multiprocessing test, and Earn regression.
+- [ ] Hosted Ubuntu CI and Earn regression for this S1 commit.
+- [ ] Build and verify the deterministic Regtest package SHA256 on hosted Windows and Ubuntu artifacts.
+- [ ] Enroll independently administered evidence-source keys; install approved mTLS pins; establish a witness-side signature-verification policy; externally anchor D3lfoi audit roots.
+- [ ] Live Pair A read-only deployment preflight and independent operator review. Synthetic tests do not constitute live acceptance.
+
+**M2 readiness: blocked.** Do not enable M2 signing. All production financial flags remain `0`. No live grant, signing, broadcast, genesis initialization, host change, merge, or deployment occurred. PR #1002 remains unchanged, Draft, and unmerged; PR #1003's accepted M1 baseline remains intact.

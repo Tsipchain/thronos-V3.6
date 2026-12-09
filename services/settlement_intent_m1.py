@@ -21,6 +21,10 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from services.btc_observer import BtcObserverError, BtcObserverStore
 
 EVIDENCE_SCHEMA = "thronos/settlement-evidence/v0.5.6.0-m1"
+TRUST_REGISTRY_SCHEMA = "thronos/m1-evidence-key-registry/v1"
+TRUST_REGISTRY_DOMAIN = b"thronos/m1-evidence-key-registry/v1\n"
+CIRCUIT_BREAKER_SCHEMA = "thronos/m1-circuit-breaker/v1"
+CIRCUIT_BREAKER_DOMAIN = b"thronos/m1-circuit-breaker/v1\n"
 INTENT_DOMAIN = b"thronos/settlement-intent/v0.5.6.0-m1\n"
 PROPOSAL_DOMAIN = b"thronos/settlement-intent-proposal/v0.5.6.0-m1\n"
 ZERO_DIGEST = "0" * 64
@@ -110,10 +114,34 @@ class EvidenceKey:
             _require_id(service_id, "EVIDENCE_SERVICE_ID_INVALID")
 
 
-class EvidenceTrustRegistry:
-    """Explicit public-only source pins supplied by an independent trust owner."""
+@dataclass(frozen=True)
+class GovernanceKey:
+    key_id: str
+    independence_domain: str
+    public_key_b64: str
+    fingerprint: str
+    status: str = "active"
 
-    def __init__(self, keys: Sequence[EvidenceKey]):
+    def __post_init__(self) -> None:
+        _require_id(self.key_id, "GOVERNANCE_KEY_ID_INVALID")
+        _require_id(self.independence_domain, "GOVERNANCE_KEY_DOMAIN_INVALID")
+        if self.status not in {"active", "revoked", "retired"}:
+            raise M1Error("GOVERNANCE_KEY_STATUS_INVALID")
+        try:
+            public = base64.b64decode(self.public_key_b64, validate=True)
+        except (binascii.Error, ValueError) as exc:
+            raise M1Error("GOVERNANCE_KEY_ENCODING_INVALID") from exc
+        if len(public) != 32 or _sha256(public) != self.fingerprint:
+            raise M1Error("GOVERNANCE_KEY_FINGERPRINT_MISMATCH")
+
+
+class EvidenceTrustRegistry:
+    """Public-only source pins, rooted in an independently pinned Ed25519 key."""
+
+    def __init__(self, keys: Sequence[EvidenceKey], *, governance_keys: Sequence[GovernanceKey] = (), revision: int = 0,
+                 manifest_digest: str = "", root_fingerprint: str = "",
+                 not_before: int = 0, expires_at: int = 0, previous_digest: str = ZERO_DIGEST,
+                 authenticated: bool = False):
         if len(keys) < 2:
             raise M1Error("EVIDENCE_TRUST_REGISTRY_INCOMPLETE")
         by_source: dict[str, EvidenceKey] = {}
@@ -126,6 +154,129 @@ class EvidenceTrustRegistry:
             key_ids.add(key.key_id)
             fingerprints.add(key.fingerprint)
         self._by_source = by_source
+        governance_by_id: dict[str, GovernanceKey] = {}
+        fingerprints = {key.fingerprint for key in keys}
+        for key in governance_keys:
+            if key.key_id in governance_by_id or key.fingerprint in fingerprints:
+                raise M1Error("GOVERNANCE_KEY_REUSE")
+            governance_by_id[key.key_id] = key
+            fingerprints.add(key.fingerprint)
+        self._governance_by_id = governance_by_id
+        self.revision = revision
+        self.manifest_digest = manifest_digest
+        self.root_fingerprint = root_fingerprint
+        self.not_before = not_before
+        self.expires_at = expires_at
+        self.previous_digest = previous_digest
+        self.authenticated = authenticated
+
+    @classmethod
+    def from_signed_manifest(cls, manifest: Mapping[str, Any], *,
+                             root_public_key_b64: str, pinned_root_fingerprint: str,
+                             now: int, minimum_revision: int = 1,
+                             expected_previous_digest: str | None = None) -> "EvidenceTrustRegistry":
+        """Verify a registry with an out-of-band root fingerprint and high-water.
+
+        The manifest signer is provisioned separately from Pythia and observer
+        keys. Callers must store ``revision`` and ``manifest_digest`` at the
+        independent witness, then supply those values as the next-call floors.
+        """
+        if not isinstance(manifest, Mapping):
+            raise M1Error("EVIDENCE_TRUST_MANIFEST_INVALID")
+        required = {"schema", "revision", "not_before", "expires_at", "previous_digest", "keys", "governance_keys", "signature_b64"}
+        if set(manifest) != required or manifest.get("schema") != TRUST_REGISTRY_SCHEMA:
+            raise M1Error("EVIDENCE_TRUST_MANIFEST_INVALID")
+        revision = _require_int(manifest.get("revision"), "EVIDENCE_TRUST_REVISION_INVALID", minimum=1)
+        not_before = _require_int(manifest.get("not_before"), "EVIDENCE_TRUST_TIME_INVALID", minimum=1)
+        expires_at = _require_int(manifest.get("expires_at"), "EVIDENCE_TRUST_TIME_INVALID", minimum=1)
+        if revision < minimum_revision or expires_at <= now or now < not_before or expires_at <= not_before or expires_at - not_before > 90 * 86400:
+            raise M1Error("EVIDENCE_TRUST_MANIFEST_STALE_OR_DOWNGRADED")
+        previous_digest = _require_hash(manifest.get("previous_digest"), "EVIDENCE_TRUST_PREVIOUS_DIGEST_INVALID")
+        if expected_previous_digest is not None and previous_digest != expected_previous_digest:
+            raise M1Error("EVIDENCE_TRUST_REGISTRY_CHAIN_MISMATCH")
+        if revision > 1 and expected_previous_digest is None:
+            raise M1Error("EVIDENCE_TRUST_REGISTRY_HIGH_WATER_REQUIRED")
+        if revision == 1 and previous_digest != ZERO_DIGEST:
+            raise M1Error("EVIDENCE_TRUST_REGISTRY_CHAIN_MISMATCH")
+        try:
+            root_public = base64.b64decode(root_public_key_b64, validate=True)
+            signature = base64.b64decode(str(manifest.get("signature_b64", "")), validate=True)
+        except (binascii.Error, ValueError) as exc:
+            raise M1Error("EVIDENCE_TRUST_ROOT_ENCODING_INVALID") from exc
+        actual_fingerprint = _sha256(root_public)
+        pinned = pinned_root_fingerprint.removeprefix("sha256:").lower()
+        if len(root_public) != 32 or actual_fingerprint != pinned:
+            raise M1Error("EVIDENCE_TRUST_ROOT_PIN_MISMATCH")
+        body = {key: value for key, value in manifest.items() if key != "signature_b64"}
+        try:
+            Ed25519PublicKey.from_public_bytes(root_public).verify(signature, TRUST_REGISTRY_DOMAIN + _canonical(body))
+        except (InvalidSignature, ValueError) as exc:
+            raise M1Error("EVIDENCE_TRUST_MANIFEST_SIGNATURE_INVALID") from exc
+        if not isinstance(manifest.get("keys"), list):
+            raise M1Error("EVIDENCE_TRUST_MANIFEST_INVALID")
+        keys = []
+        try:
+            for item in manifest["keys"]:
+                keys.append(EvidenceKey(
+                    source_id=item["source_id"], key_id=item["key_id"],
+                    independence_domain=item["independence_domain"],
+                    public_key_b64=item["public_key_b64"], fingerprint=item["fingerprint"],
+                    network=item["network"], service_ids=tuple(item["service_ids"]),
+                    not_before=item["not_before"], not_after=item["not_after"],
+                    status=item.get("status", "active"),
+                ))
+        except (KeyError, TypeError) as exc:
+            raise M1Error("EVIDENCE_TRUST_MANIFEST_INVALID") from exc
+        digest = _sha256(_canonical(dict(manifest)))
+        if not isinstance(manifest.get("governance_keys"), list):
+            raise M1Error("EVIDENCE_TRUST_MANIFEST_INVALID")
+        governance_keys = []
+        try:
+            for item in manifest["governance_keys"]:
+                governance_keys.append(GovernanceKey(
+                    key_id=item["key_id"], independence_domain=item["independence_domain"],
+                    public_key_b64=item["public_key_b64"], fingerprint=item["fingerprint"],
+                    status=item.get("status", "active"),
+                ))
+        except (KeyError, TypeError) as exc:
+            raise M1Error("EVIDENCE_TRUST_MANIFEST_INVALID") from exc
+        if len(governance_keys) < 2:
+            raise M1Error("GOVERNANCE_TRUST_REGISTRY_INCOMPLETE")
+        digest = _sha256(_canonical(dict(manifest)))
+        return cls(keys, governance_keys=governance_keys, revision=revision, manifest_digest=digest,
+                   root_fingerprint=actual_fingerprint, not_before=not_before, previous_digest=previous_digest,
+                   expires_at=expires_at, authenticated=True)
+
+    def verify_circuit_breaker(self, state: "CircuitBreakerState", *, now: int) -> str:
+        if (state.expires_at <= now or now < state.changed_at
+                or state.expires_at - state.changed_at > 300):
+            raise M1Error("CIRCUIT_BREAKER_STALE")
+        minimum = 2 if state.state == "closed" else 1
+        if len(state.signatures) < minimum:
+            raise M1Error("CIRCUIT_BREAKER_APPROVALS_INSUFFICIENT")
+        signer_ids: set[str] = set()
+        domains: set[str] = set()
+        for item in state.signatures:
+            if set(item) != {"key_id", "signature_b64"} or item["key_id"] in signer_ids:
+                raise M1Error("CIRCUIT_BREAKER_SIGNER_INVALID")
+            signer = self._governance_by_id.get(item["key_id"])
+            if signer is None or signer.status != "active" or signer.independence_domain in domains:
+                raise M1Error("CIRCUIT_BREAKER_SIGNER_REVOKED_OR_CONFLICTING")
+            try:
+                public = base64.b64decode(signer.public_key_b64, validate=True)
+                signature = base64.b64decode(item["signature_b64"], validate=True)
+                Ed25519PublicKey.from_public_bytes(public).verify(signature, state.signing_bytes())
+            except (InvalidSignature, ValueError, binascii.Error) as exc:
+                raise M1Error("CIRCUIT_BREAKER_SIGNATURE_INVALID") from exc
+            signer_ids.add(item["key_id"])
+            domains.add(signer.independence_domain)
+        return state.digest
+
+    def require_current(self, *, now: int) -> None:
+        if not self.authenticated or not self.manifest_digest or not self.root_fingerprint:
+            raise M1Error("EVIDENCE_TRUST_REGISTRY_UNAUTHENTICATED")
+        if now < self.not_before or now >= self.expires_at:
+            raise M1Error("EVIDENCE_TRUST_MANIFEST_STALE_OR_DOWNGRADED")
 
     def verify(self, envelope: "SignedEvidenceEnvelope", *, now: int, service_id: str) -> EvidenceKey:
         key = self._by_source.get(envelope.source_id)
@@ -221,6 +372,9 @@ class SignedEvidenceEnvelope:
     def signing_bytes(self) -> bytes:
         return _canonical(self.signing_body())
 
+    def as_dict(self) -> dict[str, Any]:
+        return {**self.signing_body(), "signature_b64": self.signature_b64}
+
     @property
     def digest(self) -> str:
         return _sha256(_canonical({**self.signing_body(), "signature_b64": self.signature_b64}))
@@ -314,13 +468,36 @@ class CircuitBreakerState:
     state: str
     version: int
     changed_at: int
+    expires_at: int
+    previous_digest: str
     reason: str = ""
+    signatures: tuple[Mapping[str, str], ...] = ()
 
     def __post_init__(self) -> None:
         _require_int(self.version, "CIRCUIT_BREAKER_STATE_INVALID", minimum=1)
         _require_int(self.changed_at, "CIRCUIT_BREAKER_STATE_INVALID", minimum=1)
+        _require_int(self.expires_at, "CIRCUIT_BREAKER_STATE_INVALID", minimum=1)
+        _require_hash(self.previous_digest, "CIRCUIT_BREAKER_STATE_INVALID")
         if self.state not in {"closed", "open"}:
             raise M1Error("CIRCUIT_BREAKER_STATE_INVALID")
+        if not isinstance(self.reason, str) or len(self.reason.encode("utf-8")) > 256:
+            raise M1Error("CIRCUIT_BREAKER_STATE_INVALID")
+
+    def body(self) -> dict[str, Any]:
+        return {"domain": "thronos/m1/circuit-breaker/v1", "state": self.state,
+                "version": self.version, "changed_at": self.changed_at,
+                "expires_at": self.expires_at, "previous_digest": self.previous_digest,
+                "reason": self.reason}
+
+    def signing_bytes(self) -> bytes:
+        return _canonical(self.body())
+
+    @property
+    def digest(self) -> str:
+        return _sha256(self.signing_bytes())
+
+    def as_record(self) -> dict[str, Any]:
+        return {**self.body(), "signatures": [dict(item) for item in self.signatures]}
 
 
 @dataclass(frozen=True)
@@ -374,6 +551,16 @@ class EvidenceCheckpointWitness(Protocol):
         """Atomically advance all target checkpoints, idempotent for exact retry."""
         ...
 
+    def read_m1_registry_state(self) -> Mapping[str, Any] | None: ...
+
+    def compare_and_set_m1_registry(self, expected: Mapping[str, Any] | None,
+                                    target: Mapping[str, Any]) -> bool: ...
+
+    def read_m1_circuit_breaker(self) -> Mapping[str, Any] | None: ...
+
+    def compare_and_set_m1_circuit_breaker(self, expected: Mapping[str, Any] | None,
+                                           target: Mapping[str, Any]) -> bool: ...
+
 
 class SettlementIntentMonitor:
     def __init__(self, *, policy: ServiceSettlementPolicy,
@@ -389,7 +576,6 @@ class SettlementIntentMonitor:
                              sources: Sequence[ReadOnlyEvidenceSource], *,
                              circuit_breaker: CircuitBreakerState,
                              now: int) -> SettlementIntentProposal:
-        self._synchronize_witness()
         if len(sources) < self.policy.min_independent_sources:
             raise M1Error("EVIDENCE_SOURCE_THRESHOLD_NOT_MET")
         envelopes: list[SignedEvidenceEnvelope] = []
@@ -418,6 +604,9 @@ class SettlementIntentMonitor:
                 now: int) -> SettlementIntentProposal:
         self._synchronize_witness()
         _require_int(now, "CLOCK_INVALID", minimum=1)
+        self.trust_registry.require_current(now=now)
+        breaker_digest = self.trust_registry.verify_circuit_breaker(circuit_breaker, now=now)
+        self._synchronize_control_state(circuit_breaker, breaker_digest)
         if circuit_breaker.state != "closed":
             raise M1Error("CIRCUIT_BREAKER_OPEN")
         self._validate_candidate(candidate)
@@ -473,6 +662,11 @@ class SettlementIntentMonitor:
             "reserve_domain": self.policy.reserve_domain,
             "accounting_domain": self.policy.accounting_domain,
             "evidence_bundle_hash": evidence_bundle_hash,
+            "trust_registry_revision": self.trust_registry.revision,
+            "trust_registry_digest": self.trust_registry.manifest_digest,
+            "trust_root_fingerprint": self.trust_registry.root_fingerprint,
+            "circuit_breaker_version": circuit_breaker.version,
+            "circuit_breaker_digest": breaker_digest,
             "evidence_sources": sorted(source_ids),
             "tip_height": snapshot["chain"]["tip_height"],
             "tip_hash": snapshot["chain"]["tip_hash"],
@@ -635,6 +829,127 @@ class SettlementIntentMonitor:
             raise
         except Exception as exc:
             raise M1Error("EVIDENCE_WITNESS_UNAVAILABLE") from exc
+
+    def _synchronize_control_state(self, breaker: CircuitBreakerState,
+                                   breaker_digest: str) -> None:
+        """Pin registry and signed breaker high-water in separate M1 witness tables."""
+        try:
+            target_registry = {
+                "version": self.trust_registry.revision,
+                "digest": self.trust_registry.manifest_digest,
+                "payload": {"root_fingerprint": self.trust_registry.root_fingerprint,
+                            "previous_digest": self.trust_registry.previous_digest},
+            }
+            registry_remote = self.witness.read_m1_registry_state()
+            registry_normalized = self._normalize_control_remote("evidence_registry", registry_remote)
+            self._synchronize_one_control(
+                "evidence_registry", target_registry, registry_normalized,
+                lambda expected: self.witness.compare_and_set_m1_registry(
+                    registry_remote if expected is None else self._registry_remote_from_normalized(expected),
+                    self._registry_remote_from_normalized(target_registry)),
+                rollback_code="EVIDENCE_TRUST_REGISTRY_ROLLBACK_OR_CONFLICT",
+            )
+
+            target_breaker = {
+                "version": breaker.version,
+                "digest": breaker_digest,
+                "payload": breaker.as_record(),
+            }
+            breaker_remote = self.witness.read_m1_circuit_breaker()
+            breaker_normalized = self._normalize_control_remote("circuit_breaker", breaker_remote)
+            self._synchronize_one_control(
+                "circuit_breaker", target_breaker, breaker_normalized,
+                lambda expected: self.witness.compare_and_set_m1_circuit_breaker(
+                    breaker_remote if expected is None else dict(expected), target_breaker),
+                rollback_code="CIRCUIT_BREAKER_ROLLBACK_OR_CONFLICT",
+            )
+        except M1Error:
+            raise
+        except BtcObserverError as exc:
+            raise M1Error("EVIDENCE_CONTROL_HIGH_WATER_CONFLICT") from exc
+        except Exception as exc:
+            raise M1Error("EVIDENCE_WITNESS_UNAVAILABLE") from exc
+
+    @staticmethod
+    def _normalize_control_remote(control_id: str, remote: Mapping[str, Any] | None) -> dict[str, Any] | None:
+        if remote is None:
+            return None
+        if control_id == "evidence_registry":
+            try:
+                return {"version": int(remote["revision"]), "digest": str(remote["digest"]),
+                        "payload": {"root_fingerprint": str(remote["root_fingerprint"]),
+                                    "previous_digest": str(remote["previous_digest"])} }
+            except (KeyError, TypeError, ValueError) as exc:
+                raise M1Error("EVIDENCE_TRUST_REGISTRY_WITNESS_INVALID") from exc
+        if set(remote) != {"version", "digest", "payload"} or not isinstance(remote.get("payload"), Mapping):
+            raise M1Error("CIRCUIT_BREAKER_WITNESS_INVALID")
+        return {"version": int(remote["version"]), "digest": str(remote["digest"]),
+                "payload": dict(remote["payload"])}
+
+    @staticmethod
+    def _registry_remote_from_normalized(value: Mapping[str, Any]) -> dict[str, Any]:
+        return {"revision": int(value["version"]), "digest": str(value["digest"]),
+                "root_fingerprint": str(value["payload"]["root_fingerprint"]),
+                "previous_digest": str(value["payload"]["previous_digest"])}
+
+    def _synchronize_one_control(self, control_id: str, target: Mapping[str, Any],
+                                 remote: Mapping[str, Any] | None, write_witness,
+                                 *, rollback_code: str) -> None:
+        target = {"version": int(target["version"]), "digest": str(target["digest"]),
+                  "payload": dict(target["payload"])}
+        local_record = self.store.m1_control_state(control_id)
+        local = None if local_record is None else {
+            "version": int(local_record["version"]), "digest": str(local_record["digest"]),
+            "payload": dict(local_record["payload"]),
+        }
+        parent_digest = str(target["payload"].get("previous_digest", ""))
+        if not parent_digest:
+            raise M1Error("EVIDENCE_CONTROL_STATE_INVALID")
+
+        def is_parent(value: Mapping[str, Any] | None) -> bool:
+            if target["version"] == 1:
+                return value is None and parent_digest == ZERO_DIGEST
+            return (value is not None and int(value["version"]) == target["version"] - 1
+                    and str(value["digest"]) == parent_digest)
+
+        if control_id == "evidence_registry" and local is not None:
+            old_root = local["payload"].get("root_fingerprint")
+            new_root = target["payload"].get("root_fingerprint")
+            if old_root != new_root:
+                raise M1Error("EVIDENCE_TRUST_ROOT_ROTATION_REQUIRES_OUT_OF_BAND_PIN")
+
+        # If both stores already have this exact signed state, it is idempotent.
+        if local == target and remote == target:
+            if local_record is not None and not local_record["witness_acked"]:
+                self.store.acknowledge_m1_control_state(control_id, target["version"], target["digest"])
+            return
+
+        # A local append can precede a witness CAS. Recover only the exact pending
+        # signed state, and only while the witness remains at its immediate parent.
+        if local == target and is_parent(remote):
+            if local_record is not None and local_record["witness_acked"]:
+                raise M1Error(rollback_code)
+            if not write_witness(remote):
+                raise M1Error(rollback_code)
+            self.store.acknowledge_m1_control_state(control_id, target["version"], target["digest"])
+            return
+
+        # A witness CAS can complete just before local persistence. Re-import only
+        # the exact current signed target, with an immediate local predecessor.
+        if remote == target and (local == target or is_parent(local)):
+            self.store.commit_m1_control_state(control_id, local_record, target)
+            self.store.acknowledge_m1_control_state(control_id, target["version"], target["digest"])
+            return
+
+        # A fresh transition must extend the exact state observed by both stores.
+        if local == remote and is_parent(local):
+            self.store.commit_m1_control_state(control_id, local_record, target)
+            if not write_witness(local):
+                raise M1Error(rollback_code)
+            self.store.acknowledge_m1_control_state(control_id, target["version"], target["digest"])
+            return
+
+        raise M1Error(rollback_code)
 
     def load_proposal(self, proposal_hash: str) -> SettlementIntentProposal:
         _require_hash(proposal_hash, "PROPOSAL_HASH_INVALID")

@@ -7,6 +7,8 @@ import os
 import sqlite3
 import tempfile
 import threading
+import time
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -15,6 +17,9 @@ from .security import ContractError, JOURNAL_CHECKPOINT_DOMAIN, canonical_json, 
 from .witness import CheckpointWitness, build_genesis
 
 JOURNAL_DOMAIN = JOURNAL_CHECKPOINT_DOMAIN
+_PROCESS_LOCKS_GUARD = threading.Lock()
+_PROCESS_LOCKS: dict[str, threading.RLock] = {}
+_PROCESS_LOCK_DEPTH = threading.local()
 
 
 class DurableJournal:
@@ -40,35 +45,40 @@ class DurableJournal:
             raise ContractError("FRESH_GENESIS_AUTHORIZATION_SCOPE_INVALID", "bootstrap authorization is accepted only for the fresh v0550 domain")
         if self.fresh_domain and not bootstrap and not self.path.exists():
             raise ContractError("JOURNAL_NOT_INITIALIZED", "fresh v0550 journal requires its explicit authorized genesis bootstrap")
-        self.path.parent.mkdir(parents=True, exist_ok=True); self.artifact_dir.mkdir(parents=True, exist_ok=True)
-        if os.name != "nt":
-            os.chmod(self.path.parent, 0o700); os.chmod(self.artifact_dir, 0o700)
-        self.db = sqlite3.connect(str(self.path), timeout=30, isolation_level=None, check_same_thread=False)
-        self.db.row_factory = sqlite3.Row
-        self.db.execute("PRAGMA journal_mode=WAL"); self.db.execute("PRAGMA synchronous=FULL")
-        self.db.execute("PRAGMA foreign_keys=ON"); self.db.execute("PRAGMA busy_timeout=30000")
-        state = self.db.execute("SELECT * FROM state WHERE id=1").fetchone() if self._has_state_table() else None
-        if state is None:
-            if not bootstrap:
-                self.db.close(); raise ContractError("JOURNAL_NOT_INITIALIZED", "journal requires explicit bootstrap")
-            if epoch != 1:
-                self.db.close(); raise ContractError("JOURNAL_BOOTSTRAP_EPOCH_FORBIDDEN", "a journal may only be bootstrapped at epoch 1; later epochs require a signed rotation")
-            self._create()
-            local = self.checkpoint()
-            remote = self.witness.read()
-            if remote != local:
-                self.db.close(); raise ContractError("WITNESS_GENESIS_MISMATCH", "independent witness must be initialized with the same offline genesis")
-            self._write_anchor(local)
-            if self.fresh_domain:
-                self._bind_fresh_journal_checkpoint(allow_committed_recovery=False)
-        elif self.fresh_domain and not self._has_genesis_identity_table():
-            self.db.close(); raise ContractError("FRESH_GENESIS_IDENTITY_MISSING", "fresh-domain journal lacks its durable genesis authorization record")
-        if not self.recovery_only:
-            self._validate_local()
-            if self.fresh_domain:
+        # A journal constructor also checks DB/anchor consistency. It must take
+        # the same cross-process lock as reserve and signing-claim commits, or
+        # a newly starting process can inspect the intentional DB-commit to
+        # witness/anchor-CAS interval and mistake it for rollback.
+        with self.lock, self._exclusive_process_lock():
+            self.path.parent.mkdir(parents=True, exist_ok=True); self.artifact_dir.mkdir(parents=True, exist_ok=True)
+            if os.name != "nt":
+                os.chmod(self.path.parent, 0o700); os.chmod(self.artifact_dir, 0o700)
+            self.db = sqlite3.connect(str(self.path), timeout=30, isolation_level=None, check_same_thread=False)
+            self.db.row_factory = sqlite3.Row
+            self.db.execute("PRAGMA journal_mode=WAL"); self.db.execute("PRAGMA synchronous=FULL")
+            self.db.execute("PRAGMA foreign_keys=ON"); self.db.execute("PRAGMA busy_timeout=30000")
+            state = self.db.execute("SELECT * FROM state WHERE id=1").fetchone() if self._has_state_table() else None
+            if state is None:
+                if not bootstrap:
+                    self.db.close(); raise ContractError("JOURNAL_NOT_INITIALIZED", "journal requires explicit bootstrap")
+                if epoch != 1:
+                    self.db.close(); raise ContractError("JOURNAL_BOOTSTRAP_EPOCH_FORBIDDEN", "a journal may only be bootstrapped at epoch 1; later epochs require a signed rotation")
+                self._create()
                 local = self.checkpoint()
-                if local.get("sequence") == 0 and local.get("genesis_profile"):
-                    self._bind_fresh_journal_checkpoint(allow_committed_recovery=True)
+                remote = self.witness.read()
+                if remote != local:
+                    self.db.close(); raise ContractError("WITNESS_GENESIS_MISMATCH", "independent witness must be initialized with the same offline genesis")
+                self._write_anchor(local)
+                if self.fresh_domain:
+                    self._bind_fresh_journal_checkpoint(allow_committed_recovery=False)
+            elif self.fresh_domain and not self._has_genesis_identity_table():
+                self.db.close(); raise ContractError("FRESH_GENESIS_IDENTITY_MISSING", "fresh-domain journal lacks its durable genesis identity record")
+            if not self.recovery_only:
+                self._validate_local()
+                if self.fresh_domain:
+                    local = self.checkpoint()
+                    if local.get("sequence") == 0 and local.get("genesis_profile"):
+                        self._bind_fresh_journal_checkpoint(allow_committed_recovery=True)
 
     def _has_state_table(self) -> bool:
         return bool(self.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='state'").fetchone())
@@ -140,7 +150,17 @@ class DurableJournal:
         try:
             with os.fdopen(fd, "wb") as handle:
                 handle.write(canonical_json(fields)); handle.flush(); os.fsync(handle.fileno())
-            os.replace(temp, self.anchor_path)
+            for attempt in range(6):
+                try:
+                    os.replace(temp, self.anchor_path)
+                    break
+                except PermissionError:
+                    # Windows scanners and concurrent readers can briefly hold
+                    # the destination open. Keep the durable temp file and retry
+                    # without weakening the checkpoint CAS or suppressing error.
+                    if os.name != "nt" or attempt == 5:
+                        raise
+                    time.sleep(0.02 * (2 ** attempt))
             if os.name != "nt":
                 dfd = os.open(self.anchor_path.parent, os.O_RDONLY)
                 try: os.fsync(dfd)
@@ -218,20 +238,22 @@ class DurableJournal:
     def assert_synchronized(self) -> dict[str, Any]:
         if self.recovery_only:
             raise ContractError("RECOVERY_ONLY_HANDLE", "recovery-only journal handle cannot perform execution operations")
-        self._validate_local()
-        local, remote = self.checkpoint(), self.witness.read()
-        if remote != local:
-            raise ContractError("INDEPENDENT_CHECKPOINT_DIVERGENCE", "journal and independent witness differ; execution is held")
-        return local
+        with self.lock, self._exclusive_process_lock():
+            self._validate_local()
+            local, remote = self.checkpoint(), self.witness.read()
+            if remote != local:
+                raise ContractError("INDEPENDENT_CHECKPOINT_DIVERGENCE", "journal and independent witness differ; execution is held")
+            return local
 
     def recover_local_anchor(self) -> dict[str, Any]:
         """Explicit crash recovery only if DB and independent witness agree exactly."""
-        local, remote = self.checkpoint(), self.witness.read()
-        if remote != local:
-            raise ContractError("INDEPENDENT_CHECKPOINT_DIVERGENCE", "cannot repair anchor from a mismatched witness")
-        self._write_anchor(local)
-        self._validate_local()
-        return local
+        with self.lock, self._exclusive_process_lock():
+            local, remote = self.checkpoint(), self.witness.read()
+            if remote != local:
+                raise ContractError("INDEPENDENT_CHECKPOINT_DIVERGENCE", "cannot repair anchor from a mismatched witness")
+            self._write_anchor(local)
+            self._validate_local()
+            return local
 
     def _ensure_local_anchor(self) -> dict[str, Any]:
         """Validate the normal fast path; replace an anchor only after an exact witness match."""
@@ -248,6 +270,60 @@ class DurableJournal:
 
     def close(self) -> None:
         self.db.close()
+
+    @contextmanager
+    def _exclusive_process_lock(self):
+        """Serialize journal-to-witness critical sections across processes.
+
+        SQLite serializes the journal transaction, but the paired witness CAS
+        and anchor replacement happen after that transaction. The OS lock keeps
+        another process from validating a transient DB/anchor split in between.
+        """
+        lock_path = Path(str(self.path) + ".operation.lock")
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        key = str(lock_path.resolve())
+        with _PROCESS_LOCKS_GUARD:
+            process_lock = _PROCESS_LOCKS.setdefault(key, threading.RLock())
+        with process_lock:
+            depths = getattr(_PROCESS_LOCK_DEPTH, "values", None)
+            if depths is None:
+                depths = {}
+                _PROCESS_LOCK_DEPTH.values = depths
+            if depths.get(key, 0):
+                depths[key] += 1
+                try:
+                    yield
+                finally:
+                    depths[key] -= 1
+                return
+            handle = open(lock_path, "a+b")
+            try:
+                if os.name == "nt":
+                    import msvcrt
+                    handle.seek(0, os.SEEK_END)
+                    if handle.tell() == 0:
+                        handle.write(b"\0")
+                        handle.flush()
+                    handle.seek(0)
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+                    depths[key] = 1
+                    try:
+                        yield
+                    finally:
+                        depths.pop(key, None)
+                        handle.seek(0)
+                        msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+                else:
+                    import fcntl
+                    fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+                    depths[key] = 1
+                    try:
+                        yield
+                    finally:
+                        depths.pop(key, None)
+                        fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+            finally:
+                handle.close()
 
     def _next_checkpoint(self, *, status: str, event_id: str, journal_hash: str) -> tuple[dict[str, Any], dict[str, Any]]:
         previous = self.checkpoint()
@@ -273,7 +349,7 @@ class DurableJournal:
             raise ContractError("ROTATION_QUIESCENCE_CONFLICT", "journal is frozen for a different rotation ID")
         if local.get("sequence", 0) < 1:
             raise ContractError("ROTATION_QUIESCENCE_CHECKPOINT_INVALID", "quiescence sequence has no predecessor")
-        with self.lock:
+        with self.lock, self._exclusive_process_lock():
             predecessor = self.db.execute("SELECT * FROM checkpoints WHERE sequence=?", (local["sequence"] - 1,)).fetchone()
             current_row = self.db.execute("SELECT * FROM checkpoints WHERE sequence=?", (local["sequence"],)).fetchone()
             if not predecessor or not current_row:
@@ -305,7 +381,7 @@ class DurableJournal:
             raise ContractError("AUTHORITY_ROTATION_DOMAIN_FORBIDDEN", "fresh v0550 authority domain has no v0548 epoch-rotation path")
         if not rotation_id or len(rotation_id) > 128:
             raise ContractError("ROTATION_ID_INVALID", "rotation ID is required and must be at most 128 characters")
-        with self.lock:
+        with self.lock, self._exclusive_process_lock():
             local, remote = self.checkpoint(), self.witness.read()
             if local != remote:
                 if not self._recover_quiescence_checkpoint(local, remote, rotation_id):
@@ -373,7 +449,7 @@ class DurableJournal:
         intent = verify_bundle(bundle, registry, now=now, expected_executor_id=executor_id, expected_fence=fence,
                                expected_authority_domain_id=self.authority_id if self.fresh_domain else None)
         request_hash = digest_object(b"thronos/v0548/reserve-request\n", {"bundle": dict(bundle), "request_id": request_id})
-        with self.lock:
+        with self.lock, self._exclusive_process_lock():
             self.assert_synchronized()
             self.db.execute("BEGIN IMMEDIATE")
             try:
@@ -416,7 +492,7 @@ class DurableJournal:
         self.db.execute("INSERT INTO checkpoints VALUES(?,?,?,?,?,?)", (checkpoint["sequence"], checkpoint["checkpoint_hash"], checkpoint["previous_checkpoint_hash"], checkpoint["event_id"], checkpoint["journal_hash"], checkpoint["status"]))
 
     def claim_signing(self, authorization_ref: str, *, request_id: str) -> dict[str, Any]:
-        with self.lock:
+        with self.lock, self._exclusive_process_lock():
             self.assert_synchronized(); self.db.execute("BEGIN IMMEDIATE")
             try:
                 self._assert_not_rotation_quiesced()
@@ -451,7 +527,7 @@ class DurableJournal:
         Recovery can finalize this exact stage without calling walletprocesspsbt
         or consuming another signing attempt.
         """
-        with self.lock:
+        with self.lock, self._exclusive_process_lock():
             self.assert_synchronized()
             row = self.get_reservation(authorization_ref)
             if row["status"] != "signing_started":
@@ -491,7 +567,7 @@ class DurableJournal:
         return data
 
     def revoke(self, authorization_ref: str, *, reason: str, request_id: str) -> dict[str, Any]:
-        with self.lock:
+        with self.lock, self._exclusive_process_lock():
             self.assert_synchronized(); self.db.execute("BEGIN IMMEDIATE")
             try:
                 self._assert_not_rotation_quiesced()
@@ -517,7 +593,7 @@ class DurableJournal:
         target = rotation_checkpoint(expected_old, certificate)
         if self.authority_id != expected_old["authority_id"]:
             raise ContractError("ROTATION_AUTHORITY_SCOPE_MISMATCH", "journal belongs to a different authority domain")
-        with self.lock:
+        with self.lock, self._exclusive_process_lock():
             local = self.checkpoint()
             if local not in (expected_old, target):
                 raise ContractError("ROTATION_CHECKPOINT_STALE", "local journal is neither the signed source nor migrated checkpoint")
@@ -572,7 +648,7 @@ class DurableJournal:
             return {"status": "migrated", "checkpoint": target, "rotation_id": certificate["rotation_id"]}
 
     def persist_signed_transaction(self, authorization_ref: str, raw_tx: bytes, receipt: Mapping[str, Any], registry: Mapping[str, Any]) -> dict[str, Any]:
-        with self.lock:
+        with self.lock, self._exclusive_process_lock():
             self.assert_synchronized()
             row = self.get_reservation(authorization_ref)
             if row["status"] != "signing_started": raise ContractError("SIGNING_STATE_INVALID", "only a claimed signing attempt can attach a receipt")
@@ -620,7 +696,7 @@ class DurableJournal:
     def append_event(self, event: Mapping[str, Any], registry: Mapping[str, Any]) -> dict[str, Any]:
         verify_settlement_event(event, registry)
         ref = event["authorization_ref"]
-        with self.lock:
+        with self.lock, self._exclusive_process_lock():
             self.assert_synchronized(); self.db.execute("BEGIN IMMEDIATE")
             try:
                 self._assert_not_rotation_quiesced()

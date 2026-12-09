@@ -71,42 +71,33 @@ class ConsensusRound:
 
 
 class BLSSignature:
-    """
-    BLS Signature implementation (simplified)
-    In production, use a proper BLS library like py_ecc or blspy
-    """
+    """Strict adapter to the maintained AugSchemeMPL implementation."""
+
+    @staticmethod
+    def available() -> bool:
+        from quorum_crypto import BLS
+        return BLS.available()
 
     @staticmethod
     def generate_keypair() -> Tuple[str, str]:
-        """Generate BLS key pair"""
-        # In production, use proper BLS key generation
-        private_key = secrets.token_hex(32)
-        public_key = hashlib.sha256(private_key.encode()).hexdigest()
-        return private_key, public_key
+        """Local provisioning helper; callers must retain the secret off-node."""
+        from quorum_crypto import BLS
+        return BLS.generate_key()
 
     @staticmethod
     def sign(private_key: str, message: str) -> str:
-        """Sign message with BLS private key"""
-        # In production, use proper BLS signing
-        combined = f"{private_key}:{message}"
-        signature = hashlib.sha256(combined.encode()).hexdigest()
-        return signature
+        from quorum_crypto import BLS
+        return BLS.sign(message.encode("utf-8"), private_key)
 
     @staticmethod
     def verify(public_key: str, message: str, signature: str) -> bool:
-        """Verify BLS signature"""
-        # In production, use proper BLS verification
-        # This is a simplified version
-        return len(signature) == 64  # Basic validation
+        from quorum_crypto import BLS
+        return BLS.verify(message.encode("utf-8"), public_key, signature)
 
     @staticmethod
     def aggregate_signatures(signatures: List[str]) -> str:
-        """Aggregate multiple BLS signatures"""
-        # In production, use proper BLS aggregation
-        # BLS signatures can be aggregated: sig1 + sig2 + sig3 = aggregated_sig
-        combined = "".join(sorted(signatures))
-        aggregated = hashlib.sha256(combined.encode()).hexdigest()
-        return aggregated
+        from quorum_crypto import BLS
+        return BLS.aggregate_sigs(signatures)
 
     @staticmethod
     def verify_aggregated(
@@ -114,9 +105,10 @@ class BLSSignature:
         messages: List[str],
         aggregated_signature: str
     ) -> bool:
-        """Verify aggregated BLS signature"""
-        # In production, use proper BLS aggregate verification
-        return len(aggregated_signature) == 64
+        from quorum_crypto import verify
+        if not messages or len(set(messages)) != 1:
+            return False
+        return verify(public_keys, messages[0].encode("utf-8"), aggregated_signature, "BLS")
 
 
 class QuorumConsensus:
@@ -163,13 +155,15 @@ class QuorumConsensus:
         try:
             with open(self.validators_path, 'r') as f:
                 data = json.load(f)
-                self.validators = {
-                    vid: Validator(**vdata)
-                    for vid, vdata in data.items()
-                }
+                from quorum_crypto import BLS
+                loaded = {vid: Validator(**vdata) for vid, vdata in data.items()}
+                if any(not BLS.validate_public_key(item.public_key) for item in loaded.values()):
+                    raise ValueError("persisted validator set contains malformed or non-subgroup BLS public keys")
+                self.validators = loaded
             logger.info(f"Loaded {len(self.validators)} validators")
         except Exception as e:
-            logger.error(f"Error loading validators: {e}")
+            logger.error("Refusing malformed persisted validator set: %s", type(e).__name__)
+            raise RuntimeError("persisted quorum validator set failed strict BLS validation") from e
 
     def _save_validators(self):
         """Save validator set"""
@@ -226,7 +220,8 @@ class QuorumConsensus:
     def register_validator(
         self,
         validator_id: str,
-        stake_amount: float
+        stake_amount: float,
+        public_key: Optional[str] = None,
     ) -> Tuple[bool, str, Optional[str]]:
         """
         Register a new validator
@@ -247,8 +242,11 @@ class QuorumConsensus:
         if validator_id in self.validators:
             return False, "Validator already registered", None
 
-        # Generate BLS keypair
-        private_key, public_key = BLSSignature.generate_keypair()
+        if public_key is None:
+            return False, "Validator public key must be provisioned by its independent signer", None
+        from quorum_crypto import BLS
+        if not BLS.validate_public_key(public_key):
+            return False, "Validator public key encoding or subgroup is invalid", None
 
         # Create validator
         validator = Validator(
@@ -262,7 +260,7 @@ class QuorumConsensus:
         self.validators[validator_id] = validator
         self._save_validators()
 
-        logger.info(f"✅ Validator {validator_id} registered with {stake_amount} THR stake")
+        logger.info(f"Validator {validator_id} registered with {stake_amount} THR stake")
         return True, "Validator registered successfully", public_key
 
     def get_total_stake(self) -> float:
@@ -359,9 +357,16 @@ class QuorumConsensus:
             if vote.validator_id == validator_id:
                 return False, "Already voted in this round"
 
-        # Create BLS signature
-        message = f"{block_hash}:{block_height}"
-        signature = BLSSignature.sign(private_key, message)
+        # A local signing caller supplies its secret transiently. Verify its
+        # public-key correspondence before recording any vote.
+        from quorum_crypto import BLS
+        try:
+            if BLS.public_key_from_private(private_key) != validator.public_key:
+                return False, "Signer key does not match registered validator public key"
+            message = f"thronos/quorum-v1\n{block_hash}:{block_height}"
+            signature = BLSSignature.sign(private_key, message)
+        except Exception:
+            return False, "Invalid signer key or signature request"
 
         # Create vote
         vote = QuorumVote(
@@ -417,8 +422,18 @@ class QuorumConsensus:
         logger.info(f"🎉 Finalizing block at height {block_height}")
 
         # Aggregate BLS signatures
-        signatures = [vote.signature for vote in consensus_round.votes]
+        message = f"thronos/quorum-v1\n{consensus_round.block_hash}:{consensus_round.block_height}"
+        votes = [vote for vote in consensus_round.votes if vote.validator_id in self.validators]
+        public_keys = [self.validators[vote.validator_id].public_key for vote in votes]
+        signatures = [vote.signature for vote in votes]
+        if (len(votes) != len(consensus_round.votes) or not votes
+                or not all(BLSSignature.verify(pk, message, sig) for pk, sig in zip(public_keys, signatures))):
+            logger.error("Consensus round rejected: one or more BLS partial signatures are invalid")
+            return
         aggregated_signature = BLSSignature.aggregate_signatures(signatures)
+        if not BLSSignature.verify_aggregated(public_keys, [message] * len(public_keys), aggregated_signature):
+            logger.error("Consensus round rejected: aggregate BLS signature verification failed")
+            return
 
         consensus_round.aggregated_signature = aggregated_signature
         consensus_round.finalized = True
@@ -489,11 +504,10 @@ def main():
     validators = []
     for i in range(5):
         vid = f"validator_{i+1}"
-        success, msg, pubkey = consensus.register_validator(vid, 20000)
+        priv_key, pubkey = BLSSignature.generate_keypair()
+        success, msg, pubkey = consensus.register_validator(vid, 20000, public_key=pubkey)
         if success:
             print(f"  ✅ {vid}: {pubkey[:16]}...")
-            # Store private key for testing (in production, validators keep this secret)
-            priv_key = secrets.token_hex(32)
             validators.append((vid, priv_key))
 
     # Propose a block

@@ -86,6 +86,9 @@ jobs:
       matrix:
         os: [windows-latest, ubuntu-latest]
     env:
+      # Path.read_text() in preserved source-inspection tests must decode UTF-8
+      # consistently on Windows runners, whose locale may default to cp1252.
+      PYTHONUTF8: "1"
       BTC_PLEDGE_ENABLED: "0"
       BRIDGE_DEPOSIT_ENABLED: "0"
       BRIDGE_WITHDRAW_ENABLED: "0"

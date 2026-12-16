@@ -500,3 +500,9 @@ existing owners and remaining work across Earn, governance, Survival and Pair B.
 Live acceptance and production release remain blocked pending independent
 funding, witness, recovery and service specific gates. No live hosts, financial
 flags or Pair A checkpoint were changed.
+
+Hosted synthetic validation: [run 49808826729](https://github.com/Tsipchain/thronos-V3.6/actions/runs/49808826729)
+passed for implementation commit `95729f36187c6b17d788b44e862ef488d7094393` on
+Windows job `153460103992` and Ubuntu job `153460104534`. Both ran the
+offline scan binding tests and the existing publisher suite. No live acceptance
+is implied. This documentation update triggers a fresh workflow run.

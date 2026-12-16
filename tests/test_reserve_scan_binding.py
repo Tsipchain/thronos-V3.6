@@ -93,5 +93,23 @@ class ReserveScanBindingTests(unittest.TestCase):
                     snapshot(rpc)
 
 
+    def test_scan_total_must_match_unique_outputs(self):
+        class WrongTotalRpc(Rpc):
+            def call(self, method, params):
+                result = super().call(method, params)
+                if method == "scantxoutset":
+                    result["total_amount"] = "0.02000000"
+                return result
+
+        with self.assertRaisesRegex(EvidencePublisherError, "reserve_scan_total_mismatch"):
+            snapshot(WrongTotalRpc())
+
+    def test_reject_subsatoshi_scan_amount(self):
+        rpc = Rpc()
+        rpc.row["amount"] = "0.010000001"
+        with self.assertRaisesRegex(EvidencePublisherError, "reserve_scan_amount_invalid"):
+            snapshot(rpc)
+
+
 if __name__ == "__main__":
     unittest.main()

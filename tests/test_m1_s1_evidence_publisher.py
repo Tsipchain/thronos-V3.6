@@ -35,9 +35,12 @@ class FakeRpc:
         values = {
             "getblockchaininfo": {"chain": "regtest", "initialblockdownload": False},
             "getblockcount": 137,
-            "gettxout": {"value": "0.01000000", "confirmations": 6},
+            "gettxout": {"value": "0.01000000", "confirmations": 6,
+                         "bestblock": TIP, "scriptPubKey": {"hex": "0014" + "12" * 20}},
             "scantxoutset": {"success": True, "height": 137, "bestblock": TIP,
-                              "total_amount": "0.01000000", "unspents": [{"amount": "0.01000000"}]},
+                              "total_amount": "0.01000000", "unspents": [
+                                  {"txid": TXID, "vout": 0, "height": 132,
+                                   "scriptPubKey": "0014" + "12" * 20, "amount": "0.01000000"}]},
         }
         if method == "getblockhash":
             return {137: TIP, 136: ANCHOR, 132: BLOCK}[params[0]]
@@ -170,3 +173,4 @@ def test_signer_key_mismatch_and_expired_signing_key_rejected(tmp_path):
         IndependentEvidencePublisher(source_id="observer-x", key_id=other_record.key_id, service_id=SERVICE,
             evidence_key=other_record, signer=Ed25519SignerHandle(Ed25519PrivateKey.generate()),
             snapshot_source=publisher.snapshot_source, store=publisher.store)
+

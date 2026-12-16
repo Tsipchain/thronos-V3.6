@@ -109,6 +109,12 @@ class BitcoinCoreRegtestSnapshotSource:
         confirmations = raw_utxo.get("confirmations")
         if isinstance(confirmations, bool) or not isinstance(confirmations, int) or confirmations < 1 or confirmations > height:
             raise EvidencePublisherError("reserve_outpoint_confirmations_invalid")
+        if str(raw_utxo.get("bestblock", "")).lower() != tip_hash:
+            raise EvidencePublisherError("reserve_outpoint_tip_mismatch")
+        script = raw_utxo.get("scriptPubKey")
+        input_script = script.get("hex") if isinstance(script, dict) else None
+        if not isinstance(input_script, str) or not re.fullmatch(r"(?:[0-9a-f]{2})+", input_script):
+            raise EvidencePublisherError("reserve_outpoint_script_invalid")
         input_amount = self._sats(raw_utxo.get("value"), "reserve_outpoint_amount_invalid", allow_zero=False)
         block_height = height - confirmations + 1
         block_hash = str(self._call("getblockhash", [block_height]) or "").lower()
@@ -122,7 +128,33 @@ class BitcoinCoreRegtestSnapshotSource:
         unspents = scan.get("unspents")
         if not isinstance(unspents, list) or any(not isinstance(row, dict) for row in unspents):
             raise EvidencePublisherError("reserve_scan_invalid")
-        confirmed_sats = sum(self._sats(row.get("amount"), "reserve_scan_amount_invalid") for row in unspents)
+        # A scan total alone cannot establish that the authorized input belongs
+        # to this reserve. Validate every outpoint before counting it once.
+        seen = set()
+        confirmed_sats = 0
+        input_found = False
+        for row in unspents:
+            txid, vout, row_height = row.get("txid"), row.get("vout"), row.get("height")
+            script_hex = row.get("scriptPubKey")
+            if (not isinstance(txid, str) or not _TXID.fullmatch(txid)
+                    or isinstance(vout, bool) or not isinstance(vout, int) or not 0 <= vout <= 0xffffffff
+                    or isinstance(row_height, bool) or not isinstance(row_height, int)
+                    or not 0 <= row_height <= height
+                    or not isinstance(script_hex, str) or not re.fullmatch(r"(?:[0-9a-f]{2})+", script_hex)):
+                raise EvidencePublisherError("reserve_scan_outpoint_invalid")
+            outpoint = (txid, vout)
+            if outpoint in seen:
+                raise EvidencePublisherError("reserve_scan_duplicate_outpoint")
+            seen.add(outpoint)
+            amount = self._sats(row.get("amount"), "reserve_scan_amount_invalid", allow_zero=False)
+            confirmed_sats += amount
+            if outpoint == (self.input_txid, self.input_vout):
+                if (amount != input_amount or row_height != block_height
+                        or script_hex != input_script):
+                    raise EvidencePublisherError("reserve_scan_input_mismatch")
+                input_found = True
+        if not input_found:
+            raise EvidencePublisherError("reserve_scan_input_not_in_domain")
         if self._sats(scan.get("total_amount"), "reserve_scan_total_invalid") != confirmed_sats:
             raise EvidencePublisherError("reserve_scan_total_mismatch")
 

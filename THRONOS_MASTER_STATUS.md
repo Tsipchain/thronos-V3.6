@@ -487,3 +487,16 @@ Current Regtest-only package: `artifacts/thronos-regtest-m1-s1-security-v0.5.6.0
 - Approve a circuit-breaker governance, credential rotation, and recovery procedure; complete live operator acceptance for any later release.
 
 **M2 readiness: blocked.** M1 remains a proposal-only monitor. All production financial flags remain `0`; no M2 signer, live grant, Bitcoin signing, broadcast, genesis initialization, Pair A host change, merge, or deployment occurred. PR #1002 remains unchanged, Draft, and unmerged; PR #1003's accepted M1 baseline and Pair A checkpoint remain intact.
+
+### Parallel mission: BTC reserve evidence binding
+
+The first review slice binds the independent Regtest observer's selected input
+to a unique entry in the configured reserve descriptor scan and checks its
+amount, script, height and tip against gettxout. Synthetic regression coverage
+is included. This does not establish provider funding or authorize execution.
+
+See [parallel delivery gates](docs/THRONOS_PARALLEL_DELIVERY_GATES.md) for the
+existing owners and remaining work across Earn, governance, Survival and Pair B.
+Live acceptance and production release remain blocked pending independent
+funding, witness, recovery and service specific gates. No live hosts, financial
+flags or Pair A checkpoint were changed.

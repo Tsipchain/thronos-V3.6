@@ -1,0 +1,30 @@
+name: THRONOS reserve evidence binding
+on:
+  pull_request:
+    paths:
+      - services/m1_s1_evidence.py
+      - tests/test_m1_s1_evidence_publisher.py
+      - tests/test_reserve_scan_binding.py
+      - .github/workflows/reserve-evidence-binding.yml
+  push:
+    branches:
+      - 'codex/mission-btc-evidence-*'
+permissions:
+  contents: read
+jobs:
+  synthetic:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    env:
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install pytest cryptography
+      - run: python -m unittest discover -s tests -p test_reserve_scan_binding.py -v
+      - run: python -m pytest tests/test_m1_s1_evidence_publisher.py -q

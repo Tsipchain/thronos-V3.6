@@ -1,0 +1,61 @@
+name: M2 final integration regression
+on:
+  pull_request:
+    branches: [codex/mission-btc-evidence-binding-20261216]
+  push:
+    branches: [codex/m2-final-integration-v0560-20261217]
+permissions:
+  contents: read
+jobs:
+  regression:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      PYTHONUTF8: '1'
+      EARN_BTC_EXTERNAL_CASHOUT_ENABLED: '0'
+      EARN_BTC_AUTOMATIC_PAYOUT_ENABLED: '0'
+      BTC_DEPOSIT_DELIVERY_ENABLED: '0'
+      CREDIT_ENABLED: '0'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify clean pinned ancestry
+        run: |
+          python -c "import subprocess; subprocess.run(['git','merge-base','--is-ancestor','d512b3210f4fd2de098b8512f0ce03b3f1e3349b','HEAD'],check=True); assert not subprocess.check_output(['git','status','--porcelain']).strip()"
+      - run: python -m pip install pytest cryptography jsonschema Flask flask-cors chia_rs==0.50.0
+      - name: M2 and preserved security regressions
+        run: >-
+          python -m pytest -q
+          tests/test_m2_b32_grant_contract.py
+          tests/test_m2_b32b_independent_signer.py
+          tests/test_m2_b33_source_connection.py
+          tests/test_m2_private_link_pin.py
+          tests/test_reserve_scan_binding.py
+          tests/test_settlement_intent_m1.py
+          tests/test_m1_s1_evidence_publisher.py
+          tests/test_m1_s1_witness.py
+          tests/test_btc_observer.py
+          tests/test_d3lfoi_security_s1.py
+          tests/test_quorum_security_s1.py
+      - name: Earn regression
+        run: python -m pytest -q tests/test_earn_account.py
+      - name: P1 and settlement regression
+        run: >-
+          python -m pytest -q
+          tests/test_regtest_settlement_v0548.py
+          tests/test_regtest_fresh_genesis_v0550.py
+          tests/test_regtest_signed_lifecycle_v0550.py
+          tests/test_regtest_cli_confirmation_v0550.py
+          tests/test_regtest_authority_rotation_v0549.py
+          tests/test_regtest_authority_recovery_v0550.py
+          tests/test_btc_actual_clock_authorization_v1.py
+          tests/test_btc_execution_authorization_v0545.py

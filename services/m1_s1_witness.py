@@ -24,7 +24,10 @@ class M1WitnessError(RuntimeError):
 
 class M1HttpsWitnessClient:
     _GET_PATHS = {"/m1/v1/evidence", "/m1/v1/registry", "/m1/v1/circuit-breaker"}
-    _POST_PATHS = _GET_PATHS
+    _POST_PATHS = _GET_PATHS | {
+        "/m1/v2/registry",
+        "/m1/v2/circuit-breaker",
+    }
 
     def __init__(self, base_url: str, *, ca_file: str | Path, ca_sha256: str,
                  server_cert_sha256: str, client_cert: str | Path, client_key: str | Path,
@@ -45,9 +48,9 @@ class M1HttpsWitnessClient:
             raise M1WitnessError("m1_witness_server_pin_invalid")
         context = ssl.create_default_context(cafile=str(ca_path))
         context.load_cert_chain(certfile=str(client_cert), keyfile=str(client_key))
-        context.minimum_version = ssl.TLSVersion.TLSv1_3
-        if not hasattr(ssl.TLSVersion, "TLSv1_3"):
+        if not getattr(ssl, "HAS_TLSv1_3", False) or not hasattr(ssl.TLSVersion, "TLSv1_3"):
             raise M1WitnessError("m1_tls13_unavailable")
+        context.minimum_version = ssl.TLSVersion.TLSv1_3
         self.host = parts.hostname
         self.port = parts.port or 443
         self.context = context
@@ -79,6 +82,8 @@ class M1HttpsWitnessClient:
             if not isinstance(result, dict):
                 raise M1WitnessError("m1_witness_rejected")
             if response.status == 409 and method == "POST":
+                if result.get("ok") is not False:
+                    raise M1WitnessError("m1_witness_response_invalid")
                 return result
             if response.status in {401, 403}:
                 raise M1WitnessError("m1_witness_rejected")
@@ -160,12 +165,83 @@ class M1HttpsWitnessClient:
                 return False
             raise
 
+    def compare_and_set_m1_signed_registry(
+        self, expected: Mapping[str, Any] | None,
+        target: Mapping[str, Any], *,
+        signed_manifest: Mapping[str, Any],
+    ) -> bool:
+        if not isinstance(signed_manifest, Mapping):
+            raise M1WitnessError("m1_signed_manifest_required")
+        if not signed_manifest.get("signature_b64"):
+            raise M1WitnessError("m1_signed_manifest_required")
+
+        result = self._request("POST", "/m1/v2/registry", {
+            "expected": expected,
+            "target": dict(target),
+            "signed_manifest": dict(signed_manifest),
+        })
+
+        if result.get("ok") is False:
+            return False
+        if result.get("manifest_verified") is not True:
+            raise M1WitnessError("m1_manifest_verification_unconfirmed")
+        return result.get("ok") is True
+
     def read_m1_circuit_breaker(self) -> Mapping[str, Any] | None:
         result = self._request("GET", "/m1/v1/circuit-breaker")
         state = result.get("state")
         if state is not None and not isinstance(state, dict):
             raise M1WitnessError("m1_witness_response_invalid")
         return state
+
+    def compare_and_set_m1_signed_circuit_breaker(
+        self, expected: Mapping[str, Any] | None,
+        target: Mapping[str, Any], *,
+        signed_manifest: Mapping[str, Any],
+    ) -> bool:
+        if not isinstance(signed_manifest, Mapping):
+            raise M1WitnessError("m1_signed_manifest_required")
+
+        signature = signed_manifest.get("signature_b64")
+
+        if not isinstance(signature, str) or not signature:
+            raise M1WitnessError("m1_signed_manifest_required")
+
+        if not isinstance(target, Mapping):
+            raise M1WitnessError("m1_signed_breaker_required")
+
+        payload = target.get("payload")
+
+        if not isinstance(payload, Mapping):
+            raise M1WitnessError("m1_signed_breaker_required")
+
+        signatures = payload.get("signatures")
+
+        if not isinstance(signatures, list) or not signatures:
+            raise M1WitnessError("m1_signed_breaker_required")
+
+        result = self._request(
+            "POST",
+            "/m1/v2/circuit-breaker",
+            {
+                "expected": expected,
+                "target": dict(target),
+                "signed_manifest": dict(signed_manifest),
+            },
+        )
+
+        if result.get("ok") is False:
+            return False
+
+        if (
+            result.get("ok") is not True
+            or result.get("breaker_verified") is not True
+        ):
+            raise M1WitnessError(
+                "m1_breaker_verification_unconfirmed"
+            )
+
+        return True
 
     def compare_and_set_m1_circuit_breaker(self, expected: Mapping[str, Any] | None,
                                            target: Mapping[str, Any]) -> bool:

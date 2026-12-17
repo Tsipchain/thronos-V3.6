@@ -506,3 +506,21 @@ passed for implementation commit `95729f36187c6b17d788b44e862ef488d7094393` on
 Windows job `153460103992` and Ubuntu job `153460104534`. Both ran the
 offline scan binding tests and the existing publisher suite. No live acceptance
 is implied. This documentation update triggers a fresh workflow run.
+
+### M2 v0.5.6.0 final integration candidate
+
+The supplied ZIP and all 35 source hashes passed the offline verifier
+(14 tests). Against #1007, 10 paths were identical, 9 modified and 16 absent.
+The intermediate four-path patch was not applied blindly. See
+[M2 integration review](docs/THRONOS_M2_V0560_INTEGRATION.md) and the
+[per-path audit](docs/m2-v0560-source-audit.json).
+
+Local Linux integration: 483 pytest tests and 27 subtests passed across
+M2, M1-S1, Earn, P1 and settlement. The run emitted 60 multiprocessing
+resource-tracker warnings. Hosted Windows/Ubuntu results are tracked in the
+draft PR checks. Disposable Pair A acceptance is reported by the supplied
+handoff; its private evidence was not uploaded or independently replayed.
+Repeat operator acceptance on this exact integrated commit before use.
+
+Production flags remain off. No live execution, deployment or merge was
+performed. Independent security review and hosted checks remain release gates.

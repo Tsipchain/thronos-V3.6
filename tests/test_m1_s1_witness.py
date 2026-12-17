@@ -144,11 +144,14 @@ def test_tls13_mtls_witness_round_trip_and_execution_namespace_is_separate(tmp_p
         assert client.read_m1_registry_state() is None
         registry_state = {"revision": 1, "digest": "2" * 64, "root_fingerprint": "3" * 64,
                           "previous_digest": "0" * 64}
-        assert client.compare_and_set_m1_registry(None, registry_state)
-        assert client.read_m1_registry_state() == registry_state
+        # Remote control writes must carry independently verified signatures.
+        with pytest.raises(M1WitnessError, match="m1_witness_rejected"):
+            client.compare_and_set_m1_registry(None, registry_state)
+        assert client.read_m1_registry_state() is None
         breaker = _breaker(1, "0" * 64)
-        assert client.compare_and_set_m1_circuit_breaker(None, breaker)
-        assert client.read_m1_circuit_breaker() == breaker
+        with pytest.raises(M1WitnessError, match="m1_witness_rejected"):
+            client.compare_and_set_m1_circuit_breaker(None, breaker)
+        assert client.read_m1_circuit_breaker() is None
         cp = WitnessCheckpoint(1, "4" * 64, 137, "5" * 64, "6" * 64)
         assert client.compare_and_advance_batch({"observer-1": None}, {"observer-1": cp}, proposal_hash="6" * 64)
         assert client.read_checkpoint("observer-1") == cp

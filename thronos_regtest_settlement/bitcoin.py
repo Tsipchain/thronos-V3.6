@@ -19,7 +19,7 @@ from .protocol import encode_varint, read_varint, txid_from_raw
 from .security import ContractError, digest_bytes
 
 SIGNER_METHODS = frozenset({"getblockchaininfo", "getblockhash", "gettxout", "getaddressinfo", "decodepsbt", "walletprocesspsbt", "finalizepsbt"})
-BROADCAST_METHODS = frozenset({"getblockchaininfo", "testmempoolaccept", "sendrawtransaction", "getmempoolentry", "getrawtransaction", "getblockheader"})
+BROADCAST_METHODS = frozenset({"getblockchaininfo", "testmempoolaccept", "sendrawtransaction", "getmempoolentry", "getrawtransaction", "getblockheader", "getblockhash"})
 
 
 def _read_compact(data: bytes, offset: int) -> tuple[int, int]:
@@ -183,8 +183,15 @@ class CoreRpc:
         request = urllib.request.Request(base + path, data=body,
             headers={"Authorization": "Basic " + base64.b64encode(cookie.encode("utf-8")).decode("ascii"), "Content-Type": "application/json"}, method="POST")
         try:
-            with urllib.request.urlopen(request, timeout=self.timeout) as response:
-                payload = json.loads(response.read())
+            class NoRedirect(urllib.request.HTTPRedirectHandler):
+                def redirect_request(self, req, fp, code, msg, headers, newurl):
+                    return None
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+            with opener.open(request, timeout=self.timeout) as response:
+                raw = response.read(16777217)
+                if len(raw) > 16777216:
+                    raise ContractError("RPC_RESPONSE_TOO_LARGE", "local Core response exceeded bound")
+                payload = json.loads(raw)
         except (urllib.error.URLError, TimeoutError, socket.timeout, OSError) as exc:
             raise ContractError("RPC_UNAVAILABLE", f"local Bitcoin Core RPC unavailable ({type(exc).__name__})") from exc
         if payload.get("error"):

@@ -229,6 +229,50 @@ class BtcObserverStore:
                       OR OLD.digest != NEW.digest OR OLD.payload_json != NEW.payload_json
                       OR OLD.witness_acked != 0 OR NEW.witness_acked != 1
                     BEGIN SELECT RAISE(ABORT, 'M1 control event acknowledgment is monotonic'); END;
+                CREATE TABLE IF NOT EXISTS btc_m1_v3_outbox (
+                    proposal_hash TEXT PRIMARY KEY
+                        REFERENCES btc_m1_settlement_proposals(proposal_hash),
+                    request_digest TEXT NOT NULL UNIQUE
+                        CHECK(length(request_digest) = 64),
+                    request_json TEXT NOT NULL,
+                    receipt_json TEXT,
+                    CHECK(length(proposal_hash) = 64)
+                );
+
+                CREATE UNIQUE INDEX IF NOT EXISTS
+                    btc_m1_v3_single_pending
+                    ON btc_m1_v3_outbox((1))
+                    WHERE receipt_json IS NULL;
+
+                CREATE TRIGGER IF NOT EXISTS btc_m1_v3_outbox_no_delete
+                    BEFORE DELETE ON btc_m1_v3_outbox
+                    BEGIN
+                        SELECT RAISE(ABORT, 'm1_v3_outbox_immutable');
+                    END;
+
+                CREATE TRIGGER IF NOT EXISTS btc_m1_v3_outbox_no_replace
+                    BEFORE INSERT ON btc_m1_v3_outbox
+                    WHEN EXISTS (
+                        SELECT 1 FROM btc_m1_v3_outbox
+                        WHERE proposal_hash = NEW.proposal_hash
+                           OR request_digest = NEW.request_digest
+                    )
+                    BEGIN
+                        SELECT RAISE(ABORT, 'm1_v3_outbox_immutable');
+                    END;
+
+                CREATE TRIGGER IF NOT EXISTS btc_m1_v3_outbox_ack_only
+                    BEFORE UPDATE ON btc_m1_v3_outbox
+                    WHEN OLD.proposal_hash IS NOT NEW.proposal_hash
+                      OR OLD.request_digest IS NOT NEW.request_digest
+                      OR OLD.request_json IS NOT NEW.request_json
+                      OR OLD.receipt_json IS NOT NULL
+                      OR NEW.receipt_json IS NULL
+                    BEGIN
+                        SELECT RAISE(ABORT, 'm1_v3_outbox_ack_only');
+                    END;
+
+
                 CREATE TRIGGER IF NOT EXISTS btc_m1_proposal_no_update
                     BEFORE UPDATE ON btc_m1_settlement_proposals
                     BEGIN SELECT RAISE(ABORT, 'm1_proposal_immutable'); END;
@@ -381,7 +425,8 @@ class BtcObserverStore:
                 raise
 
     def commit_m1_settlement_proposal(
-        self, advances: list[Mapping[str, Any]], proposal: Mapping[str, Any]
+        self, advances: list[Mapping[str, Any]], proposal: Mapping[str, Any],
+        *, v3_request=None,
     ) -> None:
         """Atomically compare-and-advance evidence cursors and append a proposal.
 
@@ -396,9 +441,112 @@ class BtcObserverStore:
             raise BtcObserverError("invalid_m1_settlement_proposal")
         if not advances:
             raise BtcObserverError("missing_m1_evidence_cursor_advance")
+
+        request_json = None
+        request_digest = None
+
+        if v3_request is not None:
+
+            from services.settlement_intent_m1 import (
+                _canonical, _sha256, PROPOSAL_DOMAIN,
+            )
+
+            request_json = _canonical(v3_request).decode("ascii")
+            request = json.loads(request_json)
+
+            if len(request_json) > 1048576:
+                raise BtcObserverError("m1_v3_request_too_large")
+
+            if set(request) != {
+                "request_version", "policy_identity", "proposal_hash",
+                "proposal_payload", "signed_envelopes",
+                "signed_manifest", "signed_breaker",
+                "expected", "target",
+            }:
+                raise BtcObserverError("m1_v3_request_invalid")
+
+            if (
+                type(request["request_version"]) is not int
+                or request["request_version"] != 3
+                or request["proposal_hash"] != proposal["proposal_hash"]
+                or _canonical(request["proposal_payload"]).decode("ascii")
+                    != proposal["payload_json"]
+                or _sha256(
+                    PROPOSAL_DOMAIN + proposal["payload_json"].encode("ascii")
+                ) != proposal["proposal_hash"]
+            ):
+                raise BtcObserverError("m1_v3_request_binding_mismatch")
+
+            expected = {}
+            target = {}
+
+            for advance in advances:
+
+                sid = advance["source_id"]
+
+                if sid in target:
+                    raise BtcObserverError("m1_v3_duplicate_source")
+
+                expected[sid] = (
+                    None
+                    if advance["expected_sequence"] is None
+                    else {
+                        "sequence": advance["expected_sequence"],
+                        "evidence_digest": advance["expected_digest"],
+                        "proposal_hash": advance["expected_proposal_hash"],
+                        "tip_height": advance["anchor_height"],
+                        "tip_hash": advance["anchor_hash"],
+                    }
+                )
+
+                target[sid] = {
+                    "sequence": advance["sequence"],
+                    "evidence_digest": advance["evidence_digest"],
+                    "proposal_hash": proposal["proposal_hash"],
+                    "tip_height": advance["tip_height"],
+                    "tip_hash": advance["tip_hash"],
+                }
+
+            if (
+                _canonical(request["expected"]) != _canonical(expected)
+                or _canonical(request["target"]) != _canonical(target)
+            ):
+                raise BtcObserverError("m1_v3_checkpoint_binding_mismatch")
+
+            request_digest = _sha256(
+                b"thronos/m1/evidence-commit-request/v3"
+                + bytes([10])
+                + request_json.encode("ascii")
+            )
+
         with self._connect() as con:
             con.execute("BEGIN IMMEDIATE")
             try:
+
+                count = con.execute(
+                    "SELECT COUNT(*) FROM btc_m1_v3_outbox"
+                ).fetchone()[0]
+
+                if v3_request is None:
+
+                    if count:
+                        raise BtcObserverError("m1_v3_legacy_write_forbidden")
+
+                else:
+
+                    proposals = con.execute(
+                        "SELECT COUNT(*) FROM btc_m1_settlement_proposals"
+                    ).fetchone()[0]
+
+                    if proposals != count:
+                        raise BtcObserverError("m1_v3_legacy_history_forbidden")
+
+                    if con.execute(
+                        "SELECT 1 FROM btc_m1_v3_outbox "
+                        "WHERE receipt_json IS NULL LIMIT 1"
+                    ).fetchone() is not None:
+                        raise BtcObserverError("m1_v3_pending_request_exists")
+
                 for advance in advances:
                     source_id = _text(advance["source_id"], "invalid_m1_evidence_source", 96)
                     row = con.execute(
@@ -447,10 +595,154 @@ class BtcObserverStore:
                      proposal["evidence_bundle_hash"], proposal["payload_json"],
                      proposal["created_at"]),
                 )
+
+                if v3_request is not None:
+                    con.execute(
+                        "INSERT INTO btc_m1_v3_outbox "
+                        "(proposal_hash,request_digest,request_json,receipt_json) "
+                        "VALUES(?,?,?,NULL)",
+                        (
+                            proposal["proposal_hash"],
+                            request_digest,
+                            request_json,
+                        ),
+                    )
+
                 con.commit()
             except Exception:
                 con.rollback()
                 raise
+
+    def m1_v3_snapshot(self):
+
+        with self._connect() as con:
+            con.execute("BEGIN")
+
+            proposals = con.execute(
+                "SELECT COUNT(*) FROM btc_m1_settlement_proposals"
+            ).fetchone()[0]
+
+            outbox_count = con.execute(
+                "SELECT COUNT(*) FROM btc_m1_v3_outbox"
+            ).fetchone()[0]
+
+            if proposals != outbox_count:
+                raise BtcObserverError("m1_v3_legacy_history_forbidden")
+
+            pending = con.execute(
+                "SELECT o.*, p.payload_json "
+                "FROM btc_m1_v3_outbox o "
+                "JOIN btc_m1_settlement_proposals p "
+                "ON p.proposal_hash=o.proposal_hash "
+                "WHERE o.receipt_json IS NULL"
+            ).fetchall()
+
+            if len(pending) > 1:
+                raise BtcObserverError("m1_v3_pending_conflict")
+
+            rows = con.execute(
+                "SELECT source_id,sequence,evidence_digest,"
+                "tip_height,tip_hash,proposal_hash "
+                "FROM btc_m1_evidence_cursor"
+            ).fetchall()
+
+            heads = {}
+
+            for row in rows:
+                value = dict(row)
+                sid = value.pop("source_id")
+                heads[sid] = value
+
+            return (
+                heads,
+                dict(pending[0]) if pending else None,
+            )
+
+    def m1_v3_get_outbox(self, proposal_hash):
+
+        with self._connect() as con:
+            row = con.execute(
+                "SELECT * FROM btc_m1_v3_outbox WHERE proposal_hash=?",
+                (proposal_hash,),
+            ).fetchone()
+
+            return dict(row) if row else None
+
+    def m1_v3_acknowledge(self, proposal_hash, receipt):
+
+        from services.settlement_intent_m1 import _canonical, _sha256
+
+        receipt_json = _canonical(receipt).decode("ascii")
+        receipt = json.loads(receipt_json)
+
+        with self._connect() as con:
+            con.execute("BEGIN IMMEDIATE")
+
+            row = con.execute(
+                "SELECT * FROM btc_m1_v3_outbox WHERE proposal_hash=?",
+                (proposal_hash,),
+            ).fetchone()
+
+            if row is None:
+                raise BtcObserverError("m1_v3_outbox_missing")
+
+            request = json.loads(row["request_json"])
+            payload = request["proposal_payload"]
+
+            digest = _sha256(
+                b"thronos/m1/evidence-commit-request/v3"
+                + bytes([10])
+                + _canonical(request)
+            )
+
+            if (
+                digest != row["request_digest"]
+                or request["proposal_hash"] != proposal_hash
+                or _canonical(request).decode("ascii") != row["request_json"]
+            ):
+                raise BtcObserverError("m1_v3_outbox_integrity_failure")
+
+            expected = {
+                "proposal_hash": proposal_hash,
+                "request_digest": digest,
+                "registry_revision": payload["trust_registry_revision"],
+                "registry_digest": payload["trust_registry_digest"],
+                "root_fingerprint": payload["trust_root_fingerprint"],
+                "breaker_version": payload["circuit_breaker_version"],
+                "breaker_digest": payload["circuit_breaker_digest"],
+            }
+
+            if set(receipt) != set(expected) | {"committed_at"}:
+                raise BtcObserverError("m1_v3_receipt_invalid")
+
+            actual = {
+                key: value for key, value in receipt.items()
+                if key != "committed_at"
+            }
+
+            if (
+                _canonical(actual) != _canonical(expected)
+                or type(receipt["committed_at"]) is not int
+                or receipt["committed_at"] < payload["created_at"]
+            ):
+                raise BtcObserverError("m1_v3_receipt_binding_mismatch")
+
+            if row["receipt_json"] is not None:
+
+                if row["receipt_json"] != receipt_json:
+                    raise BtcObserverError("m1_v3_receipt_conflict")
+
+                return
+
+            changed = con.execute(
+                "UPDATE btc_m1_v3_outbox SET receipt_json=? "
+                "WHERE proposal_hash=? AND receipt_json IS NULL",
+                (receipt_json, proposal_hash),
+            )
+
+            if changed.rowcount != 1:
+                raise BtcObserverError("m1_v3_acknowledgment_conflict")
+
 
     def get_m1_settlement_proposal(self, proposal_hash: str) -> dict[str, Any] | None:
         proposal_hash = _hash256(proposal_hash, "invalid_m1_proposal_hash")

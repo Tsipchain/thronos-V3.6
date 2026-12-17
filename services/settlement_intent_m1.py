@@ -169,6 +169,15 @@ class EvidenceTrustRegistry:
         self.expires_at = expires_at
         self.previous_digest = previous_digest
         self.authenticated = authenticated
+        self._signed_manifest_bytes: bytes | None = None
+
+    def export_signed_manifest(self) -> dict[str, Any]:
+        import json
+        if not self.authenticated or self._signed_manifest_bytes is None:
+            raise M1Error("EVIDENCE_TRUST_SIGNED_MANIFEST_REQUIRED")
+        if _sha256(self._signed_manifest_bytes) != self.manifest_digest:
+            raise M1Error("EVIDENCE_TRUST_MANIFEST_DIGEST_MISMATCH")
+        return json.loads(self._signed_manifest_bytes)
 
     @classmethod
     def from_signed_manifest(cls, manifest: Mapping[str, Any], *,
@@ -183,6 +192,9 @@ class EvidenceTrustRegistry:
         """
         if not isinstance(manifest, Mapping):
             raise M1Error("EVIDENCE_TRUST_MANIFEST_INVALID")
+        import json
+        manifest_bytes = _canonical(dict(manifest))
+        manifest = json.loads(manifest_bytes)
         required = {"schema", "revision", "not_before", "expires_at", "previous_digest", "keys", "governance_keys", "signature_b64"}
         if set(manifest) != required or manifest.get("schema") != TRUST_REGISTRY_SCHEMA:
             raise M1Error("EVIDENCE_TRUST_MANIFEST_INVALID")
@@ -243,9 +255,13 @@ class EvidenceTrustRegistry:
         if len(governance_keys) < 2:
             raise M1Error("GOVERNANCE_TRUST_REGISTRY_INCOMPLETE")
         digest = _sha256(_canonical(dict(manifest)))
-        return cls(keys, governance_keys=governance_keys, revision=revision, manifest_digest=digest,
-                   root_fingerprint=actual_fingerprint, not_before=not_before, previous_digest=previous_digest,
-                   expires_at=expires_at, authenticated=True)
+        registry = cls(keys, governance_keys=governance_keys, revision=revision, manifest_digest=digest,
+                       root_fingerprint=actual_fingerprint, not_before=not_before, previous_digest=previous_digest,
+                       expires_at=expires_at, authenticated=True)
+        if _sha256(manifest_bytes) != digest:
+            raise M1Error("EVIDENCE_TRUST_MANIFEST_DIGEST_MISMATCH")
+        registry._signed_manifest_bytes = manifest_bytes
+        return registry
 
     def verify_circuit_breaker(self, state: "CircuitBreakerState", *, now: int) -> str:
         if (state.expires_at <= now or now < state.changed_at
@@ -553,13 +569,19 @@ class EvidenceCheckpointWitness(Protocol):
 
     def read_m1_registry_state(self) -> Mapping[str, Any] | None: ...
 
-    def compare_and_set_m1_registry(self, expected: Mapping[str, Any] | None,
-                                    target: Mapping[str, Any]) -> bool: ...
+    def compare_and_set_m1_signed_registry(
+        self, expected: Mapping[str, Any] | None,
+        target: Mapping[str, Any], *,
+        signed_manifest: Mapping[str, Any],
+    ) -> bool: ...
 
     def read_m1_circuit_breaker(self) -> Mapping[str, Any] | None: ...
 
-    def compare_and_set_m1_circuit_breaker(self, expected: Mapping[str, Any] | None,
-                                           target: Mapping[str, Any]) -> bool: ...
+    def compare_and_set_m1_signed_circuit_breaker(
+        self, expected: Mapping[str, Any] | None,
+        target: Mapping[str, Any], *,
+        signed_manifest: Mapping[str, Any],
+    ) -> bool: ...
 
 
 class SettlementIntentMonitor:
@@ -686,6 +708,20 @@ class SettlementIntentMonitor:
             "payload_json": payload_json,
             "created_at": now,
         }
+        self._persist_proposal(
+            advances, record, envelopes, circuit_breaker,
+        )
+        return SettlementIntentProposal(
+            proposal_hash=proposal_hash,
+            intent_hash=intent_hash,
+            evidence_bundle_hash=evidence_bundle_hash,
+            payload_json=payload_json,
+            created_at=now,
+        )
+
+
+    def _persist_proposal(self, advances, record, envelopes, circuit_breaker):
+        proposal_hash = record['proposal_hash']
         try:
             self.store.commit_m1_settlement_proposal(advances, record)
         except BtcObserverError as exc:
@@ -712,14 +748,6 @@ class SettlementIntentMonitor:
             # Local proposal/cursors are durable. A retry first reconciles this
             # exact pending proposal with the witness; it never becomes a grant.
             raise M1Error("EVIDENCE_WITNESS_UNAVAILABLE") from exc
-        return SettlementIntentProposal(
-            proposal_hash=proposal_hash,
-            intent_hash=intent_hash,
-            evidence_bundle_hash=evidence_bundle_hash,
-            payload_json=payload_json,
-            created_at=now,
-        )
-
     @staticmethod
     def _checkpoint_record(advance: Mapping[str, Any]) -> dict[str, Any]:
         return {
@@ -840,13 +868,36 @@ class SettlementIntentMonitor:
                 "payload": {"root_fingerprint": self.trust_registry.root_fingerprint,
                             "previous_digest": self.trust_registry.previous_digest},
             }
+            signed_manifest = self.trust_registry.export_signed_manifest()
+
+            signed_registry_writer = getattr(
+                self.witness,
+                "compare_and_set_m1_signed_registry",
+                None,
+            )
+
+            if not callable(signed_registry_writer):
+                raise M1Error("EVIDENCE_SIGNED_REGISTRY_WITNESS_REQUIRED")
+
+            signed_breaker_writer = getattr(
+                self.witness,
+                "compare_and_set_m1_signed_circuit_breaker",
+                None,
+            )
+
+            if not callable(signed_breaker_writer):
+                raise M1Error(
+                    "CIRCUIT_BREAKER_SIGNED_WITNESS_REQUIRED"
+                )
+
             registry_remote = self.witness.read_m1_registry_state()
             registry_normalized = self._normalize_control_remote("evidence_registry", registry_remote)
             self._synchronize_one_control(
                 "evidence_registry", target_registry, registry_normalized,
-                lambda expected: self.witness.compare_and_set_m1_registry(
+                lambda expected: signed_registry_writer(
                     registry_remote if expected is None else self._registry_remote_from_normalized(expected),
-                    self._registry_remote_from_normalized(target_registry)),
+                    self._registry_remote_from_normalized(target_registry),
+                    signed_manifest=signed_manifest),
                 rollback_code="EVIDENCE_TRUST_REGISTRY_ROLLBACK_OR_CONFLICT",
             )
 
@@ -859,8 +910,10 @@ class SettlementIntentMonitor:
             breaker_normalized = self._normalize_control_remote("circuit_breaker", breaker_remote)
             self._synchronize_one_control(
                 "circuit_breaker", target_breaker, breaker_normalized,
-                lambda expected: self.witness.compare_and_set_m1_circuit_breaker(
-                    breaker_remote if expected is None else dict(expected), target_breaker),
+                lambda expected: signed_breaker_writer(
+                    breaker_remote if expected is None else dict(expected),
+                    target_breaker,
+                    signed_manifest=signed_manifest),
                 rollback_code="CIRCUIT_BREAKER_ROLLBACK_OR_CONFLICT",
             )
         except M1Error:
@@ -920,6 +973,10 @@ class SettlementIntentMonitor:
 
         # If both stores already have this exact signed state, it is idempotent.
         if local == target and remote == target:
+            if control_id in {"evidence_registry", "circuit_breaker"}:
+                if write_witness(remote) is not True:
+                    raise M1Error(rollback_code)
+
             if local_record is not None and not local_record["witness_acked"]:
                 self.store.acknowledge_m1_control_state(control_id, target["version"], target["digest"])
             return
@@ -929,7 +986,7 @@ class SettlementIntentMonitor:
         if local == target and is_parent(remote):
             if local_record is not None and local_record["witness_acked"]:
                 raise M1Error(rollback_code)
-            if not write_witness(remote):
+            if write_witness(remote) is not True:
                 raise M1Error(rollback_code)
             self.store.acknowledge_m1_control_state(control_id, target["version"], target["digest"])
             return
@@ -937,6 +994,10 @@ class SettlementIntentMonitor:
         # A witness CAS can complete just before local persistence. Re-import only
         # the exact current signed target, with an immediate local predecessor.
         if remote == target and (local == target or is_parent(local)):
+            if control_id in {"evidence_registry", "circuit_breaker"}:
+                if write_witness(remote) is not True:
+                    raise M1Error(rollback_code)
+
             self.store.commit_m1_control_state(control_id, local_record, target)
             self.store.acknowledge_m1_control_state(control_id, target["version"], target["digest"])
             return
@@ -944,7 +1005,7 @@ class SettlementIntentMonitor:
         # A fresh transition must extend the exact state observed by both stores.
         if local == remote and is_parent(local):
             self.store.commit_m1_control_state(control_id, local_record, target)
-            if not write_witness(local):
+            if write_witness(local) is not True:
                 raise M1Error(rollback_code)
             self.store.acknowledge_m1_control_state(control_id, target["version"], target["digest"])
             return
@@ -1108,3 +1169,1019 @@ class SettlementIntentMonitor:
 def canonical_envelope_body(envelope: SignedEvidenceEnvelope) -> bytes:
     """Public helper for external source implementations; contains no signer."""
     return envelope.signing_bytes()
+
+
+def verify_pinned_settlement_policy(
+    document: Mapping[str, Any],
+    *,
+    pinned_policy_fingerprint: str,
+) -> ServiceSettlementPolicy:
+    """Decode a strict M1 policy and require an independent content pin.
+
+    The caller of this internal verifier must obtain the pin from
+    trusted local provisioning, never from an untrusted request.
+
+    This function performs no database, network, wallet or RPC access.
+    It does not grant settlement execution authority.
+    """
+    import hmac
+    import re
+    from dataclasses import fields
+
+    def reject(code):
+        raise M1Error(code)
+
+    if (
+        not isinstance(pinned_policy_fingerprint, str)
+        or re.fullmatch(
+            "[0-9a-f]{64}",
+            pinned_policy_fingerprint,
+        ) is None
+    ):
+        reject("POLICY_INDEPENDENT_PIN_INVALID")
+
+    if type(document) is not dict:
+        reject("POLICY_DOCUMENT_INVALID")
+
+    # Detach the policy from mutable caller-owned objects.
+    canonical_bytes = _canonical(document)
+
+    record = json.loads(canonical_bytes)
+
+    required = {
+        "policy_id",
+        "version",
+        "service_id",
+        "network",
+        "reserve_domain",
+        "accounting_domain",
+        "destination_script_allowlist",
+        "change_script_allowlist",
+        "trusted_bootstrap_tip_height",
+        "trusted_bootstrap_tip_hash",
+        "min_confirmations",
+        "min_independent_sources",
+        "max_evidence_age_seconds",
+        "max_evidence_ttl_seconds",
+        "max_payout_sats",
+        "max_fee_sats",
+        "min_reserve_after_sats",
+    }
+
+    if set(record) != required:
+        reject("POLICY_DOCUMENT_FIELDS_INVALID")
+
+    if {
+        field.name
+        for field in fields(ServiceSettlementPolicy)
+    } != required:
+        reject("POLICY_IMPLEMENTATION_SCHEMA_MISMATCH")
+
+    string_fields = (
+        "policy_id",
+        "version",
+        "service_id",
+        "network",
+        "reserve_domain",
+        "accounting_domain",
+        "trusted_bootstrap_tip_hash",
+    )
+
+    for field in string_fields:
+
+        if type(record[field]) is not str:
+            reject("POLICY_DOCUMENT_STRING_INVALID")
+
+    for field in (
+        "policy_id",
+        "version",
+        "service_id",
+        "reserve_domain",
+        "accounting_domain",
+    ):
+
+        if re.fullmatch(
+            "[a-z0-9][a-z0-9._:-]{1,95}",
+            record[field],
+        ) is None:
+            reject("POLICY_DOCUMENT_ID_INVALID")
+
+    if record["network"] != "regtest":
+        reject("POLICY_DOCUMENT_NETWORK_INVALID")
+
+    if re.fullmatch(
+        "[0-9a-f]{64}",
+        record["trusted_bootstrap_tip_hash"],
+    ) is None:
+        reject("POLICY_DOCUMENT_ANCHOR_INVALID")
+
+    integer_fields = (
+        "trusted_bootstrap_tip_height",
+        "min_confirmations",
+        "min_independent_sources",
+        "max_evidence_age_seconds",
+        "max_evidence_ttl_seconds",
+        "max_payout_sats",
+        "max_fee_sats",
+        "min_reserve_after_sats",
+    )
+
+    for field in integer_fields:
+
+        if type(record[field]) is not int:
+            reject("POLICY_DOCUMENT_INTEGER_INVALID")
+
+        if record[field] < 0:
+            reject("POLICY_DOCUMENT_INTEGER_INVALID")
+
+    allowlists = (
+        "destination_script_allowlist",
+        "change_script_allowlist",
+    )
+
+    for field in allowlists:
+
+        scripts = record[field]
+
+        if type(scripts) is not list or not scripts:
+            reject("POLICY_DOCUMENT_ALLOWLIST_INVALID")
+
+        for script in scripts:
+
+            if (
+                type(script) is not str
+                or len(script) > 20_000
+                or re.fullmatch(
+                    "(?:[0-9a-f]{2})+",
+                    script,
+                ) is None
+            ):
+                reject("POLICY_DOCUMENT_SCRIPT_INVALID")
+
+        if len(set(scripts)) != len(scripts):
+            reject("POLICY_DOCUMENT_ALLOWLIST_DUPLICATE")
+
+    # Reuse the existing policy validation implementation.
+    # Convert the allowlists to immutable tuples.
+
+    arguments = dict(record)
+
+    for field in allowlists:
+        arguments[field] = tuple(record[field])
+
+    policy = ServiceSettlementPolicy(**arguments)
+
+    reconstructed = {
+        field: getattr(policy, field)
+        for field in required
+    }
+
+    for field in allowlists:
+        reconstructed[field] = list(reconstructed[field])
+
+    if _canonical(reconstructed) != canonical_bytes:
+        reject("POLICY_DOCUMENT_ROUNDTRIP_MISMATCH")
+
+    calculated_fingerprint = _sha256(
+        b"thronos/m1/settlement-policy/v1"
+        + bytes([10])
+        + canonical_bytes
+    )
+
+    if not hmac.compare_digest(
+        calculated_fingerprint,
+        pinned_policy_fingerprint,
+    ):
+        reject("POLICY_INDEPENDENT_PIN_MISMATCH")
+
+    return policy
+
+
+@dataclass(frozen=True, init=False)
+class PinnedSettlementPolicyProvider:
+    """Immutable, single-policy M1 provisioning boundary.
+
+    Instantiate only from trusted local configuration.
+
+    Neither the policy document nor the independent pin may
+    originate from an untrusted Coordinator request.
+
+    Request processing may resolve the provisioned policy,
+    but must never instantiate or replace this provider.
+
+    This component has no database, network, wallet,
+    signing or execution capabilities.
+    """
+
+    _policy: ServiceSettlementPolicy
+    _fingerprint: str
+    _canonical_document: bytes
+
+    def __init__(
+        self,
+        *,
+        trusted_policy_json: bytes,
+        independently_pinned_fingerprint: str,
+    ) -> None:
+
+        # A provisioned provider cannot be initialized
+        # again through its constructor interface.
+        if (
+            hasattr(self, "_policy")
+            or hasattr(self, "_fingerprint")
+            or hasattr(self, "_canonical_document")
+        ):
+            raise M1Error(
+                "POLICY_PROVIDER_ALREADY_INITIALIZED"
+            )
+
+        import json
+
+        if type(trusted_policy_json) is not bytes:
+            raise M1Error(
+                "POLICY_PROVISIONING_BYTES_REQUIRED"
+            )
+
+        if (
+            not trusted_policy_json
+            or len(trusted_policy_json) > 262144
+        ):
+            raise M1Error(
+                "POLICY_PROVISIONING_SIZE_INVALID"
+            )
+
+        def unique_object(pairs):
+
+            record = {}
+
+            for key, value in pairs:
+
+                if key in record:
+                    raise M1Error(
+                        "POLICY_PROVISIONING_DUPLICATE_FIELD"
+                    )
+
+                record[key] = value
+
+            return record
+
+        def reject_constant(value):
+
+            raise M1Error(
+                "POLICY_PROVISIONING_NONFINITE_VALUE"
+            )
+
+        try:
+
+            text = trusted_policy_json.decode(
+                "utf-8",
+                errors="strict",
+            )
+
+            document = json.loads(
+                text,
+                object_pairs_hook=unique_object,
+                parse_constant=reject_constant,
+            )
+
+        except (
+            UnicodeDecodeError,
+            json.JSONDecodeError,
+            ValueError,
+            RecursionError,
+        ) as exc:
+
+            if isinstance(exc, M1Error):
+                raise
+
+            raise M1Error(
+                "POLICY_PROVISIONING_JSON_INVALID"
+            ) from exc
+
+        if type(document) is not dict:
+            raise M1Error(
+                "POLICY_PROVISIONING_OBJECT_REQUIRED"
+            )
+
+        policy = verify_pinned_settlement_policy(
+            document,
+            pinned_policy_fingerprint=(
+                independently_pinned_fingerprint
+            ),
+        )
+
+        canonical_document = _canonical(document)
+
+        object.__setattr__(
+            self,
+            "_policy",
+            policy,
+        )
+
+        object.__setattr__(
+            self,
+            "_fingerprint",
+            independently_pinned_fingerprint,
+        )
+
+        object.__setattr__(
+            self,
+            "_canonical_document",
+            canonical_document,
+        )
+
+    @property
+    def fingerprint(self) -> str:
+
+        return self._fingerprint
+
+    def policy_identity(self) -> dict[str, Any]:
+
+        return {
+            "policy_id": self._policy.policy_id,
+            "policy_version": self._policy.version,
+            "policy_fingerprint": self._fingerprint,
+            "service_id": self._policy.service_id,
+            "network": self._policy.network,
+        }
+
+    def export_policy_document(self) -> dict[str, Any]:
+
+        import json
+
+        return json.loads(
+            self._canonical_document
+        )
+
+    def resolve(
+        self,
+        *,
+        policy_id: str,
+        policy_version: str,
+        policy_fingerprint: str,
+        service_id: str,
+        network: str,
+    ) -> ServiceSettlementPolicy:
+
+        import hmac
+        import re
+
+        identity = (
+            policy_id,
+            policy_version,
+            policy_fingerprint,
+            service_id,
+            network,
+        )
+
+        if any(
+            type(value) is not str
+            for value in identity
+        ):
+            raise M1Error(
+                "POLICY_REQUEST_IDENTITY_INVALID"
+            )
+
+        if re.fullmatch(
+            "[0-9a-f]{64}",
+            policy_fingerprint,
+        ) is None:
+            raise M1Error(
+                "POLICY_REQUEST_FINGERPRINT_INVALID"
+            )
+
+        if (
+            policy_id != self._policy.policy_id
+            or policy_version != self._policy.version
+            or service_id != self._policy.service_id
+            or network != self._policy.network
+        ):
+            raise M1Error(
+                "POLICY_REQUEST_SCOPE_MISMATCH"
+            )
+
+        if not hmac.compare_digest(
+            policy_fingerprint,
+            self._fingerprint,
+        ):
+            raise M1Error(
+                "POLICY_REQUEST_FINGERPRINT_MISMATCH"
+            )
+
+        return self._policy
+
+
+def load_local_pinned_settlement_policy(
+    policy_path,
+    *,
+    independently_pinned_fingerprint: str,
+) -> PinnedSettlementPolicyProvider:
+    """Load a pinned policy from trusted startup configuration.
+
+    The path and pin must originate from local operator provisioning.
+    Neither value may be taken from a remote request.
+
+    File checks supplement content pinning. They do not establish
+    operating-system ownership or ACL security.
+
+    No database, wallet, RPC or execution authority is involved.
+    """
+    import os
+    import re
+    import stat
+    from pathlib import Path
+
+    limit = 262144
+
+    if (
+        type(independently_pinned_fingerprint) is not str
+        or re.fullmatch(
+            "[0-9a-f]{64}",
+            independently_pinned_fingerprint,
+        ) is None
+    ):
+        raise M1Error(
+            "POLICY_INDEPENDENT_PIN_INVALID"
+        )
+
+    if not isinstance(
+        policy_path,
+        (str, Path),
+    ):
+        raise M1Error(
+            "POLICY_LOCAL_PATH_INVALID"
+        )
+
+    try:
+
+        path = Path(policy_path)
+
+    except (TypeError, ValueError) as exc:
+
+        raise M1Error(
+            "POLICY_LOCAL_PATH_INVALID"
+        ) from exc
+
+    if not path.is_absolute():
+
+        raise M1Error(
+            "POLICY_LOCAL_ABSOLUTE_PATH_REQUIRED"
+        )
+
+    if ".." in path.parts:
+
+        raise M1Error(
+            "POLICY_LOCAL_PATH_INVALID"
+        )
+
+    # Reject Windows network and device namespaces.
+    # This is not a general filesystem locality guarantee.
+
+    if os.name == "nt":
+
+        if (
+            path.drive.startswith(chr(92))
+            or ":" in str(path)[len(path.drive):]
+        ):
+
+            raise M1Error(
+                "POLICY_LOCAL_PATH_INVALID"
+            )
+
+    def reject_link(metadata):
+
+        if stat.S_ISLNK(metadata.st_mode):
+
+            raise M1Error(
+                "POLICY_LOCAL_LINK_REJECTED"
+            )
+
+        attributes = getattr(
+            metadata,
+            "st_file_attributes",
+            0,
+        )
+
+        reparse_flag = getattr(
+            stat,
+            "FILE_ATTRIBUTE_REPARSE_POINT",
+            0x400,
+        )
+
+        if attributes & reparse_flag:
+
+            raise M1Error(
+                "POLICY_LOCAL_REPARSE_POINT_REJECTED"
+            )
+
+    def identity(metadata):
+
+        return (
+            metadata.st_dev,
+            metadata.st_ino,
+        )
+
+    def state(metadata):
+
+        # Windows and POSIX do not provide equivalent
+        # semantics for st_ctime_ns.
+        #
+        # On Windows, Python 3.12 deprecates st_ctime
+        # and path-based and descriptor-based metadata
+        # may disagree for a newly created file.
+        #
+        # Retain exact identity, mode, size and mtime
+        # checks on all platforms. Retain ctime checks
+        # on POSIX. Content pinning remains mandatory.
+
+        common = (
+            metadata.st_dev,
+            metadata.st_ino,
+            metadata.st_mode,
+            metadata.st_size,
+            metadata.st_mtime_ns,
+        )
+
+        if os.name == "nt":
+
+            return common
+
+        return common + (
+            metadata.st_ctime_ns,
+        )
+
+    def require_single_link(metadata):
+
+        links = getattr(
+            metadata,
+            "st_nlink",
+            None,
+        )
+
+        if type(links) is not int or links != 1:
+
+            raise M1Error(
+                "POLICY_LOCAL_HARDLINK_REJECTED"
+            )
+
+    def inspect_path():
+
+        parent_states = []
+
+        for parent in reversed(path.parents):
+
+            metadata = parent.lstat()
+
+            reject_link(metadata)
+
+            if not stat.S_ISDIR(metadata.st_mode):
+
+                raise M1Error(
+                    "POLICY_LOCAL_PARENT_INVALID"
+                )
+
+            parent_states.append(
+                identity(metadata)
+            )
+
+        metadata = path.lstat()
+
+        reject_link(metadata)
+
+        if not stat.S_ISREG(metadata.st_mode):
+
+            raise M1Error(
+                "POLICY_LOCAL_REGULAR_FILE_REQUIRED"
+            )
+
+        require_single_link(metadata)
+
+        return tuple(parent_states), metadata
+
+    descriptor = None
+
+    try:
+
+        parents_before, before = inspect_path()
+
+        if not 1 <= before.st_size <= limit:
+
+            raise M1Error(
+                "POLICY_LOCAL_SIZE_INVALID"
+            )
+
+        flags = os.O_RDONLY
+
+        flags |= getattr(os, "O_BINARY", 0)
+
+        flags |= getattr(os, "O_CLOEXEC", 0)
+
+        flags |= getattr(os, "O_NOINHERIT", 0)
+
+        flags |= getattr(os, "O_NOFOLLOW", 0)
+
+        flags |= getattr(os, "O_NONBLOCK", 0)
+
+        descriptor = os.open(
+            path,
+            flags,
+        )
+
+        opened = os.fstat(descriptor)
+
+        reject_link(opened)
+
+        if not stat.S_ISREG(opened.st_mode):
+
+            raise M1Error(
+                "POLICY_LOCAL_REGULAR_FILE_REQUIRED"
+            )
+
+        require_single_link(opened)
+
+        if state(opened) != state(before):
+
+            raise M1Error(
+                "POLICY_LOCAL_FILE_CHANGED"
+            )
+
+        chunks = []
+
+        remaining = limit + 1
+
+        while remaining:
+
+            chunk = os.read(
+                descriptor,
+                min(65536, remaining),
+            )
+
+            if not chunk:
+                break
+
+            chunks.append(chunk)
+
+            remaining -= len(chunk)
+
+        data = b"".join(chunks)
+
+        if not 1 <= len(data) <= limit:
+
+            raise M1Error(
+                "POLICY_LOCAL_SIZE_INVALID"
+            )
+
+        after = os.fstat(descriptor)
+
+        require_single_link(after)
+
+        parents_after, current = inspect_path()
+
+        if (
+            state(after) != state(opened)
+            or state(current) != state(after)
+            or parents_before != parents_after
+            or len(data) != after.st_size
+        ):
+
+            raise M1Error(
+                "POLICY_LOCAL_FILE_CHANGED"
+            )
+
+    except OSError as exc:
+
+        raise M1Error(
+            "POLICY_LOCAL_FILE_UNAVAILABLE"
+        ) from exc
+
+    except ValueError as exc:
+
+        if isinstance(exc, M1Error):
+            raise
+
+        raise M1Error(
+            "POLICY_LOCAL_PATH_INVALID"
+        ) from exc
+
+    finally:
+
+        if descriptor is not None:
+
+            os.close(descriptor)
+
+    return PinnedSettlementPolicyProvider(
+        trusted_policy_json=data,
+        independently_pinned_fingerprint=(
+            independently_pinned_fingerprint
+        ),
+    )
+
+
+class IndependentSettlementEvidenceVerifier:
+    """Read-only reconstruction of an M1 proposal under a pinned policy.
+
+    No store, wallet, signer, RPC or execution interface is available.
+    The caller supplies independently verified current governance controls
+    and independently observed witness checkpoints.
+    """
+
+    _validate_candidate = SettlementIntentMonitor._validate_candidate
+    _validate_snapshot = SettlementIntentMonitor._validate_snapshot
+    _cursor_advance = SettlementIntentMonitor._cursor_advance
+
+    _validate_snapshot_shape = staticmethod(
+        SettlementIntentMonitor._validate_snapshot_shape
+    )
+
+    _checkpoint_record = staticmethod(
+        SettlementIntentMonitor._checkpoint_record
+    )
+
+    def __init__(self, provider, policy_identity):
+        if type(provider) is not PinnedSettlementPolicyProvider:
+            raise M1Error("INDEPENDENT_POLICY_PROVIDER_REQUIRED")
+
+        if type(policy_identity) is not dict:
+            raise M1Error("POLICY_REQUEST_IDENTITY_INVALID")
+
+        if set(policy_identity) != {
+            "policy_id", "policy_version", "policy_fingerprint",
+            "service_id", "network",
+        }:
+            raise M1Error("POLICY_REQUEST_IDENTITY_INVALID")
+
+        self.policy = provider.resolve(**policy_identity)
+        self.policy_fingerprint = provider.fingerprint
+
+    @staticmethod
+    def decode_envelope(record):
+        required = {
+            "schema", "source_id", "key_id", "network",
+            "service_id", "sequence", "previous_digest",
+            "observed_at", "expires_at", "payload",
+            "signature_b64",
+        }
+
+        if type(record) is not dict or set(record) != required:
+            raise M1Error("EVIDENCE_ENVELOPE_FIELDS_INVALID")
+
+        for field in required - {
+            "sequence", "observed_at", "expires_at", "payload",
+        }:
+            if type(record[field]) is not str:
+                raise M1Error("EVIDENCE_ENVELOPE_TYPE_INVALID")
+
+        for field in ("sequence", "observed_at", "expires_at"):
+            if type(record[field]) is not int:
+                raise M1Error("EVIDENCE_ENVELOPE_TYPE_INVALID")
+
+        if type(record["payload"]) is not dict:
+            raise M1Error("EVIDENCE_PAYLOAD_INVALID")
+
+        signature = base64.b64decode(
+            record["signature_b64"],
+            validate=True,
+        )
+
+        if len(signature) != 64 or (
+            base64.b64encode(signature).decode("ascii")
+            != record["signature_b64"]
+        ):
+            raise M1Error("EVIDENCE_SIGNATURE_ENCODING_INVALID")
+
+        envelope = SignedEvidenceEnvelope(
+            source_id=record["source_id"],
+            key_id=record["key_id"],
+            network=record["network"],
+            service_id=record["service_id"],
+            sequence=record["sequence"],
+            previous_digest=record["previous_digest"],
+            observed_at=record["observed_at"],
+            expires_at=record["expires_at"],
+            payload_json=_canonical(record["payload"]).decode("ascii"),
+            signature_b64=record["signature_b64"],
+            schema=record["schema"],
+        )
+
+        if _canonical(envelope.as_dict()) != _canonical(record):
+            raise M1Error("EVIDENCE_ENVELOPE_ROUNDTRIP_MISMATCH")
+
+        return envelope
+
+    @staticmethod
+    def decode_candidate(intent):
+        required = {
+            "service_id", "network", "reserve_domain",
+            "accounting_domain", "input_outpoint",
+            "input_amount_sats", "payout_sats", "change_sats",
+            "fee_sats", "max_fee_sats",
+            "destination_script_hex", "change_script_hex",
+        }
+
+        if type(intent) is not dict or set(intent) != required:
+            raise M1Error("INTENT_FIELDS_INVALID")
+
+        point = intent["input_outpoint"]
+
+        if type(point) is not dict or set(point) != {"txid", "vout"}:
+            raise M1Error("INTENT_OUTPOINT_INVALID")
+
+        arguments = {
+            key: value
+            for key, value in intent.items()
+            if key != "input_outpoint"
+        }
+
+        candidate = SettlementIntentCandidate(
+            **arguments,
+            input_txid=point["txid"],
+            input_vout=point["vout"],
+        )
+
+        if _canonical(candidate.as_dict()) != _canonical(intent):
+            raise M1Error("INTENT_ROUNDTRIP_MISMATCH")
+
+        return candidate
+
+    def verify(
+        self, *,
+        proposal_hash,
+        proposal_payload,
+        signed_envelopes,
+        current_checkpoints,
+        registry,
+        breaker,
+        now,
+    ):
+        _require_int(now, "CLOCK_INVALID", minimum=1)
+        _require_hash(proposal_hash, "PROPOSAL_HASH_INVALID")
+
+        registry.require_current(now=now)
+
+        breaker_digest = registry.verify_circuit_breaker(
+            breaker, now=now,
+        )
+
+        if breaker.state != "closed":
+            raise M1Error("CIRCUIT_BREAKER_OPEN")
+
+        if type(proposal_payload) is not dict:
+            raise M1Error("PROPOSAL_FIELDS_INVALID")
+
+        if type(signed_envelopes) is not list:
+            raise M1Error("EVIDENCE_ENVELOPE_LIST_INVALID")
+
+        if not (
+            self.policy.min_independent_sources
+            <= len(signed_envelopes)
+            <= 64
+        ):
+            raise M1Error("EVIDENCE_SOURCE_THRESHOLD_NOT_MET")
+
+        created_at = _require_int(
+            proposal_payload.get("created_at"),
+            "PROPOSAL_TIME_INVALID",
+            minimum=1,
+        )
+
+        if (
+            created_at > now
+            or now - created_at > self.policy.max_evidence_age_seconds
+            or created_at < registry.not_before
+            or created_at < breaker.changed_at
+        ):
+            raise M1Error("PROPOSAL_TIME_INVALID")
+
+        candidate = self.decode_candidate(
+            proposal_payload.get("intent")
+        )
+
+        self._validate_candidate(candidate)
+
+        keys = []
+        sources = set()
+        snapshots = []
+        advances = []
+        digests = []
+
+        for record in signed_envelopes:
+            envelope = self.decode_envelope(record)
+
+            if envelope.source_id in sources:
+                raise M1Error("EVIDENCE_SOURCE_DUPLICATE")
+
+            sources.add(envelope.source_id)
+
+            if (
+                envelope.network != self.policy.network
+                or envelope.service_id != self.policy.service_id
+            ):
+                raise M1Error("EVIDENCE_ENVELOPE_SCOPE_MISMATCH")
+
+            if (
+                envelope.expires_at <= now
+                or now - envelope.observed_at
+                    > self.policy.max_evidence_age_seconds
+            ):
+                raise M1Error("EVIDENCE_STALE")
+
+            if envelope.observed_at > created_at + 5:
+                raise M1Error("EVIDENCE_FROM_FUTURE")
+
+            if (
+                envelope.expires_at - envelope.observed_at
+                > self.policy.max_evidence_ttl_seconds
+            ):
+                raise M1Error("EVIDENCE_TTL_TOO_LONG")
+
+            key = registry.verify(
+                envelope,
+                now=now,
+                service_id=self.policy.service_id,
+            )
+
+            keys.append(key)
+
+            snapshot = envelope.payload
+            self._validate_snapshot_shape(snapshot)
+            snapshots.append(snapshot)
+
+            advance = self._cursor_advance(
+                envelope,
+                snapshot,
+                current_checkpoints.get(envelope.source_id),
+            )
+
+            advances.append(advance)
+            digests.append((envelope.source_id, envelope.digest))
+
+        if (
+            len({key.fingerprint for key in keys}) != len(keys)
+            or len({key.independence_domain for key in keys}) != len(keys)
+        ):
+            raise M1Error("EVIDENCE_SOURCES_NOT_INDEPENDENT")
+
+        if len({_canonical(item) for item in snapshots}) != 1:
+            raise M1Error("EVIDENCE_SOURCE_DISAGREEMENT")
+
+        snapshot = snapshots[0]
+
+        self._validate_snapshot(candidate, snapshot)
+
+        intent = candidate.as_dict()
+        intent_hash = _sha256(INTENT_DOMAIN + _canonical(intent))
+        bundle_hash = _sha256(_canonical(sorted(digests)))
+
+        reconstructed = {
+            "schema": "thronos/settlement-intent-proposal/v0.5.6.0-m1",
+            "proposal_state": "proposed_only",
+            "intent_hash": intent_hash,
+            "policy_id": self.policy.policy_id,
+            "policy_version": self.policy.version,
+            "service_id": self.policy.service_id,
+            "network": self.policy.network,
+            "reserve_domain": self.policy.reserve_domain,
+            "accounting_domain": self.policy.accounting_domain,
+            "evidence_bundle_hash": bundle_hash,
+            "trust_registry_revision": registry.revision,
+            "trust_registry_digest": registry.manifest_digest,
+            "trust_root_fingerprint": registry.root_fingerprint,
+            "circuit_breaker_version": breaker.version,
+            "circuit_breaker_digest": breaker_digest,
+            "evidence_sources": sorted(sources),
+            "tip_height": snapshot["chain"]["tip_height"],
+            "tip_hash": snapshot["chain"]["tip_hash"],
+            "source_checkpoints": [
+                self._checkpoint_record(item)
+                for item in advances
+            ],
+            "created_at": created_at,
+            "intent": intent,
+            "authorization_grant": None,
+            "reservation": None,
+            "execution": None,
+        }
+
+        if _canonical(reconstructed) != _canonical(proposal_payload):
+            raise M1Error("INDEPENDENT_PROPOSAL_MISMATCH")
+
+        calculated = _sha256(
+            PROPOSAL_DOMAIN + _canonical(reconstructed)
+        )
+
+        if calculated != proposal_hash:
+            raise M1Error("PROPOSAL_IMMUTABLE_HASH_MISMATCH")
+
+        return {
+            "verified": True,
+            "committed": False,
+            "proposal_hash": proposal_hash,
+            "policy_fingerprint": self.policy_fingerprint,
+            "intent_hash": intent_hash,
+            "evidence_bundle_hash": bundle_hash,
+            "evidence_sources": sorted(sources),
+            "verified_at": now,
+            "authorization_grant": None,
+            "reservation": None,
+            "execution": None,
+        }

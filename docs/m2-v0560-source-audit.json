@@ -1,0 +1,291 @@
+{
+  "base_commit": "d512b3210f4fd2de098b8512f0ce03b3f1e3349b",
+  "input_zip_sha256": "76f592eaf0e229a3c8b080d17f86bebf615f4c936a0040bb557cf2d968ac8987",
+  "counts": {
+    "identical": 10,
+    "modified": 9,
+    "absent": 16
+  },
+  "files": [
+    {
+      "path": "services/btc_observer.py",
+      "base_status": "modified",
+      "base_git_blob": "1813297446acb274973ecd32f665b148526912ed",
+      "base_sha256": "de351ea3b0d709bce55573dd8c119ba607f95c47c08d11efa7f6c44d76894564",
+      "candidate_sha256": "e83c0324f97d55aca9e4e78c30ff9ce7993598f1f5e06d3ac91dc0149794a1a7",
+      "integrated_sha256": "e83c0324f97d55aca9e4e78c30ff9ce7993598f1f5e06d3ac91dc0149794a1a7"
+    },
+    {
+      "path": "services/m1_independent_verification_client.py",
+      "base_status": "absent",
+      "base_git_blob": null,
+      "base_sha256": null,
+      "candidate_sha256": "ef6dfc1774f717cde476e47e46e9b4ff474b895a0d40431097e7299f0156e608",
+      "integrated_sha256": "78aeefaa90d5d12d9daaa132f0917690e1b11877a7e8b6f8ef6af9cfaaf22209"
+    },
+    {
+      "path": "services/m1_s1_evidence.py",
+      "base_status": "identical",
+      "base_git_blob": "77c8ffb315454f3341d6b27d5eab247a57e855dd",
+      "base_sha256": "d500185484d621e6fc697c7311055ea90b33e21e65469be428727f470e378626",
+      "candidate_sha256": "d500185484d621e6fc697c7311055ea90b33e21e65469be428727f470e378626",
+      "integrated_sha256": "d500185484d621e6fc697c7311055ea90b33e21e65469be428727f470e378626"
+    },
+    {
+      "path": "services/m1_s1_witness.py",
+      "base_status": "modified",
+      "base_git_blob": "b639216133a5c52be9717164eb900d2056811cb6",
+      "base_sha256": "633a9340dec4ea1763647704528944b81355891811fc5ef0fd6ef35927cf745b",
+      "candidate_sha256": "37e04e0261b4d0de999db49bd8a7ed16a657462b3746f99facdb766f6c4e798e",
+      "integrated_sha256": "37e04e0261b4d0de999db49bd8a7ed16a657462b3746f99facdb766f6c4e798e"
+    },
+    {
+      "path": "services/m1_verified_coordinator.py",
+      "base_status": "absent",
+      "base_git_blob": null,
+      "base_sha256": null,
+      "candidate_sha256": "f54347f34d4de9130d5b17c02ffab902af7809a428f405c9b540c935d3309667",
+      "integrated_sha256": "f54347f34d4de9130d5b17c02ffab902af7809a428f405c9b540c935d3309667"
+    },
+    {
+      "path": "services/m2_authorization_binding.py",
+      "base_status": "absent",
+      "base_git_blob": null,
+      "base_sha256": null,
+      "candidate_sha256": "659b9292730ddcf64a1a54c51c8cff8a506f44d9f0af1e1c1bb64e59e017ba0e",
+      "integrated_sha256": "659b9292730ddcf64a1a54c51c8cff8a506f44d9f0af1e1c1bb64e59e017ba0e"
+    },
+    {
+      "path": "services/m2_execution_admission.py",
+      "base_status": "absent",
+      "base_git_blob": null,
+      "base_sha256": null,
+      "candidate_sha256": "e3c6a408e38c289e026c3c030a486f9a4bce3329228d6c38563faa8c400b0778",
+      "integrated_sha256": "e3c6a408e38c289e026c3c030a486f9a4bce3329228d6c38563faa8c400b0778"
+    },
+    {
+      "path": "services/m2_execution_lifecycle.py",
+      "base_status": "absent",
+      "base_git_blob": null,
+      "base_sha256": null,
+      "candidate_sha256": "6f81198f2e63c5dd802b70f25e21ed70524e351d0e081fbbe3abeccb562fa276",
+      "integrated_sha256": "6f81198f2e63c5dd802b70f25e21ed70524e351d0e081fbbe3abeccb562fa276"
+    },
+    {
+      "path": "services/m2_independent_signer_gate.py",
+      "base_status": "absent",
+      "base_git_blob": null,
+      "base_sha256": null,
+      "candidate_sha256": "ae3e3e2e1a5fd1e941d598f3ed33d2533031e9875345313b6e96fce2d426b7fe",
+      "integrated_sha256": "ae3e3e2e1a5fd1e941d598f3ed33d2533031e9875345313b6e96fce2d426b7fe"
+    },
+    {
+      "path": "services/m2_private_admission_transport.py",
+      "base_status": "absent",
+      "base_git_blob": null,
+      "base_sha256": null,
+      "candidate_sha256": "4622e9c7262e52b652ace6556d162ac82c7bed342dd2ce1a3eae72ead7f19585",
+      "integrated_sha256": "cf0b1d872a5401c61a5335f72f6b5277c99f1db0d61744eb68f8780f5a40b841"
+    },
+    {
+      "path": "services/m2_signer_bridge.py",
+      "base_status": "absent",
+      "base_git_blob": null,
+      "base_sha256": null,
+      "candidate_sha256": "4eeda883363d9faa490eb24b18cacd7cc305035a222e8c4ca84e8bc9eccd4657",
+      "integrated_sha256": "4eeda883363d9faa490eb24b18cacd7cc305035a222e8c4ca84e8bc9eccd4657"
+    },
+    {
+      "path": "services/settlement_intent_m1.py",
+      "base_status": "modified",
+      "base_git_blob": "daf7eda2f3b38e0b732ad9f492d8395455a667b3",
+      "base_sha256": "ae46875cab365d43b87ba781ef2e10bd4e624a5713d030143def48cb17d515be",
+      "candidate_sha256": "91170dd532987de473f24cafb4a0fdc5083655af15ef783564fbac34bfade8d6",
+      "integrated_sha256": "91170dd532987de473f24cafb4a0fdc5083655af15ef783564fbac34bfade8d6"
+    },
+    {
+      "path": "tests/live_m2_b35.py",
+      "base_status": "absent",
+      "base_git_blob": null,
+      "base_sha256": null,
+      "candidate_sha256": "98a0deaa2155461107f953ac832ec18ce97c612a89fee3a7118ed0ca866cf363",
+      "integrated_sha256": "98a0deaa2155461107f953ac832ec18ce97c612a89fee3a7118ed0ca866cf363"
+    },
+    {
+      "path": "tests/live_m2_b36.py",
+      "base_status": "absent",
+      "base_git_blob": null,
+      "base_sha256": null,
+      "candidate_sha256": "f47785e4c6129383dbaee8254317bda7fe5ef9cc22eb48ae30d4cf360b23a7db",
+      "integrated_sha256": "f47785e4c6129383dbaee8254317bda7fe5ef9cc22eb48ae30d4cf360b23a7db"
+    },
+    {
+      "path": "tests/live_m2_regtest.py",
+      "base_status": "absent",
+      "base_git_blob": null,
+      "base_sha256": null,
+      "candidate_sha256": "28ad195bd094a34f61328cd3de9a0f2cdae42536b2a9b6992cde30c9b62a8c06",
+      "integrated_sha256": "28ad195bd094a34f61328cd3de9a0f2cdae42536b2a9b6992cde30c9b62a8c06"
+    },
+    {
+      "path": "tests/m2_b35_execution_fixture.py",
+      "base_status": "absent",
+      "base_git_blob": null,
+      "base_sha256": null,
+      "candidate_sha256": "63c6551312fc6789ce3f5e6cd787aba8a06b1e0d12fd345e73a6b9a6152f8f0c",
+      "integrated_sha256": "63c6551312fc6789ce3f5e6cd787aba8a06b1e0d12fd345e73a6b9a6152f8f0c"
+    },
+    {
+      "path": "tests/m2_b36_execution_fixture.py",
+      "base_status": "absent",
+      "base_git_blob": null,
+      "base_sha256": null,
+      "candidate_sha256": "6d6eea8904dcc3c90ac324e1eca8bc2f80d75b2221a34e1af5576de2eca16fc2",
+      "integrated_sha256": "6d6eea8904dcc3c90ac324e1eca8bc2f80d75b2221a34e1af5576de2eca16fc2"
+    },
+    {
+      "path": "tests/test_m2_b32_grant_contract.py",
+      "base_status": "absent",
+      "base_git_blob": null,
+      "base_sha256": null,
+      "candidate_sha256": "383c184baf0cb95306b4a722f35ba9d5a8d209020698a4a5ea3816daef83bb30",
+      "integrated_sha256": "383c184baf0cb95306b4a722f35ba9d5a8d209020698a4a5ea3816daef83bb30"
+    },
+    {
+      "path": "tests/test_m2_b32b_independent_signer.py",
+      "base_status": "absent",
+      "base_git_blob": null,
+      "base_sha256": null,
+      "candidate_sha256": "18a2e721501eb332d69dbfa8e83fb6d2aba436edd61aa6c1a832e8905c1bdc7b",
+      "integrated_sha256": "18a2e721501eb332d69dbfa8e83fb6d2aba436edd61aa6c1a832e8905c1bdc7b"
+    },
+    {
+      "path": "tests/test_m2_b33_source_connection.py",
+      "base_status": "absent",
+      "base_git_blob": null,
+      "base_sha256": null,
+      "candidate_sha256": "350a2c201eec3b40b282eb90707a424dc65eaf4025de34b5a4e0d33e836fb259",
+      "integrated_sha256": "350a2c201eec3b40b282eb90707a424dc65eaf4025de34b5a4e0d33e836fb259"
+    },
+    {
+      "path": "tests/test_regtest_settlement_v0548.py",
+      "base_status": "identical",
+      "base_git_blob": "ed97c908bf43753b8aea1c96b3ddbcb5d13f7b8d",
+      "base_sha256": "efde091eb3783b6987a37d5633550085a1b1a1ec6c0ee806fb3a4c0007f0f053",
+      "candidate_sha256": "efde091eb3783b6987a37d5633550085a1b1a1ec6c0ee806fb3a4c0007f0f053",
+      "integrated_sha256": "efde091eb3783b6987a37d5633550085a1b1a1ec6c0ee806fb3a4c0007f0f053"
+    },
+    {
+      "path": "tests/test_reserve_scan_binding.py",
+      "base_status": "identical",
+      "base_git_blob": "7e23883b0a5a5607e838825a1e7f09d0115dacc7",
+      "base_sha256": "b4225096b15eb9212167e3dc1261129bc3f75de628881a6d2f91de75c30fbcc1",
+      "candidate_sha256": "b4225096b15eb9212167e3dc1261129bc3f75de628881a6d2f91de75c30fbcc1",
+      "integrated_sha256": "b4225096b15eb9212167e3dc1261129bc3f75de628881a6d2f91de75c30fbcc1"
+    },
+    {
+      "path": "tests/test_settlement_intent_m1.py",
+      "base_status": "modified",
+      "base_git_blob": "7acbba2ffd824f2a3e09d743fb7b4af77123ef95",
+      "base_sha256": "bea9248c293342cbab6fd846eba09d93b4e2f0b16abe4d8eade7b99168c322e6",
+      "candidate_sha256": "d9815d8ec31ace7576df133fb38e79d42ffb71786f8f2b693c5bf2975e2103c1",
+      "integrated_sha256": "d9815d8ec31ace7576df133fb38e79d42ffb71786f8f2b693c5bf2975e2103c1"
+    },
+    {
+      "path": "thronos_regtest_settlement/__init__.py",
+      "base_status": "identical",
+      "base_git_blob": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+      "base_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "candidate_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "integrated_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "thronos_regtest_settlement/bitcoin.py",
+      "base_status": "modified",
+      "base_git_blob": "eb1db754f081aba4441c8d57cc4a97e0a9f10be3",
+      "base_sha256": "7c62d9f4214399ff508464d61717d287f1a052b7d97a0e848ddbdfab51bfb1c3",
+      "candidate_sha256": "a332fe055ef4a023a2490a6ae7868ddb574ed5c37b650a47ee061bb95dbfc99a",
+      "integrated_sha256": "a332fe055ef4a023a2490a6ae7868ddb574ed5c37b650a47ee061bb95dbfc99a"
+    },
+    {
+      "path": "thronos_regtest_settlement/bootstrap.py",
+      "base_status": "identical",
+      "base_git_blob": "58c9905429ee5048bfae94212326c73b6e1a1aff",
+      "base_sha256": "ed30e3ef1b4d16bbf2cdbf4ed21fadd8b92b323985fcabc2d97eeb7c51170af4",
+      "candidate_sha256": "ed30e3ef1b4d16bbf2cdbf4ed21fadd8b92b323985fcabc2d97eeb7c51170af4",
+      "integrated_sha256": "ed30e3ef1b4d16bbf2cdbf4ed21fadd8b92b323985fcabc2d97eeb7c51170af4"
+    },
+    {
+      "path": "thronos_regtest_settlement/cli.py",
+      "base_status": "modified",
+      "base_git_blob": "1c5f519357bec92fadc8318dd8d296123acecef1",
+      "base_sha256": "bf9244e266b47404c7a290d8349e85b5ec086a4c6b4b88a1cb5a10a1c20cde5f",
+      "candidate_sha256": "e554e478619f9841c12cbba673ac86c18362c968e034f06ac29e8d16bddfb1fe",
+      "integrated_sha256": "e554e478619f9841c12cbba673ac86c18362c968e034f06ac29e8d16bddfb1fe"
+    },
+    {
+      "path": "thronos_regtest_settlement/journal.py",
+      "base_status": "identical",
+      "base_git_blob": "d34beb9e550439f744cd7d44e1809ece8a148b16",
+      "base_sha256": "0d10d79595e37a113cefb19c280a53e3364fd5186ecf585206e9f863cae1ef74",
+      "candidate_sha256": "0d10d79595e37a113cefb19c280a53e3364fd5186ecf585206e9f863cae1ef74",
+      "integrated_sha256": "0d10d79595e37a113cefb19c280a53e3364fd5186ecf585206e9f863cae1ef74"
+    },
+    {
+      "path": "thronos_regtest_settlement/protocol.py",
+      "base_status": "modified",
+      "base_git_blob": "7312c7a99ee500a9ebfae63d29f271cdb0a05e74",
+      "base_sha256": "a850e55b8d1051fc3d483b797832655e01fc043fefab5c682ef37f7393994edd",
+      "candidate_sha256": "bfa9db6c5aaf3474f8a9729e194a6d682c8b9a9f282208d0d91cf19bdb1ba9ce",
+      "integrated_sha256": "bfa9db6c5aaf3474f8a9729e194a6d682c8b9a9f282208d0d91cf19bdb1ba9ce"
+    },
+    {
+      "path": "thronos_regtest_settlement/recovery.py",
+      "base_status": "identical",
+      "base_git_blob": "eaa9319b7c8911f9250af37fe970e30962ca0873",
+      "base_sha256": "e4fefb9c86d745795cfce84da18f52f24115e085bb55b25ea5bc0d3e66da3c1b",
+      "candidate_sha256": "e4fefb9c86d745795cfce84da18f52f24115e085bb55b25ea5bc0d3e66da3c1b",
+      "integrated_sha256": "e4fefb9c86d745795cfce84da18f52f24115e085bb55b25ea5bc0d3e66da3c1b"
+    },
+    {
+      "path": "thronos_regtest_settlement/registry.py",
+      "base_status": "identical",
+      "base_git_blob": "b33bd03e62eacc0cb17d8e81bd4faacec2c91c61",
+      "base_sha256": "4ecd172f9a25ea06ceaabd67cdb2ad49fead9ed7f43a4626100ea51fa8457950",
+      "candidate_sha256": "4ecd172f9a25ea06ceaabd67cdb2ad49fead9ed7f43a4626100ea51fa8457950",
+      "integrated_sha256": "4ecd172f9a25ea06ceaabd67cdb2ad49fead9ed7f43a4626100ea51fa8457950"
+    },
+    {
+      "path": "thronos_regtest_settlement/rotation.py",
+      "base_status": "identical",
+      "base_git_blob": "0ee7fa54face239995b096ea68c11677264f08ad",
+      "base_sha256": "2304e29de72c857b9d9b54204a9cc43b100150d06c708ad7dbc3efd780840dc9",
+      "candidate_sha256": "2304e29de72c857b9d9b54204a9cc43b100150d06c708ad7dbc3efd780840dc9",
+      "integrated_sha256": "2304e29de72c857b9d9b54204a9cc43b100150d06c708ad7dbc3efd780840dc9"
+    },
+    {
+      "path": "thronos_regtest_settlement/security.py",
+      "base_status": "identical",
+      "base_git_blob": "4509ec8dd8119796f91083af25a8511acfb71f08",
+      "base_sha256": "c63fbc7c1756ed5d00e10190fc6dd4097581b1d6b9247930bf9cec17cb7fd1b4",
+      "candidate_sha256": "c63fbc7c1756ed5d00e10190fc6dd4097581b1d6b9247930bf9cec17cb7fd1b4",
+      "integrated_sha256": "c63fbc7c1756ed5d00e10190fc6dd4097581b1d6b9247930bf9cec17cb7fd1b4"
+    },
+    {
+      "path": "thronos_regtest_settlement/witness.py",
+      "base_status": "modified",
+      "base_git_blob": "1adfb85d237cf73f5412af69839d61da0d6c6a8f",
+      "base_sha256": "06b09fa989a547aa47fd8c3799311661dee9c197edeb93c681dddf390333a3eb",
+      "candidate_sha256": "d3b7225286648272aa9e40edddef0b59ad5a4409def562a8d40a3f9602a5e3d7",
+      "integrated_sha256": "d3b7225286648272aa9e40edddef0b59ad5a4409def562a8d40a3f9602a5e3d7"
+    },
+    {
+      "path": "thronos_regtest_settlement/workflow.py",
+      "base_status": "modified",
+      "base_git_blob": "bb1063bcd9e548640adf17853f4a6747ee4afe76",
+      "base_sha256": "e11eaeadf1a82a48cbf322abdf578ab4054efbc5c70ecbd45e317574ff8c75f7",
+      "candidate_sha256": "5b459a988a4638daa24ee03f39f521f75c2c14d7652848b918a12b2de09d4bf0",
+      "integrated_sha256": "13c6ca1c46f83b04979ccc8998246114010b9d1587edd033501b4c6b960957a3"
+    }
+  ]
+}

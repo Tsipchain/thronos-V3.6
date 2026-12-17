@@ -6,7 +6,7 @@ from typing import Any, Mapping
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
-from .security import ContractError, DOMAINS, digest_object, iso, parse_time, verify_object
+from .security import ContractError, DOMAINS, b64u_decode, digest_object, iso, parse_time, verify_object
 from .registry import key_for_role, registry_release
 
 INTENT_FIELDS = {
@@ -161,6 +161,10 @@ def verify_bundle(bundle: Mapping[str, Any], registry: Mapping[str, Any], *, now
         raise ContractError("BUNDLE_PROFILE_INVALID", "unsupported settlement profile or network")
     intent = validate_intent(bundle["intent"])
     approval, grant = bundle["operator_approval"], bundle["grant"]
+    if type(bundle.get("schema_version")) is not int or bundle["schema_version"] != 1:
+        raise ContractError("BUNDLE_SCHEMA_INVALID", "unsupported settlement bundle schema")
+    if not isinstance(approval, Mapping) or not isinstance(grant, Mapping):
+        raise ContractError("BUNDLE_SCHEMA_INVALID", "operator approval and authority grant must be objects")
     grant_issued_at = parse_time(grant["issued_at"])
     approval_issued_at = parse_time(approval["approved_at"])
     operator = key_for_role(registry, "operator", approval_issued_at if allow_expired else now)
@@ -190,9 +194,22 @@ def verify_bundle(bundle: Mapping[str, Any], registry: Mapping[str, Any], *, now
         if expected_authority_domain_id == "thronos-earn-regtest-v0550-fresh" or "authority_domain_id" in approval or "authority_domain_id" in grant:
             raise ContractError("AUTHORITY_DOMAIN_BINDING_INVALID", "historical settlement bundle cannot execute in a fresh v0550 authority domain")
         approve_names = ("profile", "approval_id", "decision", "operator_identity", "operator_key_id", "approved_at", "expires_at", "network", "intent_hash", "binding")
+    if set(approval) != set(approve_names) | {"approval_hash", "signature"}:
+        raise ContractError("APPROVAL_FIELDS_INVALID", "operator approval must contain exactly the signed contract fields")
+    if not fresh_profile and (approval.get("profile") != "thronos-regtest-operator-approval-v0.5.4.8"
+                              or grant.get("profile") != "thronos-regtest-authority-grant-v0.5.4.8"):
+        raise ContractError("BUNDLE_PROFILE_INVALID", "legacy bundle approval and grant profiles must agree")
     approve_fields = {key: approval[key] for key in approve_names}
     approval_domain = FRESH_APPROVAL_DOMAIN if fresh_profile else DOMAINS["approval"]
     verify_object(operator["public_key"], approval_domain, approve_fields, approval["approval_hash"], approval["signature"])
+    # The operator signature must cover the exact transaction, not just an
+    # intent hash alongside a contradictory display/binding object.
+    if (approval["operator_identity"] != intent["operator_identity"]
+            or approval["network"] != intent["network"]
+            or not isinstance(approval["binding"], Mapping)
+            or approval["binding"] != intent
+            or any(type(approval["binding"][k]) is not type(intent[k]) for k in INTENT_HASH_FIELDS)):
+        raise ContractError("OPERATOR_APPROVAL_BINDING_MISMATCH", "signed operator binding differs from the exact intent")
     approval_expiry = parse_time(approval["expires_at"])
     if approval["decision"] != "approved" or approval_issued_at > now:
         raise ContractError("OPERATOR_APPROVAL_EXPIRED", "operator approval is revoked or not yet valid")
@@ -208,7 +225,28 @@ def verify_bundle(bundle: Mapping[str, Any], registry: Mapping[str, Any], *, now
         raise ContractError("AUTHORITY_IDENTITY_MISMATCH", "grant authority identity differs from pinned registry")
     if grant["intent_hash"] != intent_hash(intent) or grant["operator_approval_hash"] != approval["approval_hash"] or grant["transaction"] != intent:
         raise ContractError("GRANT_BINDING_MISMATCH", "authority grant does not bind the exact approved intent")
+    # These fields are consumed separately by the journal, receipt and
+    # broadcaster. A valid authority signature is not sufficient if they
+    # contradict the immutable operator-approved transaction.
+    for field in ("lease_expires_at", "lease_id", "fence_token", "single_executor_id",
+                  "reserve_domain", "signer_identity", "signer_key_id", "receipt_key_id"):
+        if (type(grant.get(field)) is not type(intent[field])
+                or grant.get(field) != intent[field]):
+            raise ContractError("GRANT_BINDING_MISMATCH", f"signed grant {field} differs from the exact intent")
+    if grant.get("binding_hash") != intent_hash(intent):
+        raise ContractError("GRANT_BINDING_MISMATCH", "signed grant binding hash differs from the exact intent")
+    if (not isinstance(grant["transaction"], Mapping)
+            or any(type(grant["transaction"][k]) is not type(intent[k]) for k in INTENT_HASH_FIELDS)):
+        raise ContractError("GRANT_BINDING_MISMATCH", "signed grant transaction field types differ from intent")
+    # Role records must describe independent keys, not only different aliases.
+    if (len({operator["key_id"], authority["key_id"], receipt["key_id"]}) != 3
+            or len({b64u_decode(row["public_key"]) for row in (operator, authority, receipt)}) != 3):
+        raise ContractError("KEY_ROLE_REUSE", "operator, authority and receipt keys must be distinct")
     grant_expiry = parse_time(grant["expires_at"]); lease_expiry = parse_time(grant["lease_expires_at"])
+    if grant_expiry - grant_issued_at > timedelta(seconds=120):
+        raise ContractError("GRANT_LIFETIME_INVALID", "verified Regtest grants may last at most 120 seconds")
+    if not approval_issued_at <= grant_issued_at < approval_expiry:
+        raise ContractError("OPERATOR_APPROVAL_EXPIRED", "operator approval must be valid when the grant is issued")
     if grant_issued_at > now or grant_expiry <= grant_issued_at or lease_expiry <= grant_expiry:
         raise ContractError("GRANT_TIME_INVALID", "grant and lease validity intervals are malformed")
     if approval_expiry < grant_expiry:

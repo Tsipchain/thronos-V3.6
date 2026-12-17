@@ -289,7 +289,149 @@ def command_fresh_bootstrap_journal(args) -> None:
 
 
 def command_witness_serve(args) -> None:
-    serve_witness(args.database, args.host, args.port, args.cert, args.key, args.client_ca, args.expected_client_cn)
+    serve_witness(
+        args.database, args.host, args.port,
+        args.cert, args.key, args.client_ca,
+        args.expected_client_cn,
+        expected_m1_client_cn=args.m1_client_cn,
+        expected_m1_client_sha256=args.m1_client_sha256,
+        m1_root_public_key_b64=args.m1_root_public_key_b64,
+        m1_root_fingerprint=args.m1_root_fingerprint,
+        m1_policy_path=getattr(args, 'm1_policy_path', None),
+        m1_policy_fingerprint=getattr(args, 'm1_policy_fingerprint', None),
+        expected_m2_client_cn=getattr(args, "m2_client_cn", "thronos-m2-admission-reader"),
+        expected_m2_client_sha256=getattr(args, "m2_client_sha256", None),
+    )
+
+
+def command_m2_verify_authorization(args) -> None:
+    _check_flags()
+    from services.m2_independent_signer_gate import verify_from_local_config, MAX_BODY
+    from services.settlement_intent_m1 import M1Error
+
+    def bounded(path, limit):
+        with Path(path).open("rb") as stream:
+            raw = stream.read(limit + 1)
+        if not 1 <= len(raw) <= limit:
+            raise ContractError("M2_INPUT_SIZE_INVALID", "invalid local input size")
+        return raw
+
+    try:
+        result = verify_from_local_config(
+            config=strict_json(bounded(args.config, MAX_BODY)),
+            handoff=strict_json(bounded(args.handoff, MAX_BODY)),
+            bundle=strict_json(bounded(args.bundle, MAX_BODY)),
+            psbt_bytes=bounded(args.psbt, 1048576),
+        )
+    except ContractError:
+        raise
+    except M1Error as exc:
+        raise ContractError("M2_INDEPENDENT_VERIFICATION_REJECTED", exc.code) from exc
+    except (ValueError, KeyError, TypeError, OSError) as exc:
+        raise ContractError("M2_INDEPENDENT_VERIFICATION_REJECTED", "invalid independent verification input") from exc
+    print(json.dumps(result, indent=2, sort_keys=True))
+
+
+def _m2_execution_inputs(args, operation):
+    _check_flags()
+    if not args.enable_regtest:
+        raise ContractError("REGTEST_GATE_REQUIRED", "explicit local Regtest gate required")
+    from .workflow import _check_m2_regtest_mode, _verify_m2_current, _bounded_m2_psbt
+    from services.m2_independent_signer_gate import MAX_BODY
+    def bounded_json(path):
+        with Path(path).open("rb") as stream:
+            raw = stream.read(MAX_BODY + 1)
+        if not 1 <= len(raw) <= MAX_BODY:
+            raise ContractError("M2_INPUT_SIZE_INVALID", "invalid bounded input")
+        return strict_json(raw)
+    config, handoff, bundle = (bounded_json(args.config), bounded_json(args.handoff), bounded_json(args.bundle))
+    _check_m2_regtest_mode(config, operation)
+    registry = make_registry(config)
+    return config, handoff, bundle, registry, _bounded_m2_psbt(args.psbt)
+
+
+def command_m2_sign(args):
+    from .workflow import sign_m2_psbt, _verify_m2_current
+    config, handoff, bundle, registry, psbt = _m2_execution_inputs(args, "signing")
+    _verify_m2_current(config, bundle, registry, handoff, psbt, operation="signing")
+    intent = _confirm_transaction_manually(config, registry, bundle, action="sign")
+    key = _role_key(config, registry, "receipt", "receipt_private_key_file")
+    result = sign_m2_psbt(config, handoff, bundle, args.psbt, key,
+                          explicit_confirmation=f"SIGN REGTEST {intent['unsigned_txid']}")
+    write_json_atomic(args.receipt_out, result["receipt"])
+    print(json.dumps({k:v for k,v in result.items() if k != "receipt"} | {"receipt_file":args.receipt_out}, indent=2))
+
+
+def command_m2_recover_signing(args):
+    from .workflow import recover_m2_signing, _verify_m2_current
+    config, handoff, bundle, registry, psbt = _m2_execution_inputs(args, "signing")
+    _verify_m2_current(config, bundle, registry, handoff, psbt, operation="signing")
+    intent = _confirm_transaction_manually(config, registry, bundle, action="recover-signing")
+    key = _role_key(config, registry, "receipt", "receipt_private_key_file")
+    result = recover_m2_signing(config, handoff, bundle, args.psbt, key,
+                               explicit_confirmation=f"RECOVER SIGN REGTEST {intent['unsigned_txid']}")
+    write_json_atomic(args.receipt_out, result["receipt"])
+    print(json.dumps({k:v for k,v in result.items() if k != "receipt"} | {"receipt_file":args.receipt_out}, indent=2))
+
+
+def command_m2_broadcast(args):
+    from .workflow import broadcast_m2_transaction, _verify_m2_current
+    config, handoff, bundle, registry, psbt = _m2_execution_inputs(args, "broadcast")
+    _verify_m2_current(config, bundle, registry, handoff, psbt, operation="broadcast")
+    intent = _verified_cli_intent(config, registry, bundle)
+    receipt = load_json(args.receipt)
+    verify_signed_receipt(receipt, registry, bundle)
+    raw_tx = Path(args.signed_tx).read_bytes()
+    meta = verify_signed_raw(raw_tx, intent)
+    if receipt["raw_tx_sha256"] != meta["raw_tx_sha256"]:
+        raise ContractError("RECEIPT_RAW_TX_MISMATCH", "signed raw digest mismatch")
+    print(f"M2 Regtest payout {intent['payout_sat']} sats to {intent['destination_address']}; "
+          f"change {intent['change_amount_sat']} sats; fee {intent['fee_sat']} sats")
+    phrase = f"BROADCAST REGTEST {intent['unsigned_txid']}"
+    if _type_confirmation(f"Type exactly '{phrase}': ") != phrase:
+        raise ContractError("OPERATOR_CONFIRMATION_MISMATCH", "broadcast confirmation differs")
+    key = _role_key(config, registry, "authority", "authority_private_key_file")
+    result = broadcast_m2_transaction(config, handoff, bundle, args.psbt, receipt, raw_tx, key,
+                                      explicit_confirmation=phrase, outbox_path=args.outbox)
+    print(json.dumps(result, indent=2))
+
+
+def command_m2_export_signed(args):
+    """Export a completed receipt + raw tx to a *new* handoff directory."""
+    from .workflow import export_m2_signed
+    from services.m2_independent_signer_gate import MAX_BODY
+    _check_flags()
+    if not args.enable_regtest:
+        raise ContractError("REGTEST_GATE_REQUIRED", "explicit local Regtest gate required")
+    def bounded_json(path):
+        with Path(path).open("rb") as stream:
+            raw = stream.read(MAX_BODY + 1)
+        if not 1 <= len(raw) <= MAX_BODY:
+            raise ContractError("M2_INPUT_SIZE_INVALID", "invalid bounded input")
+        return strict_json(raw)
+    config, bundle = bounded_json(args.config), bounded_json(args.bundle)
+    result = export_m2_signed(config, bundle)
+    # Never overwrite previously exported artifacts. The manifest is written
+    # last: a directory missing it is an incomplete handoff, not usable.
+    target = Path(args.out_dir)
+    try:
+        target.mkdir(mode=0o700, exist_ok=False)
+    except FileExistsError as exc:
+        raise ContractError("M2_EXPORT_DESTINATION_EXISTS", "use a new export directory; existing artifacts are preserved") from exc
+    receipt_bytes = canonical_json(result["receipt"])
+    inputs = {"bundle.json":canonical_json(bundle), "receipt.json":receipt_bytes,
+              "signed.tx":result["raw_tx"]}
+    for name, raw in inputs.items():
+        DurableJournal._atomic_private_write(target / name, raw)
+    manifest = {"schema":"thronos/m2/signed-artifact-export/v1", "network":"regtest",
+                "status":result["status"], "txid":result["txid"],
+                "reservation_state":result["reservation_state"],
+                "checkpoint":result["checkpoint"],
+                "broadcast_authorized":False,
+                "sha256":{name:hashlib.sha256(raw).hexdigest() for name,raw in inputs.items()}}
+    write_json_atomic(target / "export-manifest.json", manifest)
+    print(json.dumps(manifest, indent=2, sort_keys=True))
+    print("M2 EXPORT ONLY; NO NEW SIGNATURE OR BROADCAST")
 
 
 def command_journal_init(args) -> None:
@@ -556,11 +698,39 @@ def parser() -> argparse.ArgumentParser:
     q = sub.add_parser("fresh-bootstrap-journal", help="initialize the absent Debian journal against the exact approved witness genesis")
     q.add_argument("--config", required=True); q.add_argument("--authorization", required=True); q.set_defaults(func=command_fresh_bootstrap_journal)
     q = sub.add_parser("witness-serve", help="run independent HTTPS mTLS checkpoint service")
-    q.add_argument("--database", required=True); q.add_argument("--host", default="0.0.0.0"); q.add_argument("--port", type=int, default=9443); q.add_argument("--cert", required=True); q.add_argument("--key", required=True); q.add_argument("--client-ca", required=True); q.add_argument("--expected-client-cn", default="thronos-regtest-signer"); q.set_defaults(func=command_witness_serve)
+    q.add_argument("--database", required=True); q.add_argument("--host", default="0.0.0.0"); q.add_argument("--port", type=int, default=9443); q.add_argument("--cert", required=True); q.add_argument("--key", required=True); q.add_argument("--client-ca", required=True); q.add_argument("--expected-client-cn", default="thronos-regtest-signer")
+    q.add_argument("--m1-client-cn", default="thronos-m1-evidence-monitor")
+    q.add_argument("--m1-client-sha256", default=None)
+    q.add_argument("--m1-root-public-key-b64", default=None)
+    q.add_argument("--m1-root-fingerprint", default=None)
+    q.add_argument("--m1-policy-path", default=None)
+    q.add_argument("--m1-policy-fingerprint", default=None)
+    q.add_argument("--m2-client-cn", default="thronos-m2-admission-reader")
+    q.add_argument("--m2-client-sha256", default=None)
+    q.set_defaults(func=command_witness_serve)
     q = sub.add_parser("journal-init", help="initialize signer journal only against initialized Windows witness")
     q.add_argument("--config", required=True); q.set_defaults(func=command_journal_init)
     q = sub.add_parser("recover-anchor", help="reconcile local crash anchor only after exact witness match")
     q.add_argument("--config", required=True); q.set_defaults(func=command_recover_anchor)
+    q = sub.add_parser("m2-verify-authorization", help="read-only independent M2 signed authorization verification")
+    for option in ("config", "handoff", "bundle", "psbt"):
+        q.add_argument("--" + option, required=True)
+    q.set_defaults(func=command_m2_verify_authorization)
+    for command, handler, extra in (
+        ("m2-sign", command_m2_sign, ("receipt-out",)),
+        ("m2-recover-signing", command_m2_recover_signing, ("receipt-out",)),
+        ("m2-broadcast", command_m2_broadcast, ("receipt", "signed-tx", "outbox")),
+    ):
+        q = sub.add_parser(command, help="explicit local M2 Regtest operation with current independent admission")
+        q.add_argument("--enable-regtest", action="store_true", required=True)
+        for option in ("config", "handoff", "bundle", "psbt", *extra):
+            q.add_argument("--" + option, required=True)
+        q.set_defaults(func=handler)
+    q = sub.add_parser("m2-export-signed", help="export exact already-committed Regtest receipt and raw transaction without resigning")
+    q.add_argument("--enable-regtest", action="store_true", required=True)
+    for option in ("config", "bundle", "out-dir"):
+        q.add_argument("--" + option, required=True)
+    q.set_defaults(func=command_m2_export_signed)
     q = sub.add_parser("sign", help="separately gated local Debian Regtest PSBT signing")
     q.add_argument("--enable-regtest", action="store_true", required=True); q.add_argument("--config", required=True); q.add_argument("--bundle", required=True); q.add_argument("--psbt", required=True); q.add_argument("--receipt-out", required=True); q.set_defaults(func=command_sign)
     q = sub.add_parser("recover-signing", help="finalize durable signed PSBT stage without a second signing attempt")

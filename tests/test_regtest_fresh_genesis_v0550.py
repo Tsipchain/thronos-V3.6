@@ -212,11 +212,13 @@ def test_wallet_alias_keeps_restricted_loopback_rpc_allowlist(tmp_path, monkeypa
     class Response:
         def __enter__(self): return self
         def __exit__(self, *_args): return False
-        def read(self): return b'{"result":{"chain":"regtest"},"error":null}'
+        def read(self, _limit): return b'{"result":{"chain":"regtest"},"error":null}'
     def fake_urlopen(request, timeout):
         requests.append((request, timeout))
         return Response()
-    monkeypatch.setattr(bitcoin.urllib.request, "urlopen", fake_urlopen)
+    class FakeOpener:
+        open = staticmethod(fake_urlopen)
+    monkeypatch.setattr(bitcoin.urllib.request, "build_opener", lambda *_handlers: FakeOpener())
     rpc = workflow.make_rpc(config, wallet=workflow.validate_signer_wallet_identity(config))
     assert rpc.wallet == "thronos-regtest-singer"
     assert rpc.allowed_methods == SIGNER_METHODS

@@ -38,6 +38,7 @@ def build(out):
             with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_STORED) as z:
                 for name, data in sorted(files.items()):
                     entry = zipfile.ZipInfo(name, (2020, 1, 1, 0, 0, 0))
+                    entry.create_system = 3
                     entry.compress_type = zipfile.ZIP_STORED
                     entry.external_attr = 0o100644 << 16
                     z.writestr(entry, data)

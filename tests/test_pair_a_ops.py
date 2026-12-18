@@ -194,6 +194,7 @@ def test_deterministic_archives_and_manifest(tmp_path):
             continue
         if path.suffix == ".zip":
             with zipfile.ZipFile(path) as z:
+                assert all(entry.create_system == 3 for entry in z.infolist())
                 files = {n: z.read(n) for n in z.namelist()}
         else:
             with tarfile.open(path) as tar:

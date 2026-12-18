@@ -28,6 +28,7 @@ from thronos_regtest_settlement.bitcoin import unsigned_tx_from_psbt, verify_cor
 from thronos_regtest_settlement.protocol import approve_intent, issue_grant, txid_from_raw, verify_signed_receipt
 import resilience as rz
 from acceptance_control import confirm as require_approval
+import acceptance_control as ac
 
 HOST=PEER=LINK=SESSION=None
 ADMISSION,CONTROL,EXECUTION,P2P=9444,9445,9446,19444
@@ -45,7 +46,10 @@ def log(*a):
 # Intercept the disposable LocalRPC adapter, including funding/mining.
 _local_call = live.LocalRPC.call
 def guarded_local_call(self, method, *params):
-    require_approval(method, params)
+    # Core shutdown must remain possible after cancellation.
+    if method != "stop":
+        require_approval(method, params)
+        ac.check_active()
     return _local_call(self, method, *params)
 live.LocalRPC.call = guarded_local_call
 
@@ -55,6 +59,7 @@ def flags():
 def until(fn,seconds=90):
     end=time.monotonic()+seconds
     while time.monotonic()<end:
+        ac.check_active()
         result=fn()
         if result:return result
         time.sleep(.25)
@@ -126,16 +131,39 @@ def tls_args(tls,role,port,local=False):
 def opener(args):
     # Reuse the proven TLS1.3, source-bound, certificate-pinned HTTPS transport.
     return M2WitnessAdmissionClient(**args)._opener
-def http_call(op,base,path,payload=None,timeout=100):
+def http_call(op,base,path,payload=None,timeout=100,*,control=False):
     raw=None if payload is None else f._canonical(payload)
     req=Request(base+path,data=raw,headers={"Content-Type":"application/json"} if raw is not None else {})
-    with op.open(req,timeout=timeout) as res:
-        need(res.status==200 and res.geturl()==base+path,"unexpected HTTP response")
-        raw=res.read(2*1048576+1);need(len(raw)<=2*1048576,"response too large")
-    result=strict_json(raw);need(isinstance(result,dict),"invalid response")
-    return result
+    try:
+        with op.open(req,timeout=ac.CONTROL_READ_SECONDS if control else timeout) as res:
+            need(res.status==200 and res.geturl()==base+path,"unexpected HTTP response")
+            if control:
+                # The authenticated server emits whitespace while awaiting human input.
+                # A bounded read deadline is independent of cryptographic validity.
+                end=time.monotonic()+ac.SESSION_SECONDS
+                parts=[];size=0
+                while True:
+                    if time.monotonic()>=end:raise ac.AcceptanceError("SESSION_EXPIRED")
+                    chunk=res.read1(65536)
+                    if not chunk:break
+                    size+=len(chunk);need(size<=2*1048576,"response too large")
+                    parts.append(chunk)
+                raw=b"".join(parts)
+            else:
+                raw=res.read(2*1048576+1);need(len(raw)<=2*1048576,"response too large")
+        result=strict_json(raw);need(isinstance(result,dict),"invalid response")
+        if control:
+            if set(result)=={"ok","result"} and result["ok"] is True and isinstance(result["result"],dict):
+                return result["result"]
+            if set(result)=={"ok","code"} and result["ok"] is False:
+                raise ac.AcceptanceError(result["code"])
+            raise ac.AcceptanceError("INVALID_REQUEST")
+        return result
+    except Exception as exc:
+        if control:ac.report(path,exc)
+        raise
 
-def endpoint(stack,tls,role,port,cn,dispatch):
+def endpoint(stack,tls,role,port,cn,dispatch,*,gate=None,done=None):
     class Handler(BaseHTTPRequestHandler):
         protocol_version="HTTP/1.0"
         def log_message(self,*a):pass
@@ -154,15 +182,72 @@ def endpoint(stack,tls,role,port,cn,dispatch):
             self.run(body)
         def run(self,body):
             if not self.authorized():self.send_error(403);return
+            if gate is not None:
+                self.control_stream(body)
+                return
             try:
+                ac.check_active()
                 result=dispatch(self.path,body)
                 if result is None:self.send_error(403);return
                 raw=f._canonical(result);need(len(raw)<=2*1048576,"response too large")
                 self.send_response(200);self.send_header("Content-Type","application/json")
                 self.send_header("Content-Length",str(len(raw)));self.end_headers();self.wfile.write(raw)
             except Exception as exc:
-                log("REQUEST REJECTED",self.path,type(exc).__name__,str(exc))
+                ac.report("execution",exc)
                 self.send_error(409)
+        def control_stream(self,body):
+            stage=self.path.removeprefix("/")
+            stop=threading.Event()
+            pulse=None
+            headers=False
+            try:
+                if stage=="abort" and body=={}:
+                    raise ac.AcceptanceError("SESSION_CANCELLED")
+                gate.begin(stage)
+                # HTTP/1.0 close framing: only this thread writes the final JSON,
+                # after joining the heartbeat writer. No credentials in heartbeats.
+                self.send_response(200)
+                self.send_header("Content-Type","application/json")
+                self.send_header("Connection","close")
+                self.end_headers();headers=True
+                def heartbeat():
+                    while not stop.wait(ac.HEARTBEAT_SECONDS):
+                        try:
+                            gate.cancellation.check()
+                            self.wfile.write(b" ");self.wfile.flush()
+                        except (OSError,ac.AcceptanceError) as exc:
+                            gate.cancellation.cancel("PEER_DISCONNECTED")
+                            ac.report(stage,exc)
+                            done.set()
+                            return
+                pulse=threading.Thread(target=heartbeat,daemon=True);pulse.start()
+                result=dispatch(self.path,body)
+                if not isinstance(result,dict):raise ac.AcceptanceError("INVALID_REQUEST")
+                raw=f._canonical({"ok":True,"result":result})
+                need(len(raw)<=2*1048576-4096,"response too large")
+                stop.set();pulse.join()
+                gate.cancellation.check()
+                self.wfile.write(raw);self.wfile.flush()
+                gate.complete(stage)
+                if stage=="finish":done.set()
+            except Exception as exc:
+                gate.cancellation.cancel(ac.diagnostic(stage,exc)["code"])
+                ac.report(stage,exc)
+                stop.set()
+                if pulse is not None:pulse.join()
+                try:
+                    if not headers:
+                        self.send_response(200)
+                        self.send_header("Content-Type","application/json")
+                        self.send_header("Connection","close");self.end_headers()
+                    raw=f._canonical({"ok":False,"code":ac.diagnostic(stage,exc)["code"]})
+                    self.wfile.write(raw);self.wfile.flush()
+                except OSError:pass
+                finally:done.set()
+            finally:
+                stop.set()
+                if pulse is not None:pulse.join()
+                self.close_connection=True
     return probe.start(stack,transport._make_server(address=HOST,peer=PEER,port=port,
         cert=tls["server"][0],key=tls["server"][1],client_ca=tls["ca_file"],client_ca_sha256=tls["ca_sha256"],
         expected_client_sha256=tls[role][2],expected_client_cn=cn,handler_type=Handler))
@@ -227,7 +312,8 @@ def host_main(exe,kit,evidence_dir):
     need(not kit.exists() and not evidence_dir.exists(),"choose fresh kit/evidence destination")
     evidence_dir.mkdir()
     with tempfile.TemporaryDirectory(prefix="m2-b38-host-") as tmp, ExitStack() as stack:
-        folder=Path(tmp);rpc,wallet,restart_core=stack.enter_context(core(exe,folder,True))
+        folder=Path(tmp);cancellation=ac.configure(folder);gate=ac.RequestGate(cancellation)
+        rpc,wallet,restart_core=stack.enter_context(core(exe,folder,True))
         tls=probe.provision_tls(folder,HOST);state={};lock=threading.RLock();done=threading.Event()
         exe_db=folder/"execution.sqlite";m1_db=folder/"m1.sqlite"
         def execution(path,body):
@@ -253,9 +339,9 @@ def host_main(exe,kit,evidence_dir):
             for record in records.values():
                 record.update(fingerprint=reg.key_fingerprint(record["public_key"]),algorithm="Ed25519",network="regtest")
             stack.enter_context(fixture_pins(registry))
-            now=utc_now()
             require_approval("operator-approval", body, "disposable genesis")
             require_approval("authority-grant", body, "disposable genesis")
+            ac.check_active();now=utc_now()
             genesis=boot.create_fresh_genesis_authorization(registry,keys["operator"],keys["authority"],now=now,
                 expires_at=now+timedelta(minutes=5),debian_preflight={"state":"verified_never_initialized",
                   "candidate_for_fresh_genesis":True,"open_reservations":0,"witness_state":"uninitialized"})
@@ -322,11 +408,14 @@ def host_main(exe,kit,evidence_dir):
             binding=M2AuthorizationBinding(coordinator=coordinator)
             prepared=binding.prepare_context(proposal_hash=prop.proposal_hash,candidate_intent=intent,psbt_bytes=psbt,
                 registry=registry,expected_executor_id="test-executor",expected_fence=1)
-            intent=prepared["candidate_intent"];now=utc_now()
+            intent=prepared["candidate_intent"]
             scope=dict(authority_domain_id=boot.FRESH_AUTHORITY_ID,registry_sha256=registry_sha256(registry))
-            require_approval("operator-approval", intent, "synthetic intent")
+            evidence_deadline=time.monotonic()+max(0,f.NOW+60-time.time())
+            require_approval("operator-approval", intent, "synthetic intent", deadline=evidence_deadline)
+            require_approval("authority-grant", intent, "synthetic intent", deadline=evidence_deadline)
+            ac.check_active();now=utc_now()
+            if int(now.timestamp())>=f.NOW+60:raise ac.AcceptanceError("EVIDENCE_EXPIRED")
             approval=approve_intent(intent,keys["operator"],records["operator"],now=now,expires_at=now+timedelta(minutes=3),**scope)
-            require_approval("authority-grant", intent, "synthetic intent")
             grant=issue_grant(intent,approval,keys["authority"],records["authority"],now=now,grant_seconds=120,**scope)["grant"]
             bundle=dict(profile="thronos-regtest-integrated-settlement-bundle-v0.5.5.0-fresh",schema_version=1,network="regtest",
                         intent=intent,operator_approval=approval,grant=grant)
@@ -386,7 +475,9 @@ def host_main(exe,kit,evidence_dir):
             t=state["ticket"]; grant=t["bundle"]["grant"]
             need(time.time()<parse_time(grant["expires_at"]).timestamp()-8,"not enough live grant time to test breaker")
             writer=state["writer"];prior=state["breaker"]
-            require_approval("breaker-transition", {"state":"open"}, "disposable witness")
+            require_approval("breaker-transition", {"state":"open"}, "disposable witness",
+                deadline=time.monotonic()+max(0,parse_time(grant["expires_at"]).timestamp()-time.time()-8))
+            need(time.time()<parse_time(grant["expires_at"]).timestamp()-8,"not enough live grant time to test breaker")
             opening=f.make_breaker(state["data"],state="open",version=2,changed_at=int(time.time()),
                     expires_at=int(time.time())+90,previous=prior.digest)
             need(writer.compare_and_set_m1_signed_circuit_breaker(writer.read_m1_circuit_breaker(),
@@ -507,9 +598,8 @@ def host_main(exe,kit,evidence_dir):
                         "production":False, "status":"pass", "sequence":9,
                         "confirmations":6, "reorg_confirmations":0,
                         "scenarios":{name:"pass" for name in rz.CLIENT_TESTS+rz.HOST_TESTS}}
-            w.write_json_atomic(evidence_dir/"result.json",redacted)
-            log("ALL 22 DISPOSABLE SCENARIOS VERIFIED")
-            done.set();return report
+            state["final_redacted"]=redacted
+            return report
         def control(path,body):
             with lock:
                 if path=="/clock" and body is None:return {"unix_ms":time.time_ns()//1_000_000}
@@ -526,10 +616,10 @@ def host_main(exe,kit,evidence_dir):
                 if path=="/reconfirm" and body is not None:return reconfirm(body)
                 if path=="/finish" and body is not None:return finish(body)
                 return None
-        endpoint(stack,tls,"control",CONTROL,"m2-b37-disposable-control",control)
+        endpoint(stack,tls,"control",CONTROL,"m2-b37-disposable-control",control,gate=gate,done=done)
         endpoint(execution_stack,tls,"execution",EXECUTION,"thronos-regtest-signer",execution)
         # Client kit has only disposable client TLS credentials, never role/Bitcoin keys.
-        cfg={"link":LINK,"ca_sha256":tls["ca_sha256"],"server_cert_sha256":tls["server"][2]}
+        cfg={"protocol":"ops1b-r1","link":LINK,"ca_sha256":tls["ca_sha256"],"server_cert_sha256":tls["server"][2]}
         # Transfer only ephemeral TLS material, never executable code or wallet keys.
         with zipfile.ZipFile(kit,"x",compression=zipfile.ZIP_DEFLATED) as z:
             z.writestr("session.json",f._canonical(cfg))
@@ -537,8 +627,18 @@ def host_main(exe,kit,evidence_dir):
             for role in ("control","execution","m2"):
                 z.write(tls[role][0],role+".pem");z.write(tls[role][1],role+".key")
         print("CLIENT KIT SHA256:", sha(kit.read_bytes()), flush=True); log("WAITING FOR DEBIAN B3.8-B; transfer kit now")
-        need(done.wait(1800),"distributed acceptance timeout; no final PASS")
-        # endpoint shutdown waits for worker sending the final response.
+        try:
+            if not done.wait(max(0,cancellation.deadline-time.monotonic())):
+                cancellation.cancel("SESSION_EXPIRED")
+            cancellation.check()
+            need(gate.finished and "final_redacted" in state,"distributed acceptance incomplete; no PASS")
+        except BaseException:
+            cancellation.cancel()
+            raise
+        # Endpoint shutdown joins request workers before producing evidence.
+    cancellation.check()
+    w.write_json_atomic(evidence_dir/"result.json",state["final_redacted"])
+    log("ALL 22 DISPOSABLE SCENARIOS VERIFIED")
     log("TEMPORARY HOST SERVICES STOPPED")
     log("M2-B3.8-B DISTRIBUTED REGTEST RESTART ROLLBACK AND RECONFIRMATION: PASS")
 
@@ -549,19 +649,19 @@ def closing_witness(path):
     finally:store.db.close()
 
 def client_main(exe):
-    cfg=strict_json((SESSION/"session.json").read_bytes());need(cfg["link"]==LINK,"wrong Pair A link")
+    cfg=strict_json((SESSION/"session.json").read_bytes());need(cfg.get("protocol")=="ops1b-r1" and cfg["link"]==LINK,"wrong Pair A link or session revision")
     tls=dict(ca_file=str(SESSION/"ca.pem"),ca_sha256=cfg["ca_sha256"],server=(None,None,cfg["server_cert_sha256"]))
     for role in ("control","execution","m2"):
         tls[role]=(str(SESSION/(role+".pem")),str(SESSION/(role+".key")))
     control_args=tls_args(tls,"control",CONTROL);control_op=opener(control_args)
-    call=lambda path,payload=None:http_call(control_op,control_args["base_url"],path,payload)
+    call=lambda path,payload=None:http_call(control_op,control_args["base_url"],path,payload,control=True)
     start=time.time_ns()//1_000_000;mono=time.monotonic_ns()
     clock=call("/clock");end=time.time_ns()//1_000_000;elapsed=(time.monotonic_ns()-mono)//1_000_000
     offset=clock["unix_ms"]-(start+end)/2
     need(end>=start and abs((end-start)-elapsed)<250 and abs(offset)+elapsed/2<=4000 and elapsed<=2000,"clock offset exceeds safe window; synchronize clocks, not contracts")
     log(f"AUTHENTICATED CLOCK OFFSET: {offset/1000:+.3f}s; RTT {elapsed}ms")
     with tempfile.TemporaryDirectory(prefix="m2-b38-debian-") as tmp, ExitStack() as stack:
-        folder=Path(tmp);rpc,wallet,restart_core=stack.enter_context(core(exe,folder,False))
+        folder=Path(tmp);ac.configure(folder);rpc,wallet,restart_core=stack.enter_context(core(exe,folder,False))
         until(lambda:peer_ok(rpc,False),60)
         reserve=wallet.call("getnewaddress","","bech32");change=wallet.call("getnewaddress","","bech32")
         need(reserve!=change and all(wallet.call("getaddressinfo",addr)["ismine"] for addr in (reserve,change)),"local wallet ownership invalid")
@@ -753,10 +853,23 @@ def main():
     if a.mode=="client": SESSION=a.session_dir.resolve(strict=True)
     exe=a.bitcoind.resolve(strict=True);need(exe.is_file(),"missing executable")
     if a.mode=="host": host_main(exe,a.kit.absolute(),a.evidence.absolute())
-    else:client_main(exe)
+    else:
+        try:client_main(exe)
+        except (Exception,KeyboardInterrupt):
+            # One authenticated best-effort abort, never retry a mutation.
+            try:
+                cfg=strict_json((SESSION/"session.json").read_bytes())
+                if cfg.get("protocol")!="ops1b-r1" or cfg.get("link")!=LINK:raise ac.AcceptanceError("INVALID_REQUEST")
+                tls=dict(ca_file=str(SESSION/"ca.pem"),ca_sha256=cfg["ca_sha256"],server=(None,None,cfg["server_cert_sha256"]),
+                    control=(str(SESSION/"control.pem"),str(SESSION/"control.key")))
+                args=tls_args(tls,"control",CONTROL)
+                http_call(opener(args),args["base_url"],"/abort",{},control=True)
+            except Exception:pass
+            raise
 
 if __name__=="__main__":
     try: main()
-    except Exception as exc:
+    except (Exception,KeyboardInterrupt) as exc:
+        ac.report("host" if "host" in sys.argv[1:2] else "client",exc)
         print("ACCEPTANCE STOPPED:", type(exc).__name__, flush=True)
         raise SystemExit(1) from None

@@ -52,7 +52,7 @@ def build(out):
         manifest = {"profile": "thronos-pair-a-ops1b-v1", "platform": platform,
                     "files": {k: sha(v) for k, v in sorted(files.items())}}
         files["manifest.json"] = (json.dumps(manifest, sort_keys=True, indent=2) + "\n").encode()
-        archive = out / ("thronos-pair-a-ops1b-v0560-" + platform + "." + ext)
+        archive = out / ("thronos-pair-a-ops1b-r1-v0560-" + platform + "." + ext)
         if platform == "windows":
             with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_STORED) as z:
                 for name, data in sorted(files.items()):
@@ -67,7 +67,7 @@ def build(out):
                         entry = tarfile.TarInfo(name)
                         entry.size, entry.mode, entry.mtime = len(data), 0o644, 0
                         tar.addfile(entry, io.BytesIO(data))
-        archive.with_name(archive.name + ".sha256").write_text(sha(archive.read_bytes()) + "  " + archive.name + "\n", encoding="ascii")
+        archive.with_name(archive.name + ".sha256").write_bytes((sha(archive.read_bytes()) + "  " + archive.name + "\n").encode("ascii"))
 
 
 if __name__ == "__main__":

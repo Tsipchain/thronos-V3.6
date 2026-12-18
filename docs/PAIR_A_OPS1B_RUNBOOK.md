@@ -161,6 +161,52 @@ of transferred session material under local policy. The redacted result contains
 only scenario names and pass states. Retain private evidence locally. A PASS is
 valid only when both sides finish and all 22 entries pass.
 
+## OPS-1B-R1 physical retry — fresh session only
+
+R1 fixes the disposable control exchange, not operational services. The original
+100-second synchronous request could expire while the operator was still entering
+approvals and leave Windows processing a registration after Debian disconnected.
+The old log discarded exception categories and codes, so the exact historical
+409 cause is unconfirmed. R1 reports only fixed stage/category/code diagnostics.
+
+Use matching R1 Windows and Debian archives and a newly generated R1 session ZIP;
+verify their independent SHA256 pins and manifests before executing. Do not mix
+old runners, kits or session roots. Stop any previous disposable session, verify
+its temporary listeners/firewall rules are gone, and unmount every layer of the
+private transfer medium before reattaching it read-only exactly once. Never
+overwrite operational data or run the old session again.
+
+The mutually authenticated control response now streams bounded whitespace
+heartbeats (every two seconds while waiting), then exactly one final JSON result.
+An idle read times out at 30 seconds; each host session remains limited to 30
+minutes and an interactive approval to 180 seconds or a shorter applicable
+security deadline. These transport/operator limits never extend the 120-second
+grant, evidence TTL, lease or breaker validity. Genesis and grant timestamps are
+taken after the required approvals; ticket approvals must fit the fresh evidence
+window. If authorization or evidence expires, stop rather than renew or re-sign.
+The worker checks the live grant deadline again after a signing-related terminal
+approval and before the critical Core RPC.
+
+Registration is consumed before any mutation. A second registration, overlapping
+control request, explicit abort, rejection or detected transport disconnect
+cancels the run. Cancellation blocks subsequent approvals and RPCs (except
+disposable Core shutdown); the temporary cancellation marker is also checked by
+fresh worker processes. An RPC already in flight cannot be recalled, and the
+whole disposable state is discarded after cleanup. The client attempts one
+authenticated abort on failure; it never retries a state-changing request.
+If disconnected between requests, the bounded host session must be stopped
+or allowed to expire. Do not reuse the console/session after a cancelled prompt.
+
+Keep both terminals visible; review and enter every displayed approval phrase
+exactly. A slow or declined approval fails closed. On any failure, collect only
+ACCEPTANCE DIAGNOSTIC stage/category/code and cleanup status, never the session
+ZIP, certificates, cookie, full raw logs, wallet/receipt keys or transaction
+bytes. Verify both processes have stopped and the private temporary network
+rules are gone before starting a new session. Windows writes the final redacted
+result only after successful final response and disposable service cleanup.
+Require Debian final PASS, Windows final PASS and all 22 scenarios in the
+redacted result before cold-boot verification. R1 does not authorize a reboot.
+
 ## Reboot verification and rollback
 
 Reboot is a separately authorized operator action. Record redacted status and

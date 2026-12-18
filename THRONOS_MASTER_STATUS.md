@@ -581,3 +581,24 @@ loopback mTLS. Journal and witness schema changes require separate review.
   two-host B3.8-B acceptance on this exact revision; independently authorized
   cold boot/reboot verification. No physical-host acceptance or deployment
   is claimed. Production financial flags remain OFF.
+
+## Pair A OPS-1B-R1 — disposable interactive reliability (2026-12-18)
+
+- Based on Draft PR #1010 at `208b109b416e126eef90093b084728d59e7e9c59`.
+- Physical operator evidence reached authenticated private mTLS, Debian local
+  wallet setup, Windows governance approvals and disposable UTXO funding;
+  client timeout and subsequent HTTP rejection blocked completion. The exact
+  earlier rejection is unknown because the original log redacted its category.
+- R1 streams bounded authenticated control heartbeats during manual approvals,
+  consumes registration before mutation, cancels on disconnect/rejection/abort
+  and prevents retry of a partial session. Fixed-vocabulary diagnostics do not
+  include exception text or payloads. Disposable workers honor cancellation.
+- Grant timestamps follow confirmations; evidence/grant/lease deadlines are not
+  extended. All individual approvals and 22 lifecycle scenarios remain required.
+  New matching R1 offline packages and a fresh R1 session are required.
+- Synthetic delayed-response, duplicate, cancellation, deadline and real loopback
+  TLS disconnect tests are included in the Windows/Ubuntu OPS regression.
+  Hosted results and package hashes must be verified against the final head.
+- Physical two-host R1 acceptance and separately authorized cold boot/reboot
+  remain pending. No live host changes, production flag enablement, merge,
+  signing or broadcast outside the isolated disposable Regtest harness.

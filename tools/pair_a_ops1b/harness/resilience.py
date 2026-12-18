@@ -3,6 +3,7 @@ from __future__ import annotations
 import json, os, subprocess, sys
 sys.path.insert(0,str(__import__("pathlib").Path(__file__).resolve().parent))
 from acceptance_control import confirm
+import acceptance_control as ac
 from pathlib import Path
 from contextlib import ExitStack, contextmanager
 from unittest.mock import patch
@@ -20,10 +21,12 @@ def job(config,ticket,key,original,folder,*,remote_args=None,receipt=None,raw=No
                 raw=raw.hex() if raw is not None else None,outbox=str(outbox) if outbox else None)
 
 def run(job,mode,exit_code):
+    ac.check_active()
     folder=Path(job["folder"]);result=folder/("worker-"+mode+".json")
     need(not result.exists(),"worker output already exists")
     p=subprocess.run([sys.executable,"-I","-B",str(Path(__file__).resolve()),mode],
                      input=json.dumps(job).encode(),timeout=600,check=False)
+    ac.check_active()
     need(p.returncode==exit_code,f"{mode}: expected exit {exit_code}; got {p.returncode}")
     if exit_code:
         need(not result.exists(),"crash worker unexpectedly returned output")
@@ -64,6 +67,7 @@ def worker(mode,job):
     d.flags();folder=Path(job["folder"]).resolve(strict=True)
     signer=mode.startswith("sign-")
     need(folder.name.startswith("m2-b38-debian-" if signer else "m2-b38-host-"),"not disposable worker folder")
+    ac.configure(folder)
     cfg=job["config"];ticket=job["ticket"];bundle=ticket["bundle"];handoff=ticket["handoff"]
     original=Path(job["original"]).resolve(strict=True)
     need(original==folder/"original.psbt" and cfg["bitcoin_wallet"]==d.WALLET,"invalid disposable worker paths")
@@ -84,7 +88,15 @@ def worker(mode,job):
                 os._exit(73)
             if mode=="sign-recover":need(method!="walletprocesspsbt","recovery attempted another signature")
             if mode=="broadcast-recover":need(method!="sendrawtransaction","recovery attempted a second send")
-            confirm(method,args,"txid="+txid)
+            deadline=None
+            if signer and method in {"walletprocesspsbt","finalizepsbt"}:
+                import time
+                end=d.parse_time(bundle["grant"]["expires_at"]).timestamp()
+                deadline=time.monotonic()+max(0,end-time.time())
+            confirm(method,args,"txid="+txid,deadline=deadline)
+            ac.check_active()
+            if deadline is not None and time.monotonic()>=deadline:
+                raise ac.AcceptanceError("GRANT_EXPIRED")
             if method in CRITICAL:audit(folder,mode,method,"call")
             value=self.rpc.call(method,*args)
             if method in CRITICAL:audit(folder,mode,method,"returned")

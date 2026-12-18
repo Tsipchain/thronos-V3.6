@@ -50,11 +50,12 @@ def enrollment(cfg):
                     "SYSTEMD_MAPPING_INVALID")
         else:
             extra = {"binary_sha256", "data_dir", "config_sha256", "config_file"} if role == "windows_core" else set()
-            require(set(item) == {"kind", "name", "user", "definition_sha256"} | extra
+            require(set(item) == {"kind", "name", "user", "definition_sha256", "acl_sha256"} | extra
                     and item["kind"] in ("service", "task")
                     and re.fullmatch(r"[A-Za-z0-9_.@-]+", item["name"])
                     and isinstance(item["user"], str) and item["user"]
-                    and re.fullmatch(r"[0-9a-f]{64}", item["definition_sha256"]), "WINDOWS_MAPPING_INVALID")
+                    and all(re.fullmatch(r"[0-9a-f]{64}", item[k]) for k in ("definition_sha256", "acl_sha256")),
+                    "WINDOWS_MAPPING_INVALID")
     require(all(v["kind"] == "systemd" for k, v in roles.items() if k.startswith("authorization_reader_")),
             "READER_UNIT_REQUIRED")
     require(roles["windows_core"]["kind"] == "service", "WINDOWS_CORE_SERVICE_REQUIRED")

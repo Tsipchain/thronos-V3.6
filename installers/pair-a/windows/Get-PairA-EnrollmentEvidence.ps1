@@ -9,6 +9,19 @@ function Get-TextHash([string]$Text) {
     try { return ([BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($Text)))).Replace('-','').ToLowerInvariant() }
     finally { $sha.Dispose() }
 }
+function Get-DefinitionAcl([string]$Type, [string]$TaskOrService) {
+    if ($Type -eq 'service') {
+        $raw = & "$env:SystemRoot\System32\sc.exe" sdshow $TaskOrService
+        if ($LASTEXITCODE -ne 0) { throw 'Service ACL unavailable.' }
+        $sddl = ($raw | Where-Object { $_ -match '^[OGDS]:' } | Select-Object -First 1).Trim()
+    } else {
+        $scheduler = New-Object -ComObject 'Schedule.Service'
+        $scheduler.Connect()
+        $sddl = $scheduler.GetFolder('\').GetTask($TaskOrService).GetSecurityDescriptor(7)
+    }
+    if (!$sddl) { throw 'ACL unavailable.' }
+    return (Get-TextHash $sddl)
+}
 if ($Kind -eq 'service') {
     $s = Get-CimInstance Win32_Service | Where-Object { $_.Name -eq $Name }
     if (@($s).Count -ne 1) { throw 'Service not unique.' }
@@ -20,4 +33,4 @@ if ($Kind -eq 'service') {
     $user = $s.Principal.UserId
     $definition = Export-ScheduledTask -TaskName $Name
 }
-@{kind=$Kind; name=$Name; user=$user; definition_sha256=(Get-TextHash $definition)} | ConvertTo-Json -Compress
+@{kind=$Kind; name=$Name; user=$user; definition_sha256=(Get-TextHash $definition); acl_sha256=(Get-DefinitionAcl $Kind $Name)} | ConvertTo-Json -Compress

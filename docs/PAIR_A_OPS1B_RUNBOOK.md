@@ -52,9 +52,14 @@ UTC `expires_at`, `vm_id` (nonempty GUID), and `roles`. Required roles:
 `windows_witness` (demand-only task). Optional `authorization_reader_N`
 roles must be non-root systemd units. Each systemd mapping includes `kind`,
 `name`, `user`, `fragment_sha256`, `exec_sha256`; Windows mappings include
-`kind`, `name`, `user`, `definition_sha256`. Core mappings also include
+`kind`, `name`, `user`, `definition_sha256`, `acl_sha256`. Core mappings also include
 `binary_sha256`, absolute `data_dir`, `config_file`, `config_sha256`.
 Windows service digest is UTF-8 PathName; task digest is UTF-8 exported XML.
+The ACL digest is UTF-8 SDDL from `sc.exe sdshow` or the task security
+descriptor (owner, group and DACL). Review the actual ACL for untrusted
+configuration, start and modification rights before signing its digest.
+Disable competing automatic monitor triggers before enabling the boot controller;
+the controller starts the enrolled read-only monitor after Core is ready.
 Systemd execution digest is SHA256 of compact JSON argv from ExecStart, as emitted
 by the evidence tool. Enroll only after checking full command lines privately.
 Explicit `-regtest` or `-chain=regtest`, `-datadir=` and `-conf=` are required

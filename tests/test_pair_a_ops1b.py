@@ -136,8 +136,8 @@ def test_enrollment_signature_and_expiry(tmp_path, monkeypatch):
                 exec_sha256="2"*64, binary_sha256="3"*64, data_dir="/data", config_sha256="4"*64, config_file="/conf")
     peer = dict(kind="systemd", name="peer.service", user="monitor", fragment_sha256="1"*64, exec_sha256="2"*64)
     win = dict(kind="service", name="Core", user="service", definition_sha256="1"*64, binary_sha256="3"*64,
-               data_dir="C:/data", config_sha256="4"*64, config_file="C:/conf")
-    witness = dict(kind="task", name="Witness", user="service", definition_sha256="2"*64)
+               data_dir="C:/data", config_sha256="4"*64, config_file="C:/conf", acl_sha256="5"*64)
+    witness = dict(kind="task", name="Witness", user="service", definition_sha256="2"*64, acl_sha256="6"*64)
     body = dict(profile="thronos-pair-a-ops-enrollment-v1", network="regtest", authority_id="domain",
                 registry_sha256="sha256:"+"1"*64, operator_key_id="operator", revision=1,
                 expires_at=iso(utc_now()+timedelta(hours=1)), roles=dict(debian_core=core, debian_peer=peer,

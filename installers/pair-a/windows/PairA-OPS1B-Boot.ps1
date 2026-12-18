@@ -12,6 +12,19 @@ function Get-TextHash([string]$Text) {
     try { return ([BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($Text)))).Replace('-','').ToLowerInvariant() }
     finally { $sha.Dispose() }
 }
+function Get-DefinitionAcl([string]$Type, [string]$Name) {
+    if ($Type -eq 'service') {
+        $raw = & "$env:SystemRoot\System32\sc.exe" sdshow $Name
+        if ($LASTEXITCODE -ne 0) { throw 'Service ACL unavailable.' }
+        $sddl = ($raw | Where-Object { $_ -match '^[OGDS]:' } | Select-Object -First 1).Trim()
+    } else {
+        $scheduler = New-Object -ComObject 'Schedule.Service'
+        $scheduler.Connect()
+        $sddl = $scheduler.GetFolder('\').GetTask($Name).GetSecurityDescriptor(7)
+    }
+    if (!$sddl) { throw 'ACL unavailable.' }
+    return (Get-TextHash $sddl)
+}
 function Invoke-Check([string]$Operation) {
     $out = & $Python -I -B (Join-Path $PSScriptRoot '..\..\..\run_ops1b.py') $Operation --config $Config
     if ($LASTEXITCODE -ne 0) { throw 'Read-only validation failed.' }
@@ -33,6 +46,10 @@ try {
     Assert-PairProtectedPath (Join-Path $PSScriptRoot '..\..\..') -Recurse
     $mapping = Invoke-Check 'enrollment'
     $core = $mapping.roles.windows_core
+    if ((Get-DefinitionAcl 'service' $core.name) -ne $core.acl_sha256 -or
+        (Get-DefinitionAcl 'task' $mapping.roles.windows_witness.name) -ne $mapping.roles.windows_witness.acl_sha256) {
+        throw 'Service or task ACL mismatch.'
+    }
     Assert-PairParents $core.config_file
     Assert-PairProtectedPath $core.config_file
     $svc = Get-CimInstance Win32_Service -Filter ("Name='" + $core.name + "'")

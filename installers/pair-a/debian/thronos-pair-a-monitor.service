@@ -1,0 +1,32 @@
+[Unit]
+Description=THRONOS Pair A read-only Regtest recovery monitor
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=300
+StartLimitBurst=3
+
+[Service]
+Type=simple
+User=thronosmonitor
+Group=thronosmonitor
+ExecStart=/opt/thronos/fresh/.venv/bin/python -I -B /opt/thronos/pair-a-ops/current/run.py --runtime-root /opt/thronos/fresh monitor --config /etc/thronos/pair-a-ops/signer.json --role signer
+Restart=on-failure
+RestartSec=30
+TimeoutStopSec=15
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+UMask=0077
+RuntimeDirectory=thronos-pair-a-monitor
+RuntimeDirectoryMode=0700
+ExecStartPre=/usr/bin/touch /run/thronos-pair-a-monitor/monitor.lock
+ReadWritePaths=/run/thronos-pair-a-monitor
+StandardOutput=journal
+StandardError=null
+
+[Install]
+WantedBy=multi-user.target

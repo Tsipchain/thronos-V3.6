@@ -524,3 +524,27 @@ Repeat operator acceptance on this exact integrated commit before use.
 
 Production flags remain off. No live execution, deployment or merge was
 performed. Independent security review and hosted checks remain release gates.
+
+
+## Pair A OPS-1 · v0.5.6.0 candidate (2026-12-18)
+
+Based on PR #1008 at d82e65a03c990d07592d6e0dd19eeaff640deae7. The existing
+interactive execution path remains unchanged. This overlay adds a read-only
+monitor, a guarded witness launcher, a pinned mTLS journal peer, Windows startup
+tasks, a Debian systemd unit and verified code-only rollback. No startup path
+initializes genesis, signs or broadcasts. Production financial flags remain off.
+
+The operator runbook is docs/PAIR_A_OPS1_RUNBOOK.md. Witness boot requires
+matching independent journal high water; a simultaneous rollback of both hosts
+requires external evidence and manual recovery. Separate monitor credentials,
+reader pins and peer TLS identities require independent provisioning.
+
+Local synthetic checks cover restart, missing state, divergent witness,
+interrupted claims, signed artifact verification, schema drift, backup and
+restore, process exclusion and deterministic packages. Hosted Windows/Linux
+results must be read from the PR checks. Disposable B3.8-B on the exact runtime,
+physical Hyper-V boot, independent credential/ACL review and host acceptance
+remain open. No live hosts or settlement checkpoints were changed.
+
+Local Linux regression: 495 tests and 27 subtests passed. This is synthetic
+coverage; it does not establish physical B3.8-B acceptance.

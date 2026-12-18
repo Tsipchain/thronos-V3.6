@@ -554,3 +554,30 @@ Additional loopback mTLS regression passed with ephemeral test certificates;
 
 Final OPS suite: 14 passed locally, including schema drift rejection and
 loopback mTLS. Journal and witness schema changes require separate review.
+
+## Pair A OPS-1B — boot orchestration and distributed acceptance (2026-12-18)
+
+- Base: PR #1009, `435d01e846b3ad75220e4436d87ddd6b171c35da`.
+  Separate draft integration; #1009 and earlier branches remain untouched.
+- Added signed explicit service enrollment, bounded dependency startup,
+  guarded Hyper-V Off-only start, demand-only witness task and a Windows
+  startup task provisioner. Debian uses a privileged oneshot controller and
+  existing non-root read-only monitor identity. Unit/task identities and
+  protected runtime paths are checked before starting.
+- Added pinned read-only RPC policy checks, mTLS peer high water, independent
+  signed chain anchors and operator-approved monotonic tip candidates.
+  Reorgs, missing anchors, stale checkpoints and ambiguous signing remain blocked.
+  No genesis, migration, reset, signing or broadcast occurs during startup.
+- Adapted the B3.8-B disposable harness to pinned #1009 runtime sources, with
+  interactive approval for sensitive Regtest actions. The 22 original
+  lifecycle checks are preserved; package integrity is checked separately.
+  Only redacted scenario results are emitted. Transfer material contains
+  ephemeral TLS credentials and must remain off GitHub.
+- Local Linux regression: 509 passed, 27 subtests passed. Hosted results
+  are recorded on the draft PR. Packages are deterministic source overlays.
+- Remaining gates: independent review of service mappings, protected paths,
+  read-only RPC allowlists and mTLS enrollment; independent external high-water
+  custody; Windows PowerShell 5.1 and Windows/Linux hosted CI; disposable
+  two-host B3.8-B acceptance on this exact revision; independently authorized
+  cold boot/reboot verification. No physical-host acceptance or deployment
+  is claimed. Production financial flags remain OFF.

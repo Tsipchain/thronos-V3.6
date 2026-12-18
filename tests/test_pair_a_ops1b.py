@@ -221,3 +221,12 @@ def test_reboot_evidence_rejects_rollback_and_unexpected_work():
     for field, value in (("sequence", 6), ("checkpoint_hash", "sha256:"+"c"*64),
                          ("anchor_hash", "sha256:"+"d"*64), ("pending", 1), ("height", 138)):
         with pytest.raises(Exception): verify_reboot(before, dict(before, **{field:value}))
+
+
+def test_core_arguments_reject_ambiguous_network_and_data():
+    o.validate_core_args(["bitcoind", "-regtest", "-datadir=/approved"], "/approved")
+    for args in (["-regtest", "-noregtest"], ["-regtest=0"], ["-chain=main"],
+                 ["-chain=regtest", "-regtest=0"], ["-regtest", "-testnet4"],
+                 ["-regtest", "-datadir=/other"]):
+        with pytest.raises(Exception):
+            o.validate_core_args(["bitcoind", "-datadir=/approved", *args], "/approved")

@@ -70,6 +70,17 @@ def enrollment(cfg):
     return b
 
 
+def validate_core_args(args, data_dir):
+    """Reject duplicate or negated chain/data selectors before starting Core."""
+    lowered = [a.lower() for a in args[1:]]
+    selectors = [a for a in lowered if a.startswith(("-regtest", "-noregtest", "-chain",
+                                                        "-nochain", "-testnet", "-signet"))]
+    require(len(selectors) == 1 and selectors[0] in ("-regtest", "-regtest=1", "-chain=regtest"),
+            "CORE_NOT_ISOLATED")
+    dirs = [a for a in args[1:] if a.lower().startswith(("-datadir", "-nodatadir"))]
+    require(dirs == ["-datadir=" + data_dir], "CORE_DATA_DIR_INVALID")
+
+
 def verify_rpc_policy(item, args):
     """Check the pinned effective local config and monitor credential allowlist.
     Only the credential username is compared; never return or log its password.
@@ -196,11 +207,7 @@ def systemd_identity(item, run=subprocess.run):
                 "CORE_BINARY_MISMATCH")
         protected_root_file(item["config_file"])
         verify_rpc_policy(item, args)
-        require(("-regtest" in args or "-chain=regtest" in args)
-                and "-datadir=" + item["data_dir"] in args
-                and not any(a.startswith(("-testnet", "-signet", "-includeconf", "-rpcwhitelist")) or
-                            (a.startswith("-chain=") and a != "-chain=regtest") for a in args),
-                "CORE_NOT_ISOLATED")
+        validate_core_args(args, item["data_dir"])
     state = show("ActiveState")
     if state == "active" and "binary_sha256" in item:
         pid = show("MainPID")

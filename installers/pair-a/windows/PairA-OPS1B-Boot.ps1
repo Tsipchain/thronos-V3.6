@@ -62,9 +62,13 @@ try {
     Assert-PairProtectedPath $exe
     if ([IO.Path]::GetFileName($exe) -ne 'bitcoind.exe' -or
         (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant() -ne $core.binary_sha256) { throw 'Core binary mismatch.' }
-    if ($argsText -notmatch '(^|\s)(-regtest(=1)?|-chain=regtest)(\s|$)' -or
-        $argsText -match '(?i)(^|\s)-(testnet|signet|includeconf|rpcwhitelist|rpcauth)' -or
-        $argsText -match '(?i)-chain=(?!regtest(\s|$))') { throw 'Core chain invalid.' }
+    $chainSelectors = [regex]::Matches($argsText, '(?i)(?:^|\s)"?-(?:regtest|noregtest|chain|nochain|testnet|signet)[^\s"]*')
+    $dataSelectors = [regex]::Matches($argsText, '(?i)(?:^|\s)"?-(?:datadir|nodatadir)=')
+    if ($chainSelectors.Count -ne 1 -or $dataSelectors.Count -ne 1 -or
+        $chainSelectors[0].Value.Trim().Trim('"') -notmatch '^(-regtest(=1)?|-chain=regtest)$' -or
+        $argsText -match '(?i)(^|\s)"?-(testnet|signet|noregtest|includeconf|noconf|rpcwhitelist|norpc|rpcauth|rpcuser|rpcpassword)') {
+        throw 'Core chain invalid.'
+    }
     # Match complete arguments, including quoted paths.
     $escapedData = [regex]::Escape([string]$core.data_dir)
     $escapedConf = [regex]::Escape([string]$core.config_file)

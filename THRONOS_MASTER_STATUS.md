@@ -573,7 +573,7 @@ loopback mTLS. Journal and witness schema changes require separate review.
   lifecycle checks are preserved; package integrity is checked separately.
   Only redacted scenario results are emitted. Transfer material contains
   ephemeral TLS credentials and must remain off GitHub.
-- Local Linux regression: 509 passed, 27 subtests passed. Hosted results
+- Local Linux regression: 510 passed, 27 subtests passed. Hosted results
   are recorded on the draft PR. Packages are deterministic source overlays.
 - Remaining gates: independent review of service mappings, protected paths,
   read-only RPC allowlists and mTLS enrollment; independent external high-water

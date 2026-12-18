@@ -22,6 +22,7 @@ from thronos_regtest_settlement.witness import read_checkpoint_readonly
 # Reference schema generated from the pinned v0550 SQLiteWitness in an empty
 # disposable database. A different schema needs a separately reviewed migration.
 WITNESS_SCHEMA_SHA256 = "3861bb41130ad50517b8bd4b972a44891bac6356cdfc7c7a4be672e0fac997d6"
+JOURNAL_SCHEMA_SHA256 = "ea3abccb32a95020edb04ae1ce8850952ca837ef4ad3998f79490655bdbbf6b3"
 
 
 def require(condition, code):
@@ -138,6 +139,7 @@ def inspect(cfg, role):
         require(JournalPeerClient(**cfg["journal_peer"]).read() == cp, "PEER_CHECKPOINT_MISMATCH")
         return {"role": role, "sequence": cp["sequence"], **chain}
     validate_signer_wallet_identity(cfg)
+    require(schema_digest(cfg["journal_file"]) == JOURNAL_SCHEMA_SHA256, "JOURNAL_SCHEMA_MISMATCH")
     with closing(readonly(cfg["journal_file"])) as db:
         cp, _ = _local_checkpoint(db)
         pending = check_pending(db, cfg, registry, cp)

@@ -101,6 +101,15 @@ def test_witness_schema_pin_detects_additive_drift(tmp_path):
     assert health.schema_digest(path) != health.WITNESS_SCHEMA_SHA256
 
 
+def test_journal_schema_drift_blocks_restart(state):
+    cfg, _, _ = state
+    with sqlite3.connect(cfg["journal_file"]) as db:
+        db.execute("CREATE TABLE unreviewed_migration (id INTEGER)")
+    with pytest.raises(ContractError) as error:
+        health.inspect(cfg, "signer")
+    assert error.value.code == "JOURNAL_SCHEMA_MISMATCH"
+
+
 def test_missing_witness_never_creates_genesis(tmp_path, monkeypatch):
     cfg = {"network": "regtest", "epoch": 1, "witness_database": str(tmp_path / "missing.db")}
     monkeypatch.setattr(health, "make_registry", lambda _: {})

@@ -133,8 +133,9 @@ files are replaced. Keep the prior release until independent verification.
 
 ## Database backup and migration policy
 
-This release performs no migrations. Schema changes require a separate reviewed
-release. Before any future migration quiesce writers, take independent
+This release performs no migrations. Both journal and witness schemas are
+pinned; any additive or destructive drift blocks startup and code rollback.
+Schema changes require a separate reviewed release. Before any future migration quiesce writers, take independent
 checkpoint evidence, and use `pair_a_ops.backup` through the trusted runtime
 to create a new SQLite backup with its SHA256 and schema digest. The SQLite
 backup API includes committed WAL data. Verify a restore with

@@ -12,11 +12,12 @@ from services.m1_s1_witness import M1HttpsWitnessClient
 from thronos_regtest_settlement.recovery import _local_checkpoint
 from thronos_regtest_settlement.security import canonical_json, strict_json
 from thronos_regtest_settlement.workflow import make_registry
-from .health import checkpoint_valid, check_pending, readonly, require
+from .health import checkpoint_valid, check_pending, readonly, require, schema_digest, JOURNAL_SCHEMA_SHA256
 
 
 def local_checkpoint(cfg):
     require(cfg.get("network") == "regtest" and cfg.get("epoch") == 1, "SCOPE_INVALID")
+    require(schema_digest(cfg["journal_file"]) == JOURNAL_SCHEMA_SHA256, "JOURNAL_SCHEMA_MISMATCH")
     registry = make_registry(cfg)
     with closing(readonly(cfg["journal_file"])) as db:
         cp, _ = _local_checkpoint(db)

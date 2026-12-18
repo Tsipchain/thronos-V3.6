@@ -551,3 +551,6 @@ coverage; it does not establish physical B3.8-B acceptance.
 
 Additional loopback mTLS regression passed with ephemeral test certificates;
 13 OPS tests passed locally. No operational credentials were used.
+
+Final OPS suite: 14 passed locally, including schema drift rejection and
+loopback mTLS. Journal and witness schema changes require separate review.

@@ -548,3 +548,6 @@ remain open. No live hosts or settlement checkpoints were changed.
 
 Local Linux regression: 495 tests and 27 subtests passed. This is synthetic
 coverage; it does not establish physical B3.8-B acceptance.
+
+Additional loopback mTLS regression passed with ephemeral test certificates;
+13 OPS tests passed locally. No operational credentials were used.

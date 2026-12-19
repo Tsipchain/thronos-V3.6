@@ -40,12 +40,21 @@ def provision_tls(folder,ip):
         return (x509.CertificateBuilder().subject_name(subject).issuer_name(cn).public_key(public)
           .serial_number(x509.random_serial_number()).not_valid_before(now-timedelta(hours=1))
           .not_valid_after(now+timedelta(hours=2)))
-    ca=builder(cn,ca_key.public_key()).add_extension(x509.BasicConstraints(ca=True,path_length=0),True).sign(ca_key,hashes.SHA256())
+    ca_ski=x509.SubjectKeyIdentifier.from_public_key(ca_key.public_key())
+    ca=(builder(cn,ca_key.public_key())
+        .add_extension(x509.BasicConstraints(ca=True,path_length=0),True)
+        .add_extension(x509.KeyUsage(digital_signature=False,content_commitment=False,key_encipherment=False,data_encipherment=False,key_agreement=False,key_cert_sign=True,crl_sign=True,encipher_only=False,decipher_only=False),True)
+        .add_extension(ca_ski,False)
+        .add_extension(x509.AuthorityKeyIdentifier.from_issuer_subject_key_identifier(ca_ski),False)
+        .sign(ca_key,hashes.SHA256()))
     ca_file=folder/"ca.pem"; ca_file.write_bytes(ca.public_bytes(serialization.Encoding.PEM))
     result={"ca_file":str(ca_file),"ca_sha256":sha(ca_file.read_bytes())}
     for label,role in (("server","m2-pair-a-test-server"),("m1","thronos-m1-evidence-monitor"),("m2","thronos-m2-admission-reader"),("control","m2-b37-disposable-control"),("execution","thronos-regtest-signer")):
         key=ec.generate_private_key(ec.SECP256R1())
         b=builder(name(role),key.public_key()).add_extension(x509.BasicConstraints(ca=False,path_length=None),True)
+        b=(b.add_extension(x509.SubjectKeyIdentifier.from_public_key(key.public_key()),False)
+           .add_extension(x509.AuthorityKeyIdentifier.from_issuer_subject_key_identifier(ca_ski),False)
+           .add_extension(x509.KeyUsage(digital_signature=True,content_commitment=False,key_encipherment=False,data_encipherment=False,key_agreement=False,key_cert_sign=False,crl_sign=False,encipher_only=False,decipher_only=False),True))
         b=b.add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH if label=="server" else ExtendedKeyUsageOID.CLIENT_AUTH]),False)
         if label=="server":
             b=b.add_extension(x509.SubjectAlternativeName([x509.IPAddress(ipaddress.ip_address(a)) for a in sorted({"127.0.0.1",ip})]),False)

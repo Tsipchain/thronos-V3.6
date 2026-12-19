@@ -629,3 +629,24 @@ loopback mTLS. Journal and witness schema changes require separate review.
 - The 22 scenarios, manual approvals, 60-second evidence TTL and 120-second
   grant are unchanged. Physical R3 acceptance and independent root-cause
   confirmation remain pending. No operational state or financial flags changed.
+
+### OPS-1B-R4 — strict disposable certificate chains (2026-12-19)
+
+- Base 5df7ed6d8696343dbf1c896878b2d9515e1d67d7: the actual R3
+  packaged harness reproduced Python 3.13 certificate verification error 85
+  (missing Authority Key Identifier). The disposable CA and leaf generator now
+  emits key identifiers and key usage. No production trust settings changed.
+- Added strict M1/mTLS role-separation regression and checks against both
+  extracted offline packages. Other loopback-only certificate generators were
+  corrected for Python 3.13 strict defaults; no verification was disabled.
+- CI covers Windows/Ubuntu and Python 3.12/3.13. Package builds are deterministic
+  source overlays with SHA256 sidecars and manifests. Consult the draft PR
+  for hosted results and artifacts.
+- Local Linux: 522 tests and 27 subtests passed on each of Python 3.12
+  and 3.13.5. The isolated Core 31.0 proposal-to-durable-ACK check passed
+  on both versions. Both extracted packages passed strict mTLS and manifest
+  checks; builds on the two Python versions were byte identical.
+- All 22 scenarios, manual approvals, 60-second evidence TTL and 120-second
+  grant boundary remain unchanged. Physical acceptance and cold boot
+  verification remain separate operator gates. No live signing, broadcast,
+  deployment, merge or operational database change is authorized.

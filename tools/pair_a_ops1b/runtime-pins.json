@@ -13,7 +13,7 @@
   "services/settlement_intent_m1.py": "91170dd532987de473f24cafb4a0fdc5083655af15ef783564fbac34bfade8d6",
   "tests/live_m2_b36.py": "f47785e4c6129383dbaee8254317bda7fe5ef9cc22eb48ae30d4cf360b23a7db",
   "tests/m2_b36_execution_fixture.py": "6d6eea8904dcc3c90ac324e1eca8bc2f80d75b2221a34e1af5576de2eca16fc2",
-  "tests/test_m2_b32b_independent_signer.py": "18a2e721501eb332d69dbfa8e83fb6d2aba436edd61aa6c1a832e8905c1bdc7b",
+  "tests/test_m2_b32b_independent_signer.py": "0aa7c526ffab6f4b5f0f99b482a62fe0563101519210bd1d0e8380d1de06e2e5",
   "thronos_regtest_settlement/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
   "thronos_regtest_settlement/bitcoin.py": "a332fe055ef4a023a2490a6ae7868ddb574ed5c37b650a47ee061bb95dbfc99a",
   "thronos_regtest_settlement/bootstrap.py": "ed30e3ef1b4d16bbf2cdbf4ed21fadd8b92b323985fcabc2d97eeb7c51170af4",

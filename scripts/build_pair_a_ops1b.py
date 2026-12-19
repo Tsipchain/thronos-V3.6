@@ -37,6 +37,7 @@ def contents(platform):
     for p in (TOOLS / "harness").glob("*.py"):
         files[p.name] = source(p)
     files["run_ops1b.py"] = source(TOOLS / "run_ops1b.py")
+    files["tests/test_pair_a_ops1b_r4.py"] = source(ROOT / "tests/test_pair_a_ops1b_r4.py")
     for p in (ROOT / "installers/pair-a" / platform).iterdir():
         if p.is_file():
             files[p.relative_to(ROOT).as_posix()] = source(p)
@@ -52,7 +53,7 @@ def build(out):
         manifest = {"profile": "thronos-pair-a-ops1b-v1", "platform": platform,
                     "files": {k: sha(v) for k, v in sorted(files.items())}}
         files["manifest.json"] = (json.dumps(manifest, sort_keys=True, indent=2) + "\n").encode()
-        archive = out / ("thronos-pair-a-ops1b-r3-v0560-" + platform + "." + ext)
+        archive = out / ("thronos-pair-a-ops1b-r4-v0560-" + platform + "." + ext)
         if platform == "windows":
             with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_STORED) as z:
                 for name, data in sorted(files.items()):

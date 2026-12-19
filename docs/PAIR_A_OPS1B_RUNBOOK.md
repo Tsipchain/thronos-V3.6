@@ -336,3 +336,25 @@ only the redacted `stage`, `code` and optional `recovery` labels on both hosts.
 The R2 report alone cannot establish the physical root cause. Stop on any
 checkpoint conflict, pin failure or ambiguous commit; use the existing recovery
 procedure. No genesis or operational database reset is part of an update.
+
+### R4 strict X.509 fixture correction
+
+The reproduced Python 3.13 failure was a missing Authority Key Identifier
+in the disposable CA/leaf chain. R4 adds CA key usage, subject and authority
+key identifiers, and leaf key usage and identifiers to the disposable
+generator. The strict regression exercises the actual packaged harness with
+the M1 witness, and rejects the M2 certificate on the M1 endpoint. Other
+test-only certificate generators were brought into the same strict format.
+No verification flags, pins, role checks or operational certificates change.
+
+Use the matching R4 Windows and Debian archives and verify the SHA256 sidecars
+and every manifest entry before starting a new disposable session. Run:
+
+    python scripts/build_pair_a_ops1b.py --out ops-artifacts
+    python scripts/check_pair_a_ops1b_r4_packages.py --packages ops-artifacts
+
+These are developer build/check commands; operators use the downloaded
+archives and the existing preflight and manual approval procedure above.
+Do not reuse R3 session credentials. Preserve all 22 scenarios, the 60-second
+evidence TTL and 120-second grant lifetime. Stop on certificate, pin,
+checkpoint or receipt errors; retain only redacted diagnostics.

@@ -1,0 +1,28 @@
+{
+  "CLIENT_TESTS": [
+    "signer_hard_exit_after_stage",
+    "fresh_worker_recovery_no_resign",
+    "remote_signed_breaker_rejection",
+    "actual_grant_expiry",
+    "expired_historical_export",
+    "independent_longer_chain_reorg",
+    "journal_reorg_replay",
+    "stale_journal_rejected",
+    "real_witness_outage",
+    "debian_core_restart",
+    "one_confirmation_hold",
+    "independent_six_reconfirmation",
+    "final_event_replay"
+  ],
+  "HOST_TESTS": [
+    "broadcast_hard_exit_after_send",
+    "fresh_worker_no_resend",
+    "six_confirmations_before_reorg",
+    "pending_outbox_hold",
+    "stale_witness_rejected",
+    "witness_restart",
+    "windows_core_restart",
+    "monotonic_reconfirmation_event",
+    "final_reconfirmation_replay"
+  ]
+}

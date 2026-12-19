@@ -32,13 +32,18 @@ def local_checkpoint(cfg):
 
 
 class JournalPeerClient(M1HttpsWitnessClient):
-    _GET_PATHS = {"/v1/local-checkpoint"}
+    _GET_PATHS = {"/v1/local-checkpoint", "/v1/chain-high-water"}
     _POST_PATHS = set()
 
     def read(self):
         response = self._request("GET", "/v1/local-checkpoint")
         require(isinstance(response.get("checkpoint"), dict), "PEER_INVALID")
         return response["checkpoint"]
+
+    def read_tip(self):
+        response = self._request("GET", "/v1/chain-high-water")
+        require(isinstance(response.get("anchor"), dict), "PEER_INVALID")
+        return response["anchor"]
 
 
 def start_peer(cfg):
@@ -60,11 +65,15 @@ def start_peer(cfg):
 
         def do_GET(self):
             cert = self.connection.getpeercert(binary_form=True)
-            if self.path != "/v1/local-checkpoint" or not cert or hashlib.sha256(cert).hexdigest() != pin:
+            if self.path not in ("/v1/local-checkpoint", "/v1/chain-high-water") or not cert or hashlib.sha256(cert).hexdigest() != pin:
                 self.send_error(403)
                 return
             try:
-                data = canonical_json({"ok": True, "checkpoint": local_checkpoint(cfg)})
+                if self.path == "/v1/chain-high-water":
+                    from .tip import current_anchor
+                    data = canonical_json({"ok": True, "anchor": current_anchor(cfg)})
+                else:
+                    data = canonical_json({"ok": True, "checkpoint": local_checkpoint(cfg)})
             except Exception:
                 self.send_error(503)
                 return

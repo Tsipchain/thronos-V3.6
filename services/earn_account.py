@@ -1474,6 +1474,8 @@ class EarnAccountStore:
         *,
         note: str = "",
     ) -> tuple[dict[str, Any], bool]:
+        if source == "pythia_contest_advance":
+            raise EarnError("reserved_thc_source")
         try:
             amt = Decimal(str(amount)).quantize(_THC_SCALE, rounding=ROUND_DOWN)
             if amt <= 0:
@@ -1529,6 +1531,8 @@ class EarnAccountStore:
                 raise EarnError("thc_entry_not_found")
             if row["state"] == new_state:
                 return self._ledger_dict(row)
+            if row["source"] == "pythia_contest_advance":
+                raise EarnError("contest_advance_requires_funded_settlement")
             if row["state"] == "pending" and new_state in ("confirmed", "payable", "paid") and row["earn_hold_until"]:
                 raise EarnError("earn_hold_requires_server_release")
             if new_state not in _THC_TRANSITIONS[row["state"]]:
@@ -1759,15 +1763,21 @@ class EarnAccountStore:
         now = int(time.time()) if at_time is None else int(at_time)
         limit = min(max(limit, 1), 50)
 
+        # Resolve only operator-scheduled immutable windows. The original cycle
+        # remains the fallback and its historical boundaries never change.
+        from services.earn_seasons import current_window
+        with self._tx() as con:
+            campaign_id, campaign_start, campaign_end = current_window(con, now)
+
         if period == "weekly":
-            period_start = max(_LEADERBOARD_START, now - 7 * 86400)
-            period_end = _LEADERBOARD_END
+            period_start = max(campaign_start, now - 7 * 86400)
+            period_end = campaign_end
         elif period == "all_time":
             period_start = 0
             period_end = now + 1
         else:
-            period_start = _LEADERBOARD_START
-            period_end = _LEADERBOARD_END
+            period_start = campaign_start
+            period_end = campaign_end
 
         with self._tx() as con:
             rows = con.execute(
@@ -1825,7 +1835,7 @@ class EarnAccountStore:
                 entries.append(entry)
 
         return {
-            "campaign_id": _LEADERBOARD_CAMPAIGN,
+            "campaign_id": campaign_id,
             "period": period,
             "starts_at": period_start, "ends_at": period_end,
             "server_now": now, "seconds_remaining": max(0, period_end - now),

@@ -207,6 +207,26 @@ result only after successful final response and disposable service cleanup.
 Require Debian final PASS, Windows final PASS and all 22 scenarios in the
 redacted result before cold-boot verification. R1 does not authorize a reboot.
 
+## OPS-1B-R2 — observer RPC regression
+
+The R1 physical run reached the independent funded UTXO and journal genesis
+then failed closed with `ticket/CONTRACT_REJECTED` before durable M1 proposal.
+Source audit identified that the disposable LocalRPC method allowlist omitted
+`scantxoutset`, which the existing read-only observer must use to verify the
+reserve descriptor. A regression exercises the actual packaged observer and
+LocalRPC adapter, with synthetic JSON-RPC responses and no live Bitcoin Core.
+The old allowlist reproduces `bitcoin_observer_unavailable`; the R2 allowlist
+permits the reserve scan and publishes the signed synthetic evidence.
+This fixes a reproducible defect, not proof that no other physical failures exist.
+
+R2 adds only that missing method to the disposable allowlist. It does not
+change operational Core credentials or policies, reserve validation, actual
+grant expiry, evidence TTL, operator approvals or the 22 scenarios.
+Observer and proposal failures report a fixed substage and allowlisted code.
+Unknown exception text remains redacted. Use newly built matching R2
+packages and an R2 session; do not reuse R1 session material. Require a new
+physical PASS and cleanup before cold boot. CI alone is not physical proof.
+
 ## Reboot verification and rollback
 
 Reboot is a separately authorized operator action. Record redacted status and
@@ -278,3 +298,18 @@ authorized reboot (use `--role witness` on Windows):
 The comparison requires unchanged checkpoint, anchor, height and pending count.
 Any change requires independent review. Reports are local evidence, not signed
 proof; retain them under independent custody.
+
+### Isolated Core observer check
+
+With a locally verified Bitcoin Core 31.0 binary, run:
+
+```sh
+python scripts/check_pair_a_core_observer.py --bitcoind /path/to/bitcoind
+```
+
+The check starts a temporary, network-disabled Regtest node with wallets
+disabled, mines to a public script, and exercises the actual read-only
+observer and `scantxoutset` adapter. It removes its temporary data on exit.
+Ubuntu CI downloads the pinned release archive and checks its SHA256 before
+running this check. The checksum is recorded in the workflow; the release
+manifest is also available in the Bitcoin Core guix.sigs repository.

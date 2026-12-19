@@ -602,3 +602,14 @@ loopback mTLS. Journal and witness schema changes require separate review.
 - Physical two-host R1 acceptance and separately authorized cold boot/reboot
   remain pending. No live host changes, production flag enablement, merge,
   signing or broadcast outside the isolated disposable Regtest harness.
+
+
+### OPS-1B-R2 — disposable ticket observer fix (2026-12-19)
+
+- R1 Draft PR #1010 head `b7cec7345e190ae3d9d4b9e139e5a93616c7ef41`: Windows/Ubuntu CI passed; physical acceptance reached funded UTXO and Debian journal genesis, then rejected the ticket. Both hosts reported disposable cleanup.
+- Source audit found a reproducible omission of read-only `scantxoutset` in the disposable RPC allowlist; R2 restores that method and adds an observer/adapter regression plus fixed observer/proposal diagnostic substages.
+- No production flags, operational services, wallet/database state, authorization policies, 120-second grant boundary or 22-scenario inventory changed. R2 requires fresh CI and physical acceptance; cold boot and security review remain pending.
+- A wallet-disabled, network-disabled Bitcoin Core 31.0 Regtest observer check
+  exercises the actual LocalRPC and reserve scan on a temporary chain. Ubuntu
+  CI verifies the pinned release archive before running it. This check is not
+  physical Pair A acceptance; no transaction is signed or broadcast.

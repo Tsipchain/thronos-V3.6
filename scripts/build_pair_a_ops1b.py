@@ -52,7 +52,7 @@ def build(out):
         manifest = {"profile": "thronos-pair-a-ops1b-v1", "platform": platform,
                     "files": {k: sha(v) for k, v in sorted(files.items())}}
         files["manifest.json"] = (json.dumps(manifest, sort_keys=True, indent=2) + "\n").encode()
-        archive = out / ("thronos-pair-a-ops1b-r1-v0560-" + platform + "." + ext)
+        archive = out / ("thronos-pair-a-ops1b-r2-v0560-" + platform + "." + ext)
         if platform == "windows":
             with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_STORED) as z:
                 for name, data in sorted(files.items()):

@@ -27,7 +27,15 @@ SAFE_CODES = frozenset({"SESSION_CANCELLED", "SESSION_EXPIRED", "DUPLICATE_REGIS
     "M2_PRIVATE_CA_PIN_INVALID", "M2_PRIVATE_CLIENT_PIN_INVALID", "M2_PRIVATE_CA_PIN_MISMATCH",
     "M2_ROOT_PIN_INVALID", "M2_ROOT_ENCODING_INVALID", "M2_ROOT_PIN_MISMATCH",
     "M2_INDEPENDENT_VERIFICATION_REJECTED", "M2_WITNESS_ADMISSION_REJECTED",
-    "INDEPENDENT_CHECKPOINT_DIVERGENCE"})
+    "INDEPENDENT_CHECKPOINT_DIVERGENCE",
+    # Fixed, non-sensitive observer/policy codes. Never forward exception text.
+    "bitcoin_observer_unavailable", "bitcoin_network_or_sync_invalid",
+    "evidence_publication_failed_closed", "reserve_scan_stale_or_incomplete",
+    "reserve_scan_input_not_in_domain", "reserve_scan_input_mismatch",
+    "reserve_scan_total_mismatch", "reserve_scan_outpoint_invalid",
+    "EVIDENCE_SOURCE_UNAVAILABLE", "EVIDENCE_SOURCE_DISAGREEMENT", "EVIDENCE_STALE",
+    "EVIDENCE_SOURCE_THRESHOLD_NOT_MET", "M1_V3_DURABLE_ACK_REQUIRED",
+    "M1_V3_RECOVERY_REQUIRED", "CIRCUIT_BREAKER_STALE"})
 
 class AcceptanceError(RuntimeError):
     def __init__(self, code):
@@ -37,7 +45,7 @@ class AcceptanceError(RuntimeError):
 def diagnostic(stage, exc):
     """Fixed vocabulary only; never stringify an arbitrary exception or request."""
     stage = stage.lstrip("/") if isinstance(stage, str) else ""
-    if stage not in CONTROL_STAGES and stage not in {"execution", "host", "client", "approval"}:
+    if stage not in CONTROL_STAGES and stage not in {"execution", "host", "client", "approval", "ticket-observer", "ticket-proposal"}:
         stage = "unknown"
     if isinstance(exc, AcceptanceError):
         category, code = "AcceptanceError", exc.code

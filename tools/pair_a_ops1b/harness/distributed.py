@@ -34,7 +34,9 @@ HOST=PEER=LINK=SESSION=None
 ADMISSION,CONTROL,EXECUTION,P2P=9444,9445,9446,19444
 EXECUTION_RESTART=9447
 WALLET="thronos-regtest-singer"
-METHODS=live.SETUP | {"getpeerinfo","getwalletinfo","utxoupdatepsbt","getindexinfo","getrawmempool","getbalances","invalidateblock","generateblock","listwallets","loadwallet"}
+# The disposable observer calls scantxoutset through the same LocalRPC as funding.
+# Keep all other methods unchanged; never widen the operational RPC policy.
+METHODS=live.SETUP | {"scantxoutset","getpeerinfo","getwalletinfo","utxoupdatepsbt","getindexinfo","getrawmempool","getbalances","invalidateblock","generateblock","listwallets","loadwallet"}
 need=probe.need
 sha=probe.sha
 def log(*a):
@@ -392,11 +394,19 @@ def host_main(exe,kit,evidence_dir):
                 publishers.append(live.IndependentEvidencePublisher(source_id=evidence_key.source_id,key_id=evidence_key.key_id,
                     service_id=f.SERVICE,evidence_key=evidence_key,signer=live.TestKeyHandle(key),
                     snapshot_source=source,store=f.BtcObserverStore(str(folder/("publisher-"+str(i)+".sqlite3"))),ttl_seconds=60))
-            for publisher in publishers:
-                envelope=publisher.publish()
-                need(envelope.payload["reserve"]["confirmed_sats"]==1_000_000 and envelope.payload["outpoint"]["confirmations"]==6,"real reserve publication mismatch")
-            breaker=f.make_breaker(data,changed_at=f.NOW-1,expires_at=f.NOW+90)
-            prop=coordinator.propose_from_sources(candidate,publishers,circuit_breaker=breaker,now=int(time.time()))
+            try:
+                for publisher in publishers:
+                    envelope=publisher.publish()
+                    need(envelope.payload["reserve"]["confirmed_sats"]==1_000_000 and envelope.payload["outpoint"]["confirmations"]==6,"real reserve publication mismatch")
+            except Exception as exc:
+                ac.report("ticket-observer",exc)
+                raise
+            try:
+                breaker=f.make_breaker(data,changed_at=f.NOW-1,expires_at=f.NOW+90)
+                prop=coordinator.propose_from_sources(candidate,publishers,circuit_breaker=breaker,now=int(time.time()))
+            except Exception as exc:
+                ac.report("ticket-proposal",exc)
+                raise
             log("REAL CORE RESERVE SOURCES TO M1 DURABLE COMMIT: PASS")
             registry,keys,records=state["registry"],state["keys"],state["records"]
             psbt=chain["psbt"];unsigned,_=unsigned_tx_from_psbt(psbt)
@@ -619,7 +629,7 @@ def host_main(exe,kit,evidence_dir):
         endpoint(stack,tls,"control",CONTROL,"m2-b37-disposable-control",control,gate=gate,done=done)
         endpoint(execution_stack,tls,"execution",EXECUTION,"thronos-regtest-signer",execution)
         # Client kit has only disposable client TLS credentials, never role/Bitcoin keys.
-        cfg={"protocol":"ops1b-r1","link":LINK,"ca_sha256":tls["ca_sha256"],"server_cert_sha256":tls["server"][2]}
+        cfg={"protocol":"ops1b-r2","link":LINK,"ca_sha256":tls["ca_sha256"],"server_cert_sha256":tls["server"][2]}
         # Transfer only ephemeral TLS material, never executable code or wallet keys.
         with zipfile.ZipFile(kit,"x",compression=zipfile.ZIP_DEFLATED) as z:
             z.writestr("session.json",f._canonical(cfg))
@@ -649,7 +659,7 @@ def closing_witness(path):
     finally:store.db.close()
 
 def client_main(exe):
-    cfg=strict_json((SESSION/"session.json").read_bytes());need(cfg.get("protocol")=="ops1b-r1" and cfg["link"]==LINK,"wrong Pair A link or session revision")
+    cfg=strict_json((SESSION/"session.json").read_bytes());need(cfg.get("protocol")=="ops1b-r2" and cfg["link"]==LINK,"wrong Pair A link or session revision")
     tls=dict(ca_file=str(SESSION/"ca.pem"),ca_sha256=cfg["ca_sha256"],server=(None,None,cfg["server_cert_sha256"]))
     for role in ("control","execution","m2"):
         tls[role]=(str(SESSION/(role+".pem")),str(SESSION/(role+".key")))
@@ -859,7 +869,7 @@ def main():
             # One authenticated best-effort abort, never retry a mutation.
             try:
                 cfg=strict_json((SESSION/"session.json").read_bytes())
-                if cfg.get("protocol")!="ops1b-r1" or cfg.get("link")!=LINK:raise ac.AcceptanceError("INVALID_REQUEST")
+                if cfg.get("protocol")!="ops1b-r2" or cfg.get("link")!=LINK:raise ac.AcceptanceError("INVALID_REQUEST")
                 tls=dict(ca_file=str(SESSION/"ca.pem"),ca_sha256=cfg["ca_sha256"],server=(None,None,cfg["server_cert_sha256"]),
                     control=(str(SESSION/"control.pem"),str(SESSION/"control.key")))
                 args=tls_args(tls,"control",CONTROL)

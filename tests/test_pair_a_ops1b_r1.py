@@ -115,6 +115,100 @@ class ControlTests(unittest.TestCase):
         self.assertIn("actual_grant_expiry", (HARNESS/"resilience.py").read_text())
         self.assertIn('now=utc_now()\n            if int(now.timestamp())>=f.NOW+60',src)
 
+    def test_disposable_ticket_observer_real_adapter_scan_allowlist(self):
+        """Use the packaged LocalRPC and publisher, replacing only HTTP responses.
+
+        Reproduce the previous omission, then check successful publication with
+        the corrected disposable allowlist. No Bitcoin node or real credential.
+        """
+        out=self.path/"observer-out"
+        subprocess.run([sys.executable,str(ROOT/"scripts/build_pair_a_ops1b.py"),"--out",str(out)],check=True)
+        pkg=self.path/"observer-pkg"
+        with zipfile.ZipFile(next(out.glob("*.zip"))) as z:z.extractall(pkg)
+        code=r"""
+import sys,time,tempfile,json
+from pathlib import Path
+from unittest.mock import patch
+sys.path.insert(0,sys.argv[1])
+import distributed as d
+import acceptance_control as ac
+from services.m1_s1_evidence import EvidencePublisherError
+tip="a"*64;anchor="b"*64;block="c"*64;txid="d"*64
+script="0014"+"e"*40
+descriptor="addr(fixture-only)"
+calls=[]
+class FakeConnection:
+    def __init__(self,host,port,timeout):
+        assert host=="127.0.0.1" and port==1
+    def request(self,verb,path,body,headers):
+        req=json.loads(body);m=req["method"];args=req["params"];calls.append(m)
+        assert verb=="POST" and path=="/"
+        if m=="getblockchaininfo":
+            result={"chain":"regtest","initialblockdownload":False}
+        elif m=="getblockcount":
+            result=107
+        elif m=="getblockhash":
+            result={107:tip,106:anchor,102:block}[args[0]]
+        elif m=="gettxout":
+            assert args==[txid,0,False]
+            result={"confirmations":6,"bestblock":tip,"scriptPubKey":{"hex":script},"value":0.01}
+        elif m=="scantxoutset":
+            assert args==["start",[descriptor]]
+            result={"success":True,"height":107,"bestblock":tip,
+                    "unspents":[{"txid":txid,"vout":0,"height":102,"scriptPubKey":script,"amount":0.01}],
+                    "total_amount":0.01}
+        else:raise AssertionError("Unexpected method "+m)
+        self.data=json.dumps({"id":"m2-live","error":None,"result":result}).encode()
+    def getresponse(self):return self
+    status=200
+    def read(self,n):return self.data
+    def close(self):pass
+with tempfile.TemporaryDirectory() as tmp:
+    folder=Path(tmp);ac.configure(folder)
+    cookie=folder/"fake-cookie";cookie.write_text("test-only:fake",encoding="ascii")
+    rpc=d.live.LocalRPC(1,cookie,methods=d.METHODS)
+    observer=d.live.ObserverRPC(rpc)
+    source=d.live.BitcoinCoreRegtestSnapshotSource(observer,
+        service_id=d.f.SERVICE,reserve_domain=d.f.RESERVE,accounting_domain=d.f.ACCOUNTING,
+        reserve_descriptor=descriptor,input_txid=txid,input_vout=0,
+        reserve_state_source=d.live.SyntheticDomain(d.f.RESERVE),
+        accounting_source=d.live.SyntheticDomain(d.f.ACCOUNTING))
+    with patch.object(d.live.http.client,"HTTPConnection",FakeConnection):
+        rpc.methods=d.METHODS-{"scantxoutset"}
+        try:source.snapshot()
+        except EvidencePublisherError as e:
+            assert e.code=="bitcoin_observer_unavailable"
+            assert ac.diagnostic("ticket-observer",e)=={
+                "stage":"ticket-observer","category":"ContractError","code":"bitcoin_observer_unavailable"}
+            assert "scantxoutset" not in calls
+        else:raise AssertionError("Old allowlist unexpectedly accepted reserve scan")
+        calls.clear()
+        rpc.methods=d.METHODS
+        assert d.live.READ <= rpc.methods
+        before=set(rpc.methods)
+        d.f.NOW=int(time.time())
+        data=d.f.rig(folder)
+        record=data["registry_manifest"]["keys"][0]
+        key=d.live.EvidenceKey(**{**record,"service_ids":tuple(record["service_ids"])})
+        store=d.live.BtcObserverStore(str(folder/"publication.sqlite3"))
+        publisher=d.live.IndependentEvidencePublisher(source_id=key.source_id,key_id=key.key_id,
+            service_id=d.f.SERVICE,evidence_key=key,signer=d.live.TestKeyHandle(data["keys"][0]),
+            snapshot_source=source,store=store,ttl_seconds=60)
+        env=publisher.publish()
+        assert calls.count("scantxoutset")==1
+        assert env.payload["reserve"]["confirmed_sats"]==1_000_000
+        assert env.payload["outpoint"]["confirmations"]==6
+        assert env.expires_at-env.observed_at==60
+        assert publisher.read_latest(service_id=d.f.SERVICE,after_sequence=0).digest==env.digest
+        assert set(rpc.methods)==before
+        try:observer.call("sendrawtransaction",["fixture"])
+        except RuntimeError as err:assert "observer RPC forbidden" in str(err)
+        else:raise AssertionError("Read-only observer admitted a mutation")
+        assert "sendrawtransaction" not in calls
+"""
+        result=subprocess.run([sys.executable,"-I","-B","-c",code,str(pkg)],capture_output=True,text=True,timeout=40)
+        self.assertEqual(result.returncode,0,result.stdout+"\n"+result.stderr)
+
     def test_loopback_authenticated_control_heartbeat_disconnect_and_cleanup(self):
         """Actual TLS1.3 endpoint, scaled limits; no Core or actual approvals."""
         out=self.path/"out"

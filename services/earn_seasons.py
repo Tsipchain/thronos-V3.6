@@ -16,7 +16,9 @@ def current_window(con: sqlite3.Connection, now: int):
                WHERE starts_at <= ? ORDER BY starts_at DESC LIMIT 1""", (now,)
         ).fetchone()
         if row:
-            return row["campaign_id"], row["starts_at"], row["ends_at"]
+            from services.earn_funded_awards import is_settled
+            if is_settled(con, now):
+                return row["campaign_id"], row["starts_at"], row["ends_at"]
     return _LEADERBOARD_CAMPAIGN, _LEADERBOARD_START, _LEADERBOARD_END
 
 
@@ -47,6 +49,9 @@ def schedule(con, campaign_id: str, start: int, end: int, operator: str, now: in
         if prior["starts_at"] != start or prior["ends_at"] != end:
             raise ValueError("campaign_id_conflict")
         return {"campaign_id": campaign_id, "existing": True}
+    from services.earn_funded_awards import is_settled
+    if not is_settled(con, now):
+        raise ValueError("original_awards_not_settled")
     if start <= now or start < _LEADERBOARD_END or end - start != 30 * 86400:
         raise ValueError("invalid_season_window")
     if campaign_id == _LEADERBOARD_CAMPAIGN:

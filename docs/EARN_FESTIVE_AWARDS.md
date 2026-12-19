@@ -1,5 +1,9 @@
 # Earn awards and festive season
 
+For funded settlement and the activation gate, follow
+[the funded awards runbook](EARN_FUNDED_AWARDS_RUNBOOK.md). The review and
+advance commands below remain nonpaying tools; they cannot release awards.
+
 ## Approved first-cycle review
 
 The requested prizes are 1 THR for rank 1 and 5,000 THC each for ranks 2
@@ -99,3 +103,4 @@ THC into Pythia or the contest pool. Existing dormancy status supports
 reactivation. Only separately verified, unencumbered platform funds or an
 explicitly consented and auditable user operation may fund a program. Keep
 user claims, provider receivables, staking locks and platform reserves separate.
+

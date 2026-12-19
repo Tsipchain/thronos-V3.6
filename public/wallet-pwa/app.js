@@ -2044,6 +2044,20 @@ async function _requestEarnLinkMobileApproval(earnBase, walletAddress, challenge
 async function _linkActiveWalletToEarn(earnBase, walletUnlockPledgeId = null) {
   const wallet_address = getActiveAddr();
   if (!wallet_address || !_pwaSigningCtx?.privHex) throw new Error('wallet_locked');
+  if (!walletUnlockPledgeId) {
+    const status = await fetch(`${earnBase}/api/earn/wallet-unlock/status`, {
+      credentials: 'include',
+    });
+    const unlock = await status.json().catch(() => null);
+    if (!status.ok || !unlock?.ok) throw new Error('wallet_unlock_status_unavailable');
+    const sponsored = (unlock.pledges || []).filter(p =>
+      p.pledge_kind === 'sponsored' && p.status === 'reserved');
+    if (sponsored.length > 1) throw new Error('sponsored_pledge_conflict');
+    if (sponsored.length) {
+      if (!unlock.enabled) throw new Error('sponsored_unlock_not_enabled');
+      walletUnlockPledgeId = sponsored[0].pledge_id;
+    }
+  }
   const start = await fetch(`${earnBase}/api/earn/wallet-link/challenge`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     credentials: 'include', body: JSON.stringify({ wallet_address }),
@@ -2051,11 +2065,12 @@ async function _linkActiveWalletToEarn(earnBase, walletUnlockPledgeId = null) {
   const challenge = await start.json().catch(() => null);
   if (!start.ok || !challenge?.ok) throw new Error(challenge?.error || 'wallet_link_unavailable');
   const biometricApproved = await requireTxApproval({
-    action: 'Link Earn Account',
+    action: walletUnlockPledgeId ? 'Link Earn Account with sponsored unlock' : 'Link Earn Account',
     address: wallet_address,
     lines: [
       { label: 'Wallet', value: wallet_address },
       { label: 'Account action', value: 'Link to Earn Account' },
+      ...(walletUnlockPledgeId ? [{ label: 'Wallet unlock', value: 'Use reserved sponsorship' }] : []),
     ],
   });
   if (!biometricApproved) throw new Error('biometric_approval_required');

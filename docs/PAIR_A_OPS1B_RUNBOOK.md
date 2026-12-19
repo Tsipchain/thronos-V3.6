@@ -313,3 +313,26 @@ observer and `scantxoutset` adapter. It removes its temporary data on exit.
 Ubuntu CI downloads the pinned release archive and checks its SHA256 before
 running this check. The checksum is recorded in the workflow; the release
 manifest is also available in the Bitcoin Core guix.sigs repository.
+
+### R3 proposal / durable ACK
+
+The R2 physical report only retained `M1_V3_RECOVERY_REQUIRED`; it did not
+retain the original exception. R3 reports fixed labels for phase, reason and
+transport with the existing redaction. A reset during a read-only checkpoint
+GET reconnects once. Certificate, pin, response, checkpoint and write errors
+remain fail closed. An uncertain commit is recovered only by the existing exact
+outbox replay and verified receipt path. Do not delete the outbox or reset
+either witness.
+
+CI checks the complete proposal-to-durable-ACK path against a fresh isolated
+Core 31.0 node, mTLS and SQLite. It uses disposable funding and does not sign
+or broadcast a payout. The separate distributed acceptance still requires all
+22 scenarios and every manual approval. The evidence TTL is 60 seconds and the
+grant remains 120 seconds.
+
+Use matching R3 packages and a fresh disposable session after reviewing both
+SHA256 sidecars. Do not reuse R2 session material. If the proposal fails, retain
+only the redacted `stage`, `code` and optional `recovery` labels on both hosts.
+The R2 report alone cannot establish the physical root cause. Stop on any
+checkpoint conflict, pin failure or ambiguous commit; use the existing recovery
+procedure. No genesis or operational database reset is part of an update.

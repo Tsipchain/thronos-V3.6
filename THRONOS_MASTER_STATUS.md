@@ -613,3 +613,19 @@ loopback mTLS. Journal and witness schema changes require separate review.
   exercises the actual LocalRPC and reserve scan on a temporary chain. Ubuntu
   CI verifies the pinned release archive before running it. This check is not
   physical Pair A acceptance; no transaction is signed or broadcast.
+
+### OPS-1B-R3 — proposal to durable ACK diagnostics (2026-12-19)
+
+- Base R2 `2e5d958cadc24ba0800165597b0cd40fee9e14a2` reached real funding,
+  independent verification and execution witness genesis on Pair A. Its
+  proposal returned `M1_V3_RECOVERY_REQUIRED`; the original exception was
+  not retained. The physical root cause remains unconfirmed.
+- R3 adds fixed phase/reason/transport diagnostics and a single reconnect
+  for a reset on a read-only checkpoint GET. It preserves exact outbox replay,
+  receipt checks, checkpoint comparisons, TLS pins and fail-closed writes.
+- Added isolated Core 31.0, mTLS and SQLite proposal-to-durable-ACK checks
+  to Windows and Ubuntu CI, plus redaction and read retry tests. Local Linux
+  passed 38 OPS tests and 483 preserved regression tests (27 subtests).
+- The 22 scenarios, manual approvals, 60-second evidence TTL and 120-second
+  grant are unchanged. Physical R3 acceptance and independent root-cause
+  confirmation remain pending. No operational state or financial flags changed.

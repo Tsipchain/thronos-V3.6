@@ -67,7 +67,22 @@ def diagnostic(stage, exc):
         category, code = "OperatorInterrupt", "SESSION_CANCELLED"
     else:
         category, code = "InternalError", "INTERNAL_ERROR"
-    return dict(stage=stage, category=category, code=code)
+    result = dict(stage=stage, category=category, code=code)
+    # Accept only fixed labels, even if an untrusted exception has this attribute.
+    detail = getattr(exc, "diagnostic", None)
+    phases = {"snapshot", "remote_read", "outbox_validation", "commit", "confirm", "acknowledge", "unknown"}
+    reasons = {"unexpected", "invalid_state", "os_error", "sqlite_busy", "sqlite_locked",
+        "sqlite_corrupt", "sqlite_readonly", "sqlite_cannot_open", "sqlite_error",
+        "m1_witness_unavailable", "m1_witness_rejected", "m1_witness_cas_conflict",
+        "m1_witness_server_pin_mismatch", "m1_witness_tls_unavailable",
+        "m1_witness_response_invalid", "m1_witness_response_too_large", "m1_witness_endpoint_forbidden"}
+    transports = {"none", "certificate_verification", "tls", "timeout", "socket"}
+    if (code == "M1_V3_RECOVERY_REQUIRED" and isinstance(detail, dict)
+            and all(isinstance(detail.get(k), str) for k in ("phase", "reason", "transport"))
+            and detail.get("phase") in phases and detail.get("reason") in reasons
+            and detail.get("transport") in transports):
+        result["recovery"] = {key: detail[key] for key in ("phase", "reason", "transport")}
+    return result
 
 def report(stage, exc):
     print("ACCEPTANCE DIAGNOSTIC:", json.dumps(diagnostic(stage, exc), sort_keys=True), flush=True)

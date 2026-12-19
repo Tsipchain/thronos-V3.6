@@ -3,7 +3,7 @@
   "services/m1_independent_verification_client.py": "78aeefaa90d5d12d9daaa132f0917690e1b11877a7e8b6f8ef6af9cfaaf22209",
   "services/m1_s1_evidence.py": "d500185484d621e6fc697c7311055ea90b33e21e65469be428727f470e378626",
   "services/m1_s1_witness.py": "37e04e0261b4d0de999db49bd8a7ed16a657462b3746f99facdb766f6c4e798e",
-  "services/m1_verified_coordinator.py": "f54347f34d4de9130d5b17c02ffab902af7809a428f405c9b540c935d3309667",
+  "services/m1_verified_coordinator.py": "dda8fa3e89952e1dbd4785b8d653a9817ca7cacdc883cd1751429146fbaa2d12",
   "services/m2_authorization_binding.py": "659b9292730ddcf64a1a54c51c8cff8a506f44d9f0af1e1c1bb64e59e017ba0e",
   "services/m2_execution_admission.py": "e3c6a408e38c289e026c3c030a486f9a4bce3329228d6c38563faa8c400b0778",
   "services/m2_execution_lifecycle.py": "6f81198f2e63c5dd802b70f25e21ed70524e351d0e081fbbe3abeccb562fa276",

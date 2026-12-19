@@ -27,6 +27,27 @@ credit THC, transfer THR, unlock a wallet, or expose an HTTP endpoint. Restrict
 database access to authorized operators. Take a verified backup before writing.
 A changed digest or conflicting recorded review stops the operation.
 
+## Provisional Pythia commitments
+
+After reviewing the original cycle, an authorized local operator may explicitly
+record nonspendable pending credits for ranks 2 and 3. Use the review digest:
+
+    python scripts/review_earn_awards.py --db /protected/earn.db
+    python scripts/advance_earn_awards.py --db /protected/earn.db --expected-sha256 DIGEST --operator OPERATOR_LABEL --authorize-pending-advance --approve-provisional
+
+The second command requires a protected database and explicit approval. It
+allows only the pending-receipts blocker; ties, dormant winners, an unfinished
+cycle, or changed evidence stop it. It records the exact review and ledger
+credits atomically and is idempotent. Credits are pending and cannot be spent,
+staked or cashed out. The rank 1 THR and sponsored unlock remain obligations
+awaiting their separate funded settlement. No provider receipt is marked paid.
+
+These are commitments, not verified treasury transfers. Before making any credit
+spendable, independently establish unencumbered Pythia funding, reserve it and
+implement an atomic settlement path. Never reimburse Pythia from dormant
+user balances. Reversals or changed rankings require manual review; do not
+silently overwrite the recorded commitment.
+
 Before payment, verify provider settlement and actual available treasury funds,
 fund the separate contest budget (including 1 THR and any sponsored pledge),
 verify the recipient's wallet ownership, and implement or approve the existing

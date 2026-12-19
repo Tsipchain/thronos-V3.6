@@ -1474,6 +1474,8 @@ class EarnAccountStore:
         *,
         note: str = "",
     ) -> tuple[dict[str, Any], bool]:
+        if source == "pythia_contest_advance":
+            raise EarnError("reserved_thc_source")
         try:
             amt = Decimal(str(amount)).quantize(_THC_SCALE, rounding=ROUND_DOWN)
             if amt <= 0:
@@ -1529,6 +1531,8 @@ class EarnAccountStore:
                 raise EarnError("thc_entry_not_found")
             if row["state"] == new_state:
                 return self._ledger_dict(row)
+            if row["source"] == "pythia_contest_advance":
+                raise EarnError("contest_advance_requires_funded_settlement")
             if row["state"] == "pending" and new_state in ("confirmed", "payable", "paid") and row["earn_hold_until"]:
                 raise EarnError("earn_hold_requires_server_release")
             if new_state not in _THC_TRANSITIONS[row["state"]]:

@@ -554,3 +554,78 @@ Additional loopback mTLS regression passed with ephemeral test certificates;
 
 Final OPS suite: 14 passed locally, including schema drift rejection and
 loopback mTLS. Journal and witness schema changes require separate review.
+
+## Pair A OPS-1B — boot orchestration and distributed acceptance (2026-12-18)
+
+- Base: PR #1009, `435d01e846b3ad75220e4436d87ddd6b171c35da`.
+  Separate draft integration; #1009 and earlier branches remain untouched.
+- Added signed explicit service enrollment, bounded dependency startup,
+  guarded Hyper-V Off-only start, demand-only witness task and a Windows
+  startup task provisioner. Debian uses a privileged oneshot controller and
+  existing non-root read-only monitor identity. Unit/task identities and
+  protected runtime paths are checked before starting.
+- Added pinned read-only RPC policy checks, mTLS peer high water, independent
+  signed chain anchors and operator-approved monotonic tip candidates.
+  Reorgs, missing anchors, stale checkpoints and ambiguous signing remain blocked.
+  No genesis, migration, reset, signing or broadcast occurs during startup.
+- Adapted the B3.8-B disposable harness to pinned #1009 runtime sources, with
+  interactive approval for sensitive Regtest actions. The 22 original
+  lifecycle checks are preserved; package integrity is checked separately.
+  Only redacted scenario results are emitted. Transfer material contains
+  ephemeral TLS credentials and must remain off GitHub.
+- Local Linux regression: 510 passed, 27 subtests passed. Hosted results
+  are recorded on the draft PR. Packages are deterministic source overlays.
+- Remaining gates: independent review of service mappings, protected paths,
+  read-only RPC allowlists and mTLS enrollment; independent external high-water
+  custody; Windows PowerShell 5.1 and Windows/Linux hosted CI; disposable
+  two-host B3.8-B acceptance on this exact revision; independently authorized
+  cold boot/reboot verification. No physical-host acceptance or deployment
+  is claimed. Production financial flags remain OFF.
+
+## Pair A OPS-1B-R1 — disposable interactive reliability (2026-12-18)
+
+- Based on Draft PR #1010 at `208b109b416e126eef90093b084728d59e7e9c59`.
+- Physical operator evidence reached authenticated private mTLS, Debian local
+  wallet setup, Windows governance approvals and disposable UTXO funding;
+  client timeout and subsequent HTTP rejection blocked completion. The exact
+  earlier rejection is unknown because the original log redacted its category.
+- R1 streams bounded authenticated control heartbeats during manual approvals,
+  consumes registration before mutation, cancels on disconnect/rejection/abort
+  and prevents retry of a partial session. Fixed-vocabulary diagnostics do not
+  include exception text or payloads. Disposable workers honor cancellation.
+- Grant timestamps follow confirmations; evidence/grant/lease deadlines are not
+  extended. All individual approvals and 22 lifecycle scenarios remain required.
+  New matching R1 offline packages and a fresh R1 session are required.
+- Synthetic delayed-response, duplicate, cancellation, deadline and real loopback
+  TLS disconnect tests are included in the Windows/Ubuntu OPS regression.
+  Hosted results and package hashes must be verified against the final head.
+- Physical two-host R1 acceptance and separately authorized cold boot/reboot
+  remain pending. No live host changes, production flag enablement, merge,
+  signing or broadcast outside the isolated disposable Regtest harness.
+
+
+### OPS-1B-R2 — disposable ticket observer fix (2026-12-19)
+
+- R1 Draft PR #1010 head `b7cec7345e190ae3d9d4b9e139e5a93616c7ef41`: Windows/Ubuntu CI passed; physical acceptance reached funded UTXO and Debian journal genesis, then rejected the ticket. Both hosts reported disposable cleanup.
+- Source audit found a reproducible omission of read-only `scantxoutset` in the disposable RPC allowlist; R2 restores that method and adds an observer/adapter regression plus fixed observer/proposal diagnostic substages.
+- No production flags, operational services, wallet/database state, authorization policies, 120-second grant boundary or 22-scenario inventory changed. R2 requires fresh CI and physical acceptance; cold boot and security review remain pending.
+- A wallet-disabled, network-disabled Bitcoin Core 31.0 Regtest observer check
+  exercises the actual LocalRPC and reserve scan on a temporary chain. Ubuntu
+  CI verifies the pinned release archive before running it. This check is not
+  physical Pair A acceptance; no transaction is signed or broadcast.
+
+### OPS-1B-R3 — proposal to durable ACK diagnostics (2026-12-19)
+
+- Base R2 `2e5d958cadc24ba0800165597b0cd40fee9e14a2` reached real funding,
+  independent verification and execution witness genesis on Pair A. Its
+  proposal returned `M1_V3_RECOVERY_REQUIRED`; the original exception was
+  not retained. The physical root cause remains unconfirmed.
+- R3 adds fixed phase/reason/transport diagnostics and a single reconnect
+  for a reset on a read-only checkpoint GET. It preserves exact outbox replay,
+  receipt checks, checkpoint comparisons, TLS pins and fail-closed writes.
+- Added isolated Core 31.0, mTLS and SQLite proposal-to-durable-ACK checks
+  to Windows and Ubuntu CI, plus redaction and read retry tests. Local Linux
+  passed 38 OPS tests and 483 preserved regression tests (27 subtests).
+- The 22 scenarios, manual approvals, 60-second evidence TTL and 120-second
+  grant are unchanged. Physical R3 acceptance and independent root-cause
+  confirmation remain pending. No operational state or financial flags changed.

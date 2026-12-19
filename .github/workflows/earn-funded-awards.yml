@@ -12,6 +12,8 @@ permissions:
   contents: read
 jobs:
   regression:
+    env:
+      PYTHONUTF8: '1'
     strategy:
       fail-fast: false
       matrix:

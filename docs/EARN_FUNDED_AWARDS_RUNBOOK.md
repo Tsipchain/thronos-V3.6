@@ -1,0 +1,117 @@
+# Original Earn leaderboard: funded settlement
+
+The original cycle ends on 2026-12-05 at Athens midnight (exclusive).
+Rank 1 receives 1 THR and, if not already linked, a sponsored 10,025 THC
+wallet pledge. Ranks 2 and 3 receive 5,000 THC each. The pledge uses the
+existing 50% locked / 50% burn-eligible policy; no winner balance is charged.
+
+## Trust and prerequisites
+
+Work on an authorized, protected master-node operator console. Back up the Earn
+database and verify the master data directory first. Never upload the database,
+wallets, provider receipts, or private credentials to CI. The tool opens existing
+databases only. It does not sign, send THR, create wallet keys, clear provider
+receipts or enable flags.
+
+The treasury custodian must independently reconcile actual received funding,
+outstanding user claims, other reservations, fees and pool obligations, then
+allocate unencumbered Pythia funds to this campaign. Provider postbacks and
+leaderboard scores alone are **not** proof of received funds. The attestation
+must come from that independent custodian; do not generate one from a score
+or from a gross wallet balance. If no such custodian or funded platform Earn
+account exists, stop. The current repository does not establish either one.
+
+Configure these values through protected operator configuration:
+
+- `EARN_PYTHIA_TREASURY_EARN_ID`: the dedicated platform Earn account,
+  linked by verified wallet proof to the configured Pythia system wallet.
+- `PYTHIA_SYSTEM_THR_ADDRESS`: same wallet used by the master server.
+- `EARN_TREASURY_ATTESTOR_ED25519_PUBKEY`: independently pinned custodian
+  public key, 32 bytes encoded as hex. Protect configuration from application
+  users. Never put a private key or passphrase in the tool.
+- Match the master's `NODE_ROLE` and `USE_SQLITE_LEDGER` settings. With
+  SQLite enabled (the master default), the tool reads `ledger.sqlite3`,
+  not the possibly stale `ledger.json`.
+
+The custodian supplies a JSON envelope with `payload` and a hex
+`signature`. Sign the ASCII bytes of Python
+`json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True)`
+with Ed25519. The payload has exactly these fields:
+
+| Field | Meaning |
+|---|---|
+| domain | `thronos/earn/treasury-allocation/v1` |
+| campaign_id | `earn-beta-2026-11-05` |
+| allocation_id | Unique custodian reservation ID, never reused |
+| treasury_id, treasury_wallet | Pinned platform account and wallet |
+| thc_available, thr_available | Decimal strings, allocated amounts, at most six fractional digits |
+| evidence_sha256 | SHA256 of the independently reconciled allocation evidence |
+| issued_at, expires_at | UTC Unix seconds; validity at most 900 seconds |
+
+The custodian must keep the allocation reserved until reconciled, including
+across restarts and attestation renewals. A renewed attestation must retain
+the allocation ID and evidence hash. Do not treat the tool's gross THR balance
+check as proof that funds are unencumbered. Operator approval explicitly
+acknowledges the independent reconciliation.
+
+## Dry run and approval
+
+Replace paths with existing protected locations. Commands below use a shell
+variable only for paths; no credentials belong in arguments or shell history.
+
+    python scripts/settle_earn_funded_awards.py --db /protected/earn_center.db --data-dir /protected/data --funding-attestation /protected/allocation.json review
+
+Review the blockers, exact ranking, funding and recipient mapping. Use
+`--show-plan` before `review` only on a private terminal to inspect identities.
+Pending provider receipts, ties, dormant winners, unverified treasury identity,
+insufficient funds or expired attestations stop settlement. Resolve disputes
+through the existing provider and accounting processes; never clear receipts
+by hand. A changed review or funding proof requires a new approval.
+
+After independent operator review, use the exact returned SHA256:
+
+    python scripts/settle_earn_funded_awards.py --db /protected/earn_center.db --data-dir /protected/data --funding-attestation /protected/allocation.json settle-thc --expected-sha256 REVIEW_SHA256 --operator OPERATOR_LABEL --confirm-unencumbered-thr
+
+This atomically debits the dedicated treasury's cleared THC ledger, promotes
+the two contest credits, reserves any sponsored pledge and records receipts.
+It never changes provider status or debits a winner. Retrying the same approval
+does not pay again. Any error rolls back the SQLite transaction. Existing
+pending advances are reused only when their evidence and amounts match.
+
+If sponsorship is needed, the winner creates their own wallet and completes
+the existing signed wallet-link challenge using the reserved sponsorship.
+The existing wallet unlock feature gate must already be approved and enabled
+by the operator; this change does not enable it. The PWA displays sponsorship
+in the existing biometric approval. The beneficiary never supplies a private key.
+
+## THR handoff and reconciliation
+
+THR and Earn use separate stores. The tool does not send THR. After the wallet
+is verified and any sponsorship completed, inspect the exact recipient:
+
+    python scripts/settle_earn_funded_awards.py --db /protected/earn_center.db --data-dir /protected/data --show-plan prepare-thr
+    python scripts/settle_earn_funded_awards.py --db /protected/earn_center.db --data-dir /protected/data --funding-attestation /protected/allocation.json claim-thr --expected-sha256 CLAIM_SHA256 --operator OPERATOR_LABEL --confirm-unencumbered-thr
+
+Only a new durable claim authorizes the operator to arrange **one** transfer
+through the existing authorized wallet workflow. Check the recipient, fee and
+current unencumbered reserve independently. A repeated claim returns
+`new_claim: false`; never resend on timeout or a lost response. If interrupted,
+inspect the authoritative chain and wallet records first. If no transfer can
+be established, stop for independent adjudication; there is no automatic reset.
+
+After the existing workflow confirms the transfer, inspect and record its ID:
+
+    python scripts/settle_earn_funded_awards.py --db /protected/earn_center.db --data-dir /protected/data inspect-thr --tx-id TX_ID
+    python scripts/settle_earn_funded_awards.py --db /protected/earn_center.db --data-dir /protected/data record-thr --tx-id TX_ID --expected-sha256 RECEIPT_SHA256 --operator OPERATOR_LABEL
+    python scripts/settle_earn_funded_awards.py --db /protected/earn_center.db --data-dir /protected/data status
+
+The receipt checks the master chain's unique confirmed transfer, sender,
+recipient, amount and claim time. Repeated recording is idempotent. Verify
+the chain independently if there is any ambiguity. Store receipts in protected
+audit storage. The new season remains blocked until all three awards and any
+sponsored wallet are verified. The existing season scheduler can then schedule
+a future 30-day window; it does not mint NFTs or initiate payouts.
+
+Provider reversals, treasury insolvency, changed evidence or a conflicting
+recipient block activation. Preserve the journal and obtain independent
+adjudication. Do not delete receipts, reset claims or edit balances to retry.

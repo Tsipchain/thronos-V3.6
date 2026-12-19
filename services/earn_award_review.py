@@ -104,6 +104,10 @@ def record(con: sqlite3.Connection, now: int, expected_sha256: str, operator: st
         operator_label TEXT NOT NULL, recorded_at INTEGER NOT NULL,
         status TEXT NOT NULL CHECK(status = 'awaiting_funding')
     )""")
+    for action in ("UPDATE", "DELETE"):
+        con.execute(f"""CREATE TRIGGER IF NOT EXISTS earn_award_reviews_no_{action.lower()}
+            BEFORE {action} ON earn_award_reviews
+            BEGIN SELECT RAISE(ABORT,'immutable_award_review'); END""")
     prior = con.execute("SELECT sha256 FROM earn_award_reviews WHERE campaign_id=?",
                         (_LEADERBOARD_CAMPAIGN,)).fetchone()
     if prior:

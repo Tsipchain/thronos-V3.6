@@ -8075,3 +8075,81 @@ def register_earn_account_routes(
         from services.gym_earn_offers import offer_registrations
         return jsonify(ok=True, registrations=offer_registrations(store, offer_id=offer_id))
 
+    # ── Gap 1: Gym Publisher Activation ──────────────────────────────
+
+    @app.post("/api/earn/offers/activate-publisher")
+    def earn_activate_gym_publisher():
+        user, _ = _current_user()
+        if not user:
+            return jsonify(ok=False, error="auth_required"), 401
+        data = request.get_json(silent=True) or {}
+        tenant_id = str(data.get("tenant_id", "")).strip()
+        gym_name = str(data.get("gym_name", "")).strip()
+        if not tenant_id or not gym_name:
+            return jsonify(ok=False, error="missing_tenant_id_or_gym_name"), 400
+        try:
+            from services.gym_earn_offers import activate_gym_publisher
+            result = activate_gym_publisher(
+                store, user["earn_user_id"], tenant_id, gym_name,
+            )
+            return jsonify(ok=True, publisher=result)
+        except Exception as exc:
+            return jsonify(ok=False, error=str(exc)), 400
+
+    @app.get("/api/earn/offers/my/publisher")
+    def earn_my_gym_publisher():
+        user, _ = _current_user()
+        if not user:
+            return jsonify(ok=False, error="auth_required"), 401
+        pubs = store.publisher_get(user["earn_user_id"])
+        gym_pubs = [p for p in pubs if p.get("provider") == "thronos_gym"]
+        return jsonify(ok=True, publishers=gym_pubs)
+
+    # ── Gap 3: Ad-View Reward Claiming ───────────────────────────────
+
+    @app.post("/api/earn/ads/view-reward")
+    def earn_ad_view_reward():
+        user, _ = _current_user()
+        if not user:
+            return jsonify(ok=False, error="auth_required"), 401
+        data = request.get_json(silent=True) or {}
+        event_id = str(data.get("event_id", "")).strip()
+        campaign_id = str(data.get("campaign_id", "")).strip()
+        ad_charge = str(data.get("ad_charge", "0")).strip()
+        if not event_id or not campaign_id:
+            return jsonify(ok=False, error="missing_event_or_campaign"), 400
+        try:
+            from services.gym_earn_offers import credit_ad_view_reward
+            result = credit_ad_view_reward(
+                store, user["earn_user_id"], event_id, campaign_id, ad_charge,
+            )
+            if result is None:
+                return jsonify(ok=True, reward=None, reason="not_eligible")
+            return jsonify(ok=True, reward=result)
+        except Exception as exc:
+            return jsonify(ok=False, error=str(exc)), 400
+
+    @app.get("/api/earn/ads/my-view-rewards")
+    def earn_my_ad_view_rewards():
+        user, _ = _current_user()
+        if not user:
+            return jsonify(ok=False, error="auth_required"), 401
+        from services.gym_earn_offers import user_ad_view_rewards
+        return jsonify(ok=True, **user_ad_view_rewards(store, user["earn_user_id"]))
+
+    # ── Gap 4: Advertiser Campaign Dashboard ─────────────────────────
+
+    @app.get("/api/earn/ads/campaign/<campaign_id>/dashboard")
+    def earn_campaign_dashboard(campaign_id):
+        user, _ = _current_user()
+        if not user:
+            return jsonify(ok=False, error="auth_required"), 401
+        try:
+            from services.gym_earn_offers import advertiser_campaign_dashboard
+            result = advertiser_campaign_dashboard(
+                store, campaign_id, user["earn_user_id"],
+            )
+            return jsonify(ok=True, dashboard=result)
+        except (ValueError, Exception) as exc:
+            return jsonify(ok=False, error=str(exc)), 400
+

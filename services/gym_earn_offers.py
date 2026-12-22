@@ -5,14 +5,20 @@ Registers T2E gym subscriptions as Earn partner offers:
 - Gyms: 100 EUR/month → Organization features + ad package
 
 Offers are stored in the Earn DB and shown in the Earn marketplace.
+Gym publishers serve ads to their members; subscribers earn THC for views.
 """
 from __future__ import annotations
 
+import os
 import secrets
 import sqlite3
 import time
 from decimal import Decimal
 from typing import Any
+
+_THC_SCALE = Decimal("0.000001")
+_AD_VIEW_REWARD_RATE = Decimal(os.environ.get("GYM_AD_VIEW_REWARD_RATE", "0.10"))
+_GYM_PUBLISHER_PROVIDER = "thronos_gym"
 
 _OFFER_PLANS = {
     "athlete_basic": {
@@ -109,6 +115,224 @@ def list_offers(store: Any, *, active_only: bool = True) -> list[dict[str, Any]]
             f"SELECT * FROM gym_earn_offers {clause} ORDER BY featured DESC, plan_code",
         ).fetchall()
         return [dict(r) for r in rows]
+    finally:
+        con.close()
+
+
+# ── Gap 1: Gym as Ad Publisher ──────────────────────────────────────
+
+def activate_gym_publisher(
+    store: Any, earn_user_id: str, tenant_id: str, gym_name: str,
+) -> dict[str, Any]:
+    publisher_secret = secrets.token_hex(32)
+    now = int(time.time())
+    with store._tx() as con:
+        existing = con.execute(
+            "SELECT publisher_id, status FROM earn_publishers WHERE earn_user_id=? AND provider=?",
+            (earn_user_id, _GYM_PUBLISHER_PROVIDER),
+        ).fetchone()
+        if existing:
+            return {
+                "publisher_id": existing["publisher_id"],
+                "status": existing["status"],
+                "idempotent": True,
+            }
+        publisher_id = "pub_" + secrets.token_urlsafe(18)
+        con.execute(
+            """INSERT INTO earn_publishers
+               (publisher_id, earn_user_id, provider, provider_pub_id, label,
+                postback_secret, status, approved_at, created_at)
+               VALUES (?,?,?,?,?,?,?,?,?)""",
+            (publisher_id, earn_user_id, _GYM_PUBLISHER_PROVIDER,
+             tenant_id, gym_name, publisher_secret, "active", now, now),
+        )
+        for placement_type in ("gym_app", "gym_screen"):
+            placement_id = "plc_" + secrets.token_urlsafe(18)
+            con.execute(
+                """INSERT INTO earn_publisher_placements
+                   (placement_id, publisher_id, placement_type, status, created_at)
+                   VALUES (?,?,?,?,?)""",
+                (placement_id, publisher_id, placement_type, "active", now),
+            )
+    return {
+        "publisher_id": publisher_id,
+        "postback_secret": publisher_secret,
+        "placements": ["gym_app", "gym_screen"],
+        "status": "active",
+    }
+
+
+# ── Gap 3: Athlete Ad-View THC Rewards ──────────────────────────────
+
+def _ensure_ad_view_rewards_table(store: Any) -> None:
+    with store._tx() as con:
+        con.execute("""
+            CREATE TABLE IF NOT EXISTS gym_ad_view_rewards (
+                reward_id TEXT PRIMARY KEY,
+                earn_user_id TEXT NOT NULL,
+                event_id TEXT NOT NULL UNIQUE,
+                campaign_id TEXT NOT NULL,
+                thc_amount TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'pending',
+                created_at INTEGER NOT NULL
+            )
+        """)
+        con.execute("""
+            CREATE INDEX IF NOT EXISTS idx_gym_ad_view_rewards_user
+                ON gym_ad_view_rewards(earn_user_id)
+        """)
+
+
+def credit_ad_view_reward(
+    store: Any, earn_user_id: str, event_id: str,
+    campaign_id: str, ad_charge: str,
+) -> dict[str, Any] | None:
+    _ensure_ad_view_rewards_table(store)
+    charge = Decimal(ad_charge)
+    if charge <= 0:
+        return None
+    reward = (charge * _AD_VIEW_REWARD_RATE).quantize(_THC_SCALE)
+    if reward <= 0:
+        return None
+    now = int(time.time())
+    reward_id = "advr_" + secrets.token_hex(8)
+    with store._tx() as con:
+        existing = con.execute(
+            "SELECT reward_id, thc_amount FROM gym_ad_view_rewards WHERE event_id=?",
+            (event_id,),
+        ).fetchone()
+        if existing:
+            return {"reward_id": existing["reward_id"],
+                    "thc_amount": existing["thc_amount"], "idempotent": True}
+        has_account = con.execute(
+            "SELECT 1 FROM earn_accounts WHERE earn_user_id=?",
+            (earn_user_id,),
+        ).fetchone()
+        if not has_account:
+            return None
+        con.execute(
+            """INSERT INTO gym_ad_view_rewards
+               (reward_id, earn_user_id, event_id, campaign_id,
+                thc_amount, status, created_at)
+               VALUES (?,?,?,?,?,?,?)""",
+            (reward_id, earn_user_id, event_id, campaign_id,
+             str(reward), "pending", now),
+        )
+    return {
+        "reward_id": reward_id,
+        "earn_user_id": earn_user_id,
+        "thc_amount": str(reward),
+        "status": "pending",
+    }
+
+
+def user_ad_view_rewards(
+    store: Any, earn_user_id: str,
+) -> dict[str, Any]:
+    _ensure_ad_view_rewards_table(store)
+    con = _read_con(store)
+    try:
+        rows = con.execute(
+            """SELECT * FROM gym_ad_view_rewards
+               WHERE earn_user_id=? ORDER BY created_at DESC LIMIT 50""",
+            (earn_user_id,),
+        ).fetchall()
+        total = con.execute(
+            "SELECT SUM(CAST(thc_amount AS REAL)) AS total FROM gym_ad_view_rewards WHERE earn_user_id=?",
+            (earn_user_id,),
+        ).fetchone()
+        return {
+            "rewards": [dict(r) for r in rows],
+            "total_thc": str(Decimal(str(total["total"] or 0)).quantize(_THC_SCALE)),
+        }
+    finally:
+        con.close()
+
+
+# ── Gap 4: Advertiser Campaign Dashboard ────────────────────────────
+
+def advertiser_campaign_dashboard(
+    store: Any, campaign_id: str, advertiser_id: str,
+) -> dict[str, Any]:
+    con = _read_con(store)
+    try:
+        camp = con.execute(
+            "SELECT * FROM earn_ad_campaigns WHERE campaign_id=? AND advertiser_id=?",
+            (campaign_id, advertiser_id),
+        ).fetchone()
+        if not camp:
+            raise ValueError("campaign_not_found")
+        camp = dict(camp)
+
+        creatives = con.execute(
+            "SELECT creative_id, title, status, reject_reason FROM earn_ad_creatives WHERE campaign_id=?",
+            (campaign_id,),
+        ).fetchall()
+
+        escrow_rows = con.execute(
+            "SELECT action, amount FROM earn_ad_escrow WHERE campaign_id=?",
+            (campaign_id,),
+        ).fetchall()
+        escrow_balance = Decimal("0")
+        for r in escrow_rows:
+            amt = Decimal(r["amount"]).quantize(_THC_SCALE)
+            if r["action"] == "deposit":
+                escrow_balance += amt
+            else:
+                escrow_balance -= amt
+
+        total_budget = Decimal(camp["total_budget"])
+        spent = Decimal(camp["spent"])
+        remaining = max(Decimal("0"), total_budget - spent).quantize(_THC_SCALE)
+
+        has_approved_creative = any(
+            dict(c)["status"] == "approved" for c in creatives
+        )
+
+        status = camp["status"]
+        if status == "draft":
+            next_action = "Submit campaign for policy review"
+        elif status == "policy_check":
+            next_action = "Awaiting automated policy check"
+        elif status == "manual_review":
+            next_action = "Awaiting admin review — you can pre-fund with THC now"
+        elif status == "funding_required":
+            if not has_approved_creative:
+                next_action = "Add an approved creative to your campaign"
+            elif escrow_balance < remaining:
+                next_action = f"Fund {remaining - escrow_balance} THC to activate"
+            else:
+                next_action = "Campaign should activate shortly"
+        elif status == "approved":
+            next_action = "Campaign approved — funding will start delivery"
+        elif status == "active":
+            next_action = "Campaign is live and delivering ads"
+        elif status == "paused":
+            next_action = "Resume campaign when ready"
+        elif status == "rejected":
+            next_action = f"Rejected: {camp.get('reject_reason', 'policy violation')}"
+        else:
+            next_action = "Campaign completed"
+
+        return {
+            "campaign_id": campaign_id,
+            "name": camp["name"],
+            "status": status,
+            "campaign_type": camp["campaign_type"],
+            "bid_amount": camp["bid_amount"],
+            "total_budget": str(total_budget.quantize(_THC_SCALE)),
+            "spent": str(spent.quantize(_THC_SCALE)),
+            "remaining": str(remaining),
+            "escrow_balance": str(escrow_balance.quantize(_THC_SCALE)),
+            "impressions": camp["impressions"],
+            "clicks": camp["clicks"],
+            "creatives": [dict(c) for c in creatives],
+            "has_approved_creative": has_approved_creative,
+            "policy_status": camp.get("policy_status"),
+            "next_action": next_action,
+            "starts_at": camp.get("starts_at"),
+            "ends_at": camp.get("ends_at"),
+        }
     finally:
         con.close()
 

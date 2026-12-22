@@ -6937,3 +6937,112 @@ def register_earn_account_routes(
             return jsonify(ok=False, error=str(exc)), 400
         return jsonify(ok=True, **report)
 
+    # ── Pythia Earn Funding & Distribution (Admin) ───────────────────
+
+    @app.post("/api/admin/pythia/fund-earn")
+    def admin_pythia_fund_earn():
+        ok, code, err = _earn_admin_authorized()
+        if not ok:
+            return jsonify(ok=False, error=err), code
+        data = request.get_json(silent=True) or {}
+        pythia_addr = str(data.get("pythia_address", "")).strip()
+        thr_amount = str(data.get("thr_amount", "")).strip()
+        funding_ref = data.get("funding_ref")
+        pool_id = str(data.get("pool_id", "bsc-usdt")).strip()
+        operator = str(data.get("operator", "admin")).strip()
+        if not pythia_addr or not thr_amount:
+            return jsonify(ok=False, error="missing_fields"), 400
+        try:
+            from services.pythia_earn_funding import fund_earn_treasury, FundingError
+            result = fund_earn_treasury(
+                store, pythia_addr, thr_amount,
+                funding_ref=funding_ref, pool_id=pool_id, operator=operator,
+            )
+            return jsonify(ok=True, **result)
+        except (FundingError, ValueError) as exc:
+            return jsonify(ok=False, error=str(exc)), 400
+
+    @app.post("/api/admin/pythia/distribute-thc")
+    def admin_pythia_distribute_thc():
+        ok, code, err = _earn_admin_authorized()
+        if not ok:
+            return jsonify(ok=False, error=err), code
+        data = request.get_json(silent=True) or {}
+        earn_user_id = str(data.get("earn_user_id", "")).strip()
+        thc_amount = str(data.get("thc_amount", "")).strip()
+        reason = str(data.get("reason", "")).strip()
+        dist_ref = data.get("dist_ref")
+        source_funding_id = data.get("source_funding_id")
+        if not earn_user_id or not thc_amount or not reason:
+            return jsonify(ok=False, error="missing_fields"), 400
+        try:
+            from services.pythia_earn_funding import distribute_thc, FundingError
+            result = distribute_thc(
+                store, earn_user_id, thc_amount, reason,
+                dist_ref=dist_ref, source_funding_id=source_funding_id,
+            )
+            return jsonify(ok=True, **result)
+        except (FundingError, ValueError) as exc:
+            return jsonify(ok=False, error=str(exc)), 400
+
+    @app.post("/api/admin/pythia/distribute-batch")
+    def admin_pythia_distribute_batch():
+        ok, code, err = _earn_admin_authorized()
+        if not ok:
+            return jsonify(ok=False, error=err), code
+        data = request.get_json(silent=True) or {}
+        items = data.get("distributions", [])
+        if not items or not isinstance(items, list):
+            return jsonify(ok=False, error="missing_distributions"), 400
+        try:
+            from services.pythia_earn_funding import batch_distribute, FundingError
+            result = batch_distribute(store, items)
+            return jsonify(ok=True, **result)
+        except (FundingError, ValueError) as exc:
+            return jsonify(ok=False, error=str(exc)), 400
+
+    @app.get("/api/admin/pythia/earn-status")
+    def admin_pythia_earn_status():
+        ok, code, err = _earn_admin_authorized()
+        if not ok:
+            return jsonify(ok=False, error=err), code
+        try:
+            from services.pythia_earn_funding import funding_status
+            status = funding_status(store)
+            return jsonify(ok=True, **status)
+        except Exception as exc:
+            return jsonify(ok=False, error=str(exc)), 500
+
+    @app.post("/api/admin/pythia/btc-inflow")
+    def admin_pythia_btc_inflow():
+        ok, code, err = _earn_admin_authorized()
+        if not ok:
+            return jsonify(ok=False, error=err), code
+        data = request.get_json(silent=True) or {}
+        source = str(data.get("source", "node_observer")).strip()
+        try:
+            from services.pythia_earn_funding import record_btc_inflow
+            result = record_btc_inflow(
+                store,
+                block_height=data.get("block_height"),
+                tip_hash=data.get("tip_hash"),
+                source=source,
+                raw_data=data,
+            )
+            return jsonify(ok=True, **result)
+        except Exception as exc:
+            return jsonify(ok=False, error=str(exc)), 400
+
+    @app.get("/api/admin/pythia/btc-inflows")
+    def admin_pythia_btc_inflows():
+        ok, code, err = _earn_admin_authorized()
+        if not ok:
+            return jsonify(ok=False, error=err), code
+        limit = min(int(request.args.get("limit", "50")), 200)
+        try:
+            from services.pythia_earn_funding import btc_inflow_summary
+            result = btc_inflow_summary(store, limit)
+            return jsonify(ok=True, **result)
+        except Exception as exc:
+            return jsonify(ok=False, error=str(exc)), 500
+

@@ -7046,3 +7046,80 @@ def register_earn_account_routes(
         except Exception as exc:
             return jsonify(ok=False, error=str(exc)), 500
 
+    # ── T2E → Earn settlement routes ──────────────────────────────
+
+    @app.post("/api/admin/t2e/settle")
+    def admin_t2e_settle():
+        ok, code, err = _earn_admin_authorized()
+        if not ok:
+            return jsonify(ok=False, error=err), code
+        data = request.get_json(silent=True) or {}
+        earn_user_id = str(data.get("earn_user_id", "")).strip()
+        earn_user_ref = str(data.get("earn_user_ref", "")).strip()
+        receipts = data.get("receipts")
+        export_secret = str(data.get("export_secret", "")).strip()
+        dry_run = bool(data.get("dry_run", False))
+        if not earn_user_id or not earn_user_ref:
+            return jsonify(ok=False, error="earn_user_id_and_ref_required"), 400
+        if not receipts or not isinstance(receipts, list):
+            return jsonify(ok=False, error="receipts_required"), 400
+        if not export_secret:
+            return jsonify(ok=False, error="export_secret_required"), 400
+        try:
+            from services.t2e_earn_connector import settle_eligibility
+            result = settle_eligibility(
+                store, earn_user_id, earn_user_ref, receipts,
+                export_secret, dry_run=dry_run,
+            )
+            return jsonify(ok=True, **result)
+        except Exception as exc:
+            return jsonify(ok=False, error=str(exc)), 400
+
+    @app.post("/api/admin/t2e/fetch-and-settle")
+    def admin_t2e_fetch_settle():
+        ok, code, err = _earn_admin_authorized()
+        if not ok:
+            return jsonify(ok=False, error=err), code
+        data = request.get_json(silent=True) or {}
+        earn_user_id = str(data.get("earn_user_id", "")).strip()
+        earn_user_ref = str(data.get("earn_user_ref", "")).strip()
+        dry_run = bool(data.get("dry_run", False))
+        if not earn_user_id or not earn_user_ref:
+            return jsonify(ok=False, error="earn_user_id_and_ref_required"), 400
+        try:
+            from services.t2e_earn_connector import fetch_and_settle
+            result = fetch_and_settle(
+                store, earn_user_id, earn_user_ref,
+                t2e_base_url=data.get("t2e_base_url"),
+                export_secret=data.get("export_secret"),
+                dry_run=dry_run,
+            )
+            return jsonify(ok=True, **result)
+        except Exception as exc:
+            return jsonify(ok=False, error=str(exc)), 400
+
+    @app.get("/api/admin/t2e/settlements")
+    def admin_t2e_settlements():
+        ok, code, err = _earn_admin_authorized()
+        if not ok:
+            return jsonify(ok=False, error=err), code
+        user_filter = request.args.get("earn_user_id", "").strip() or None
+        limit = min(int(request.args.get("limit", "50")), 500)
+        try:
+            from services.t2e_earn_connector import settlement_history
+            rows = settlement_history(store, user_filter, limit)
+            return jsonify(ok=True, settlements=rows)
+        except Exception as exc:
+            return jsonify(ok=False, error=str(exc)), 500
+
+    @app.get("/api/admin/t2e/summary")
+    def admin_t2e_summary():
+        ok, code, err = _earn_admin_authorized()
+        if not ok:
+            return jsonify(ok=False, error=err), code
+        try:
+            from services.t2e_earn_connector import settlement_summary
+            return jsonify(ok=True, **settlement_summary(store))
+        except Exception as exc:
+            return jsonify(ok=False, error=str(exc)), 500
+

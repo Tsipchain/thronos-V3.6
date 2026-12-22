@@ -7826,3 +7826,330 @@ def register_earn_account_routes(
             return jsonify(ok=False, error=str(exc)), 400
         return jsonify(ok=True, **report)
 
+    # ── Pythia Earn Funding & Distribution (Admin) ───────────────────
+
+    @app.post("/api/admin/pythia/fund-earn")
+    def admin_pythia_fund_earn():
+        ok, code, err = _earn_admin_authorized()
+        if not ok:
+            return jsonify(ok=False, error=err), code
+        data = request.get_json(silent=True) or {}
+        pythia_addr = str(data.get("pythia_address", "")).strip()
+        thr_amount = str(data.get("thr_amount", "")).strip()
+        funding_ref = data.get("funding_ref")
+        pool_id = str(data.get("pool_id", "bsc-usdt")).strip()
+        operator = str(data.get("operator", "admin")).strip()
+        if not pythia_addr or not thr_amount:
+            return jsonify(ok=False, error="missing_fields"), 400
+        try:
+            from services.pythia_earn_funding import fund_earn_treasury, FundingError
+            result = fund_earn_treasury(
+                store, pythia_addr, thr_amount,
+                funding_ref=funding_ref, pool_id=pool_id, operator=operator,
+            )
+            return jsonify(ok=True, **result)
+        except (FundingError, ValueError) as exc:
+            return jsonify(ok=False, error=str(exc)), 400
+
+    @app.post("/api/admin/pythia/distribute-thc")
+    def admin_pythia_distribute_thc():
+        ok, code, err = _earn_admin_authorized()
+        if not ok:
+            return jsonify(ok=False, error=err), code
+        data = request.get_json(silent=True) or {}
+        earn_user_id = str(data.get("earn_user_id", "")).strip()
+        thc_amount = str(data.get("thc_amount", "")).strip()
+        reason = str(data.get("reason", "")).strip()
+        dist_ref = data.get("dist_ref")
+        source_funding_id = data.get("source_funding_id")
+        if not earn_user_id or not thc_amount or not reason:
+            return jsonify(ok=False, error="missing_fields"), 400
+        try:
+            from services.pythia_earn_funding import distribute_thc, FundingError
+            result = distribute_thc(
+                store, earn_user_id, thc_amount, reason,
+                dist_ref=dist_ref, source_funding_id=source_funding_id,
+            )
+            return jsonify(ok=True, **result)
+        except (FundingError, ValueError) as exc:
+            return jsonify(ok=False, error=str(exc)), 400
+
+    @app.post("/api/admin/pythia/distribute-batch")
+    def admin_pythia_distribute_batch():
+        ok, code, err = _earn_admin_authorized()
+        if not ok:
+            return jsonify(ok=False, error=err), code
+        data = request.get_json(silent=True) or {}
+        items = data.get("distributions", [])
+        if not items or not isinstance(items, list):
+            return jsonify(ok=False, error="missing_distributions"), 400
+        try:
+            from services.pythia_earn_funding import batch_distribute, FundingError
+            result = batch_distribute(store, items)
+            return jsonify(ok=True, **result)
+        except (FundingError, ValueError) as exc:
+            return jsonify(ok=False, error=str(exc)), 400
+
+    @app.get("/api/admin/pythia/earn-status")
+    def admin_pythia_earn_status():
+        ok, code, err = _earn_admin_authorized()
+        if not ok:
+            return jsonify(ok=False, error=err), code
+        try:
+            from services.pythia_earn_funding import funding_status
+            status = funding_status(store)
+            return jsonify(ok=True, **status)
+        except Exception as exc:
+            return jsonify(ok=False, error=str(exc)), 500
+
+    @app.post("/api/admin/pythia/btc-inflow")
+    def admin_pythia_btc_inflow():
+        ok, code, err = _earn_admin_authorized()
+        if not ok:
+            return jsonify(ok=False, error=err), code
+        data = request.get_json(silent=True) or {}
+        source = str(data.get("source", "node_observer")).strip()
+        try:
+            from services.pythia_earn_funding import record_btc_inflow
+            result = record_btc_inflow(
+                store,
+                block_height=data.get("block_height"),
+                tip_hash=data.get("tip_hash"),
+                source=source,
+                raw_data=data,
+            )
+            return jsonify(ok=True, **result)
+        except Exception as exc:
+            return jsonify(ok=False, error=str(exc)), 400
+
+    @app.get("/api/admin/pythia/btc-inflows")
+    def admin_pythia_btc_inflows():
+        ok, code, err = _earn_admin_authorized()
+        if not ok:
+            return jsonify(ok=False, error=err), code
+        limit = min(int(request.args.get("limit", "50")), 200)
+        try:
+            from services.pythia_earn_funding import btc_inflow_summary
+            result = btc_inflow_summary(store, limit)
+            return jsonify(ok=True, **result)
+        except Exception as exc:
+            return jsonify(ok=False, error=str(exc)), 500
+
+    # ── T2E → Earn settlement routes ──────────────────────────────
+
+    @app.post("/api/admin/t2e/settle")
+    def admin_t2e_settle():
+        ok, code, err = _earn_admin_authorized()
+        if not ok:
+            return jsonify(ok=False, error=err), code
+        data = request.get_json(silent=True) or {}
+        earn_user_id = str(data.get("earn_user_id", "")).strip()
+        earn_user_ref = str(data.get("earn_user_ref", "")).strip()
+        receipts = data.get("receipts")
+        export_secret = str(data.get("export_secret", "")).strip()
+        dry_run = bool(data.get("dry_run", False))
+        if not earn_user_id or not earn_user_ref:
+            return jsonify(ok=False, error="earn_user_id_and_ref_required"), 400
+        if not receipts or not isinstance(receipts, list):
+            return jsonify(ok=False, error="receipts_required"), 400
+        if not export_secret:
+            return jsonify(ok=False, error="export_secret_required"), 400
+        try:
+            from services.t2e_earn_connector import settle_eligibility
+            result = settle_eligibility(
+                store, earn_user_id, earn_user_ref, receipts,
+                export_secret, dry_run=dry_run,
+            )
+            return jsonify(ok=True, **result)
+        except Exception as exc:
+            return jsonify(ok=False, error=str(exc)), 400
+
+    @app.post("/api/admin/t2e/fetch-and-settle")
+    def admin_t2e_fetch_settle():
+        ok, code, err = _earn_admin_authorized()
+        if not ok:
+            return jsonify(ok=False, error=err), code
+        data = request.get_json(silent=True) or {}
+        earn_user_id = str(data.get("earn_user_id", "")).strip()
+        earn_user_ref = str(data.get("earn_user_ref", "")).strip()
+        dry_run = bool(data.get("dry_run", False))
+        if not earn_user_id or not earn_user_ref:
+            return jsonify(ok=False, error="earn_user_id_and_ref_required"), 400
+        try:
+            from services.t2e_earn_connector import fetch_and_settle
+            result = fetch_and_settle(
+                store, earn_user_id, earn_user_ref,
+                t2e_base_url=data.get("t2e_base_url"),
+                export_secret=data.get("export_secret"),
+                dry_run=dry_run,
+            )
+            return jsonify(ok=True, **result)
+        except Exception as exc:
+            return jsonify(ok=False, error=str(exc)), 400
+
+    @app.get("/api/admin/t2e/settlements")
+    def admin_t2e_settlements():
+        ok, code, err = _earn_admin_authorized()
+        if not ok:
+            return jsonify(ok=False, error=err), code
+        user_filter = request.args.get("earn_user_id", "").strip() or None
+        limit = min(int(request.args.get("limit", "50")), 500)
+        try:
+            from services.t2e_earn_connector import settlement_history
+            rows = settlement_history(store, user_filter, limit)
+            return jsonify(ok=True, settlements=rows)
+        except Exception as exc:
+            return jsonify(ok=False, error=str(exc)), 500
+
+    @app.get("/api/admin/t2e/summary")
+    def admin_t2e_summary():
+        ok, code, err = _earn_admin_authorized()
+        if not ok:
+            return jsonify(ok=False, error=err), code
+        try:
+            from services.t2e_earn_connector import settlement_summary
+            return jsonify(ok=True, **settlement_summary(store))
+        except Exception as exc:
+            return jsonify(ok=False, error=str(exc)), 500
+
+    # ── Gym Earn Offers ────────────────────────────────────────────
+
+    @app.get("/api/earn/offers")
+    def earn_gym_offers():
+        from services.gym_earn_offers import list_offers
+        return jsonify(ok=True, offers=list_offers(store))
+
+    @app.post("/api/earn/offers/register")
+    def earn_register_for_offer():
+        user, _ = _current_user()
+        if not user:
+            return jsonify(ok=False, error="auth_required"), 401
+        data = request.get_json(silent=True) or {}
+        offer_id = str(data.get("offer_id", "")).strip()
+        t2e_tenant_id = str(data.get("t2e_tenant_id", "")).strip() or None
+        if not offer_id:
+            return jsonify(ok=False, error="missing_offer_id"), 400
+        try:
+            from services.gym_earn_offers import register_for_offer
+            result = register_for_offer(
+                store, offer_id, user["earn_user_id"],
+                t2e_tenant_id=t2e_tenant_id,
+            )
+            return jsonify(ok=True, registration=result)
+        except (ValueError, Exception) as exc:
+            return jsonify(ok=False, error=str(exc)), 400
+
+    @app.get("/api/earn/offers/my")
+    def earn_my_offer_registrations():
+        user, _ = _current_user()
+        if not user:
+            return jsonify(ok=False, error="auth_required"), 401
+        from services.gym_earn_offers import offer_registrations
+        return jsonify(
+            ok=True,
+            registrations=offer_registrations(store, earn_user_id=user["earn_user_id"]),
+        )
+
+    @app.post("/api/admin/earn/offers/seed")
+    def admin_seed_offers():
+        ok, code, err = _earn_admin_authorized()
+        if not ok:
+            return jsonify(ok=False, error=err), code
+        from services.gym_earn_offers import seed_offers
+        return jsonify(ok=True, offers=seed_offers(store))
+
+    @app.get("/api/admin/earn/offers")
+    def admin_list_offers():
+        ok, code, err = _earn_admin_authorized()
+        if not ok:
+            return jsonify(ok=False, error=err), code
+        from services.gym_earn_offers import list_offers
+        return jsonify(ok=True, offers=list_offers(store, active_only=False))
+
+    @app.get("/api/admin/earn/offers/registrations")
+    def admin_offer_registrations():
+        ok, code, err = _earn_admin_authorized()
+        if not ok:
+            return jsonify(ok=False, error=err), code
+        offer_id = request.args.get("offer_id")
+        from services.gym_earn_offers import offer_registrations
+        return jsonify(ok=True, registrations=offer_registrations(store, offer_id=offer_id))
+
+    # ── Gap 1: Gym Publisher Activation ──────────────────────────────
+
+    @app.post("/api/earn/offers/activate-publisher")
+    def earn_activate_gym_publisher():
+        user, _ = _current_user()
+        if not user:
+            return jsonify(ok=False, error="auth_required"), 401
+        data = request.get_json(silent=True) or {}
+        tenant_id = str(data.get("tenant_id", "")).strip()
+        gym_name = str(data.get("gym_name", "")).strip()
+        if not tenant_id or not gym_name:
+            return jsonify(ok=False, error="missing_tenant_id_or_gym_name"), 400
+        try:
+            from services.gym_earn_offers import activate_gym_publisher
+            result = activate_gym_publisher(
+                store, user["earn_user_id"], tenant_id, gym_name,
+            )
+            return jsonify(ok=True, publisher=result)
+        except Exception as exc:
+            return jsonify(ok=False, error=str(exc)), 400
+
+    @app.get("/api/earn/offers/my/publisher")
+    def earn_my_gym_publisher():
+        user, _ = _current_user()
+        if not user:
+            return jsonify(ok=False, error="auth_required"), 401
+        pubs = store.publisher_get(user["earn_user_id"])
+        gym_pubs = [p for p in pubs if p.get("provider") == "thronos_gym"]
+        return jsonify(ok=True, publishers=gym_pubs)
+
+    # ── Gap 3: Ad-View Reward Claiming ───────────────────────────────
+
+    @app.post("/api/earn/ads/view-reward")
+    def earn_ad_view_reward():
+        user, _ = _current_user()
+        if not user:
+            return jsonify(ok=False, error="auth_required"), 401
+        data = request.get_json(silent=True) or {}
+        event_id = str(data.get("event_id", "")).strip()
+        campaign_id = str(data.get("campaign_id", "")).strip()
+        ad_charge = str(data.get("ad_charge", "0")).strip()
+        if not event_id or not campaign_id:
+            return jsonify(ok=False, error="missing_event_or_campaign"), 400
+        try:
+            from services.gym_earn_offers import credit_ad_view_reward
+            result = credit_ad_view_reward(
+                store, user["earn_user_id"], event_id, campaign_id, ad_charge,
+            )
+            if result is None:
+                return jsonify(ok=True, reward=None, reason="not_eligible")
+            return jsonify(ok=True, reward=result)
+        except Exception as exc:
+            return jsonify(ok=False, error=str(exc)), 400
+
+    @app.get("/api/earn/ads/my-view-rewards")
+    def earn_my_ad_view_rewards():
+        user, _ = _current_user()
+        if not user:
+            return jsonify(ok=False, error="auth_required"), 401
+        from services.gym_earn_offers import user_ad_view_rewards
+        return jsonify(ok=True, **user_ad_view_rewards(store, user["earn_user_id"]))
+
+    # ── Gap 4: Advertiser Campaign Dashboard ─────────────────────────
+
+    @app.get("/api/earn/ads/campaign/<campaign_id>/dashboard")
+    def earn_campaign_dashboard(campaign_id):
+        user, _ = _current_user()
+        if not user:
+            return jsonify(ok=False, error="auth_required"), 401
+        try:
+            from services.gym_earn_offers import advertiser_campaign_dashboard
+            result = advertiser_campaign_dashboard(
+                store, campaign_id, user["earn_user_id"],
+            )
+            return jsonify(ok=True, dashboard=result)
+        except (ValueError, Exception) as exc:
+            return jsonify(ok=False, error=str(exc)), 400
+

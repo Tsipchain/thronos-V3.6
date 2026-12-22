@@ -8012,3 +8012,66 @@ def register_earn_account_routes(
         except Exception as exc:
             return jsonify(ok=False, error=str(exc)), 500
 
+    # ── Gym Earn Offers ────────────────────────────────────────────
+
+    @app.get("/api/earn/offers")
+    def earn_gym_offers():
+        from services.gym_earn_offers import list_offers
+        return jsonify(ok=True, offers=list_offers(store))
+
+    @app.post("/api/earn/offers/register")
+    def earn_register_for_offer():
+        user, _ = _current_user()
+        if not user:
+            return jsonify(ok=False, error="auth_required"), 401
+        data = request.get_json(silent=True) or {}
+        offer_id = str(data.get("offer_id", "")).strip()
+        t2e_tenant_id = str(data.get("t2e_tenant_id", "")).strip() or None
+        if not offer_id:
+            return jsonify(ok=False, error="missing_offer_id"), 400
+        try:
+            from services.gym_earn_offers import register_for_offer
+            result = register_for_offer(
+                store, offer_id, user["earn_user_id"],
+                t2e_tenant_id=t2e_tenant_id,
+            )
+            return jsonify(ok=True, registration=result)
+        except (ValueError, Exception) as exc:
+            return jsonify(ok=False, error=str(exc)), 400
+
+    @app.get("/api/earn/offers/my")
+    def earn_my_offer_registrations():
+        user, _ = _current_user()
+        if not user:
+            return jsonify(ok=False, error="auth_required"), 401
+        from services.gym_earn_offers import offer_registrations
+        return jsonify(
+            ok=True,
+            registrations=offer_registrations(store, earn_user_id=user["earn_user_id"]),
+        )
+
+    @app.post("/api/admin/earn/offers/seed")
+    def admin_seed_offers():
+        ok, code, err = _earn_admin_authorized()
+        if not ok:
+            return jsonify(ok=False, error=err), code
+        from services.gym_earn_offers import seed_offers
+        return jsonify(ok=True, offers=seed_offers(store))
+
+    @app.get("/api/admin/earn/offers")
+    def admin_list_offers():
+        ok, code, err = _earn_admin_authorized()
+        if not ok:
+            return jsonify(ok=False, error=err), code
+        from services.gym_earn_offers import list_offers
+        return jsonify(ok=True, offers=list_offers(store, active_only=False))
+
+    @app.get("/api/admin/earn/offers/registrations")
+    def admin_offer_registrations():
+        ok, code, err = _earn_admin_authorized()
+        if not ok:
+            return jsonify(ok=False, error=err), code
+        offer_id = request.args.get("offer_id")
+        from services.gym_earn_offers import offer_registrations
+        return jsonify(ok=True, registrations=offer_registrations(store, offer_id=offer_id))
+

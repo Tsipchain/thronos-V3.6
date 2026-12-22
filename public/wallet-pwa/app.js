@@ -241,6 +241,8 @@ function removeAccount(address) {
   LS.del(`thr_fid_${address}`);
   LS.del(`thr_env_${address}`);
   sessionStorage.removeItem(`thr_sk_${address}`);
+  // A removed wallet must not leave encrypted music blobs behind on this device.
+  if (typeof _musicCacheClear === 'function') _musicCacheClear(address).catch(() => {});
   if (getActiveAddr() === address) {
     const remaining = getAccounts();
     setActiveAddr(remaining.length ? remaining[0].address : null);
@@ -2168,15 +2170,30 @@ async function showEarn(options = {}) {
   let _earnPwaLang = _earnLangCode(_earnLangSaved || navigator.languages?.[0] || navigator.language || 'en');
   const _earnLabels = {
     en:{language:'Language',offers:'Offers',activity:'Activity',community:'Community',staking:'Staking',
-      account:'Account',timewall:'Explore TimeWall',challenge:'Reach Level 130 · Challenge coming soon.'},
+      account:'Account',timewall:'Explore TimeWall',challenge:'Reach Level 130 · Challenge coming soon.',
+      checkinTitle:'Daily check-in',checkinButton:'Check in',checkinReady:'Ready for today',
+      checkinDormant:'Dormant account · reactivation',checkinAlready:'Already checked in today',
+      checkinSuccess:'Check-in recorded',checkinError:'Check-in unavailable'},
     gr:{language:'Γλώσσα',offers:'Αποστολές',activity:'Ιστορικό',community:'Κοινότητα',staking:'Staking',
-      account:'Λογαριασμός',timewall:'Δες το TimeWall',challenge:'Φτάσε στο Level 130 · Η πρόκληση ετοιμάζεται.'},
+      account:'Λογαριασμός',timewall:'Δες το TimeWall',challenge:'Φτάσε στο Level 130 · Η πρόκληση ετοιμάζεται.',
+      checkinTitle:'Καθημερινό check-in',checkinButton:'Check-in',checkinReady:'Έτοιμο για σήμερα',
+      checkinDormant:'Ανενεργός λογαριασμός · επανενεργοποίηση',checkinAlready:'Έχεις ήδη κάνει check-in σήμερα',
+      checkinSuccess:'Το check-in καταγράφηκε',checkinError:'Το check-in δεν είναι διαθέσιμο'},
     es:{language:'Idioma',offers:'Ofertas',activity:'Actividad',community:'Comunidad',staking:'Staking',
-      account:'Cuenta',timewall:'Explorar TimeWall',challenge:'Alcanza el nivel 130 · Próximamente.'},
+      account:'Cuenta',timewall:'Explorar TimeWall',challenge:'Alcanza el nivel 130 · Próximamente.',
+      checkinTitle:'Registro diario',checkinButton:'Registrar',checkinReady:'Disponible hoy',
+      checkinDormant:'Cuenta inactiva · reactivación',checkinAlready:'Ya registraste hoy',
+      checkinSuccess:'Registro guardado',checkinError:'Registro no disponible'},
     ja:{language:'言語',offers:'オファー',activity:'履歴',community:'コミュニティ',staking:'ステーキング',
-      account:'アカウント',timewall:'TimeWall を見る',challenge:'レベル130を目指そう · 準備中。'},
+      account:'アカウント',timewall:'TimeWall を見る',challenge:'レベル130を目指そう · 準備中。',
+      checkinTitle:'デイリーチェックイン',checkinButton:'チェックイン',checkinReady:'本日チェックイン可能',
+      checkinDormant:'休眠アカウント · 再有効化',checkinAlready:'本日はチェックイン済みです',
+      checkinSuccess:'チェックインを記録しました',checkinError:'チェックインを利用できません'},
     ru:{language:'Язык',offers:'Задания',activity:'История',community:'Сообщество',staking:'Стейкинг',
-      account:'Аккаунт',timewall:'Открыть TimeWall',challenge:'Достигните уровня 130 · Скоро.'}
+      account:'Аккаунт',timewall:'Открыть TimeWall',challenge:'Достигните уровня 130 · Скоро.',
+      checkinTitle:'Ежедневная отметка',checkinButton:'Отметиться',checkinReady:'Доступно сегодня',
+      checkinDormant:'Неактивный аккаунт · восстановление',checkinAlready:'Сегодня уже отмечено',
+      checkinSuccess:'Отметка сохранена',checkinError:'Отметка недоступна'}
   };
   const _applyEarnPwaLabels = () => {
     const labels = _earnLabels[_earnPwaLang] || _earnLabels.en;
@@ -2188,6 +2205,20 @@ async function showEarn(options = {}) {
     if (timewallButton) timewallButton.textContent = labels.timewall;
     const challenge = document.getElementById('earnPwaChallengeSummary');
     if (challenge) challenge.textContent = labels.challenge;
+    const checkinTitle = document.getElementById('earnPwaCheckinTitle');
+    if (checkinTitle) checkinTitle.textContent = labels.checkinTitle;
+    const checkinButton = document.getElementById('earnPwaCheckinBtn');
+    if (checkinButton) checkinButton.textContent = labels.checkinButton;
+    const checkinStatus = document.getElementById('earnPwaCheckinStatus');
+    if (checkinStatus) {
+      const state = checkinStatus.dataset.state || 'ready';
+      const key = {
+        loading: 'checkinReady', ready: 'checkinReady', dormant: 'checkinDormant',
+        already: 'checkinAlready', success: 'checkinSuccess', error: 'checkinError',
+      }[state] || 'checkinReady';
+      const detail = checkinStatus.dataset.detail || '';
+      checkinStatus.textContent = labels[key] + (detail ? ` · ${detail}` : '');
+    }
     document.querySelectorAll('#earnPwaBody [data-ew-tab]').forEach(button => {
       button.textContent = labels[button.dataset.ewTab] || button.textContent;
     });
@@ -2279,6 +2310,13 @@ async function showEarn(options = {}) {
           <button id="earnAvailableCard" type="button" style="flex:1;background:#0d0a1a;border:0;border-radius:9px;padding:10px;text-align:left;cursor:pointer"><div style="font-size:.66rem;color:var(--muted)">AVAILABLE</div><div style="font-size:1.1rem;color:var(--accent);font-weight:700">${availableText}</div></button>
           <button id="earnPendingCard" type="button" style="flex:1;background:#0d0a1a;border:0;border-radius:9px;padding:10px;text-align:left;cursor:pointer"><div style="font-size:.66rem;color:var(--muted)">PENDING</div><div style="font-size:1.1rem;color:#e8bf5a;font-weight:700">${pendingText}</div></button>
       </div>
+      <section id="earnPwaCheckin" style="display:flex;align-items:center;justify-content:space-between;gap:12px;margin:12px 0;padding:10px 12px;background:#1a3148;border:1px solid #2e5874;border-radius:10px">
+        <div style="min-width:0">
+          <div id="earnPwaCheckinTitle" style="font-size:.72rem;font-weight:800;color:#f2c14e">Daily check-in</div>
+          <div id="earnPwaCheckinStatus" data-state="loading" style="font-size:.68rem;color:var(--muted);margin-top:3px">Ready for today</div>
+        </div>
+        <button class="btn" id="earnPwaCheckinBtn" type="button" style="flex:0 0 auto;padding:8px 12px">Check in</button>
+      </section>
       <p id="earnPwaMessage" style="font-size:.72rem;color:var(--muted);line-height:1.45;margin:12px 0 4px">Verified provider receipts stay pending during the seven-day Earn hold. Select a receipt to see its own countdown and status.</p>
       <nav id="earnWalletTabs" class="earn-wallet-tabs" role="tablist" aria-label="Earn sections">
         <button type="button" role="tab" id="ew-tab-offers" aria-controls="ew-panel-offers" aria-selected="true" data-ew-tab="offers">Offers</button>
@@ -2294,15 +2332,16 @@ async function showEarn(options = {}) {
           <button class="btn earn-provider-btn" data-earn-provider="cpx" type="button" style="padding:10px;text-align:left">
             <strong>CPX Research</strong><small class="provider-state" style="display:block;color:var(--muted);margin-top:3px">Surveys</small>
           </button>
-          <button class="btn earn-provider-btn" data-earn-provider="bitcotasks" type="button" style="padding:10px;text-align:left">
-            <strong>BitcoTasks</strong><small class="provider-state" style="display:block;color:var(--muted);margin-top:3px">Offers &amp; tasks</small>
-          </button>
           <button class="btn earn-provider-btn" data-earn-provider="pure" type="button" style="padding:10px;text-align:left">
             <strong>PureSpectrum</strong><small class="provider-state" style="display:block;color:var(--muted);margin-top:3px">Provider pending</small>
           </button>
           <button class="btn earn-provider-btn" data-earn-provider="timewall" type="button" style="padding:10px;text-align:left">
             <span style="display:flex;align-items:center;gap:6px"><img src="https://timewall.io/favicon.ico" alt="" width="18" height="18" style="border-radius:4px" onerror="this.style.display='none'"><strong>TimeWall</strong></span>
             <small class="provider-state" style="display:block;color:var(--muted);margin-top:3px">Tasks, clicks &amp; surveys</small>
+          </button>
+          <button class="btn earn-provider-btn" data-earn-provider="train2earn" type="button" disabled style="padding:10px;text-align:left">
+            <strong>Train2Earn · Gym</strong>
+            <small class="provider-state" style="display:block;color:var(--muted);margin-top:3px">Gym challenges · eligibility only</small>
           </button>
         </div>
       </div>
@@ -2342,6 +2381,53 @@ async function showEarn(options = {}) {
       </div>
       </section>
     `;
+    const earnCheckinStatus = document.getElementById('earnPwaCheckinStatus');
+    const earnCheckinButton = document.getElementById('earnPwaCheckinBtn');
+    const setEarnCheckinState = (state, detail = '') => {
+      if (!earnCheckinStatus) return;
+      earnCheckinStatus.dataset.state = state;
+      earnCheckinStatus.dataset.detail = detail;
+      _applyEarnPwaLabels();
+    };
+    const loadEarnDormancy = async () => {
+      try {
+        const response = await fetch(`${earnBase}/api/earn/dormancy/status`, { credentials: 'include' });
+        const data = await response.json().catch(() => null);
+        if (!response.ok || !data?.ok) return;
+        if (data.is_dormant) {
+          const streak = Number.isFinite(Number(data.reactivation_streak))
+            ? `${Number(data.reactivation_streak)}/7`
+            : '';
+          setEarnCheckinState('dormant', streak);
+        } else if (earnCheckinStatus?.dataset.state === 'loading') {
+          setEarnCheckinState('ready');
+        }
+      } catch (_) { /* Daily status is non-critical to wallet use. */ }
+    };
+    earnCheckinButton?.addEventListener('click', async () => {
+      earnCheckinButton.disabled = true;
+      try {
+        const response = await fetch(`${earnBase}/api/earn/checkin`, {
+          method: 'POST',
+          credentials: 'include',
+          headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+          body: '{}',
+        });
+        const data = await response.json().catch(() => null);
+        if (!response.ok || !data?.ok) {
+          setEarnCheckinState('error', data?.error || '');
+          earnCheckinButton.disabled = false;
+          return;
+        }
+        setEarnCheckinState(data.idempotent ? 'already' : 'success', String(data.utc_date || ''));
+        void loadEarnDormancy();
+      } catch (_) {
+        setEarnCheckinState('error');
+        earnCheckinButton.disabled = false;
+      }
+    });
+    void loadEarnDormancy();
+
     const earnTabs = body.querySelectorAll('#earnWalletTabs [data-ew-tab]');
     const selectEarnWalletTab = (section, focus = false) => {
       const target = Array.from(earnTabs).find(button => button.dataset.ewTab === section) || earnTabs[0];
@@ -2447,9 +2533,9 @@ async function showEarn(options = {}) {
     });
     const providerDefinitions = {
       cpx: { endpoint: '/api/earn/cpx/offerwall', label: 'CPX Research' },
-      bitcotasks: { endpoint: '/api/earn/bitcotasks/offerwall', label: 'BitcoTasks' },
       pure: { endpoint: '/api/earn/pure/offerwall', label: 'PureSpectrum' },
       timewall: { endpoint: '/api/earn/timewall/offerwall', label: 'TimeWall' },
+      train2earn: { endpoint: '/api/earn/t2e/discovery', label: 'Train2Earn · Gym' },
     };
     const openEarnProvider = async (provider, definition) => {
       const message = document.getElementById('earnPwaMessage');
@@ -2506,7 +2592,8 @@ async function showEarn(options = {}) {
         const state = button.querySelector('.provider-state');
         if (provider.enabled) {
           button.disabled = false;
-          if (state && provider.id !== 'timewall') state.textContent = 'Available';
+          if (state && provider.id === 'train2earn') state.textContent = 'Gym challenges · no automatic THC credit';
+          else if (state && provider.id !== 'timewall') state.textContent = 'Available';
         } else {
           button.disabled = true;
           if (state) state.textContent = provider.id === 'pure' ? 'Provider pending' : 'Coming soon';
@@ -3651,10 +3738,331 @@ async function showBridge(fromToken = 'BTC', toToken = 'WBTC') {
 
 let _musicSession  = null;   // { session_id, track_id, started, artist_address }
 let _musicAudio    = null;
+let _musicObjectUrl = null; // decrypted local audio Blob URL, revoked on stop
 let _gpsWatchId    = null;   // navigator.geolocation.watchPosition id
 let _gpsPoints     = [];     // accumulated GPS points for route hash
 let _trackQueue    = [];     // ordered list of track objects for prev/next
 let _trackQueueIdx = -1;     // index of currently playing track in _trackQueue
+
+// PWA offline music is deliberately split into two records:
+// 1) the server-side signed preference (which tracks belong to this wallet),
+// 2) an encrypted IndexedDB audio cache (which makes playback possible offline).
+// The private key is used only while the wallet is unlocked and is never stored
+// in IndexedDB, Cache Storage, or sent to the server.
+const MUSIC_CACHE_DB = 'thr-wallet-music-v1';
+const MUSIC_CACHE_STORE = 'tracks';
+const MUSIC_CACHE_MAX_BYTES = 50 * 1024 * 1024;
+
+function _musicCacheKey(address, trackId) {
+  return `${String(address || '').toUpperCase()}:${String(trackId || '')}`;
+}
+
+function _openMusicCacheDb() {
+  if (!('indexedDB' in window)) return Promise.reject(new Error('Offline cache unavailable'));
+  return new Promise((resolve, reject) => {
+    const request = indexedDB.open(MUSIC_CACHE_DB, 1);
+    request.onupgradeneeded = () => {
+      const db = request.result;
+      if (!db.objectStoreNames.contains(MUSIC_CACHE_STORE)) {
+        db.createObjectStore(MUSIC_CACHE_STORE, { keyPath: 'key' });
+      }
+    };
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error || new Error('Offline cache unavailable'));
+  });
+}
+
+async function _musicCacheGet(address, trackId) {
+  const db = await _openMusicCacheDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(MUSIC_CACHE_STORE, 'readonly');
+    const request = tx.objectStore(MUSIC_CACHE_STORE).get(_musicCacheKey(address, trackId));
+    request.onsuccess = () => resolve(request.result || null);
+    request.onerror = () => reject(request.error || new Error('Offline cache read failed'));
+    tx.oncomplete = () => db.close();
+    tx.onerror = () => reject(tx.error || new Error('Offline cache read failed'));
+  });
+}
+
+async function _musicCacheList(address) {
+  const db = await _openMusicCacheDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(MUSIC_CACHE_STORE, 'readonly');
+    const request = tx.objectStore(MUSIC_CACHE_STORE).getAll();
+    request.onsuccess = () => {
+      const prefix = `${String(address || '').toUpperCase()}:`;
+      resolve((request.result || []).filter(item => String(item.key || '').startsWith(prefix)));
+    };
+    request.onerror = () => reject(request.error || new Error('Offline cache list failed'));
+    tx.oncomplete = () => db.close();
+    tx.onerror = () => reject(tx.error || new Error('Offline cache list failed'));
+  });
+}
+
+async function _musicCacheDelete(address, trackId) {
+  const db = await _openMusicCacheDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(MUSIC_CACHE_STORE, 'readwrite');
+    tx.objectStore(MUSIC_CACHE_STORE).delete(_musicCacheKey(address, trackId));
+    tx.oncomplete = () => { db.close(); resolve(); };
+    tx.onerror = () => { db.close(); reject(tx.error || new Error('Offline cache delete failed')); };
+  });
+}
+
+async function _musicCacheClear(address) {
+  const items = await _musicCacheList(address);
+  if (!items.length) return;
+  const db = await _openMusicCacheDb();
+  await new Promise((resolve, reject) => {
+    const tx = db.transaction(MUSIC_CACHE_STORE, 'readwrite');
+    const store = tx.objectStore(MUSIC_CACHE_STORE);
+    items.forEach(item => store.delete(item.key));
+    tx.oncomplete = resolve;
+    tx.onerror = () => reject(tx.error || new Error('Offline cache cleanup failed'));
+  }).finally(() => db.close());
+}
+
+async function _musicCacheKeyForWallet(address, privHex) {
+  if (!address || !privHex) throw new Error('Wallet locked');
+  const material = `thronos-music-offline-v1|${String(address).toUpperCase()}|${String(privHex).replace(/^0x/, '')}`;
+  const raw = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(material));
+  return crypto.subtle.importKey('raw', raw, { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']);
+}
+
+async function _readMusicResponseBytes(response) {
+  const headerSize = Number(response.headers.get('content-length') || 0);
+  if (headerSize > MUSIC_CACHE_MAX_BYTES) throw new Error('Audio file exceeds the 50 MB offline limit');
+  if (!response.body?.getReader) {
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    if (!bytes.length) throw new Error('Audio file is empty');
+    if (bytes.byteLength > MUSIC_CACHE_MAX_BYTES) throw new Error('Audio file exceeds the 50 MB offline limit');
+    return bytes;
+  }
+  const reader = response.body.getReader();
+  const chunks = [];
+  let total = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > MUSIC_CACHE_MAX_BYTES) {
+      await reader.cancel().catch(() => {});
+      throw new Error('Audio file exceeds the 50 MB offline limit');
+    }
+    chunks.push(value);
+  }
+  if (!total) throw new Error('Audio file is empty');
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  chunks.forEach(chunk => { bytes.set(chunk, offset); offset += chunk.byteLength; });
+  return bytes;
+}
+
+async function _cacheMusicTrack(address, track, sourceUrl) {
+  const { privHex } = unlocked.get(address) || {};
+  const key = await _musicCacheKeyForWallet(address, privHex);
+  const response = await fetch(sourceUrl, { cache: 'no-store' });
+  if (!response.ok) throw new Error(`Audio download failed (${response.status})`);
+  const plain = await _readMusicResponseBytes(response);
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const trackId = track.id || track.track_id;
+  const aad = new TextEncoder().encode(_musicCacheKey(address, trackId));
+  const ciphertext = await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: aad }, key, plain);
+  const db = await _openMusicCacheDb();
+  await new Promise((resolve, reject) => {
+    const tx = db.transaction(MUSIC_CACHE_STORE, 'readwrite');
+    tx.objectStore(MUSIC_CACHE_STORE).put({
+      key: _musicCacheKey(address, trackId),
+      track: { ...track, stream_url: '', audio_url: '', url: '' },
+      iv: new Uint8Array(iv),
+      ciphertext,
+      bytes: plain.byteLength,
+      updatedAt: Date.now(),
+    });
+    tx.oncomplete = resolve;
+    tx.onerror = () => reject(tx.error || new Error('Offline cache write failed'));
+  }).finally(() => db.close());
+}
+
+async function _loadCachedMusicAudio(address, trackId) {
+  const item = await _musicCacheGet(address, trackId);
+  if (!item) return null;
+  const { privHex } = unlocked.get(address) || {};
+  const key = await _musicCacheKeyForWallet(address, privHex);
+  const aad = new TextEncoder().encode(_musicCacheKey(address, trackId));
+  const plain = await crypto.subtle.decrypt(
+    { name: 'AES-GCM', iv: new Uint8Array(item.iv), additionalData: aad },
+    key,
+    item.ciphertext,
+  );
+  const mime = item.track?.mime_type || item.track?.mime || 'audio/mpeg';
+  return { blob: new Blob([plain], { type: mime }), track: item.track || {} };
+}
+
+async function _buildMusicSignedRequest(action, payload = {}) {
+  const address = getActiveAddr();
+  const { privHex } = unlocked.get(address) || {};
+  if (!address || !privHex || _pwaSigningCtx?.address !== address) throw new Error('Wallet locked');
+  const { secp256k1, sha256 } = await _loadNobleLibs();
+  const privateKey = hexToBytes(String(privHex).replace(/^0x/, ''));
+  const publicKey = bytesToHex(secp256k1.getPublicKey(privateKey, true));
+  const timestamp = new Date().toISOString();
+  const nonce = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+  const signingPayload = { action, canonical_v1_address: address, payload, timestamp, nonce };
+  // Mirrors walletV1BuildSignedRequest: the sorted replacer serializes the
+  // nested payload as {} for server verification.
+  const signingJson = JSON.stringify(signingPayload, Object.keys(signingPayload).sort());
+  const digest = sha256(new TextEncoder().encode(signingJson));
+  const signature = secp256k1.sign(digest, privateKey).toCompactHex();
+  return {
+    canonical_v1_address: address,
+    from: address,
+    public_key: publicKey,
+    bound_key_address: null,
+    signature,
+    signature_format: 'compact_secp256k1_hex',
+    signing_payload_hash: bytesToHex(digest),
+    action,
+    payload,
+    timestamp,
+    nonce,
+  };
+}
+
+function _musicDeviceId() {
+  const key = 'thr_music_device_id';
+  let value = localStorage.getItem(key);
+  if (!value) {
+    value = (window.crypto?.randomUUID ? window.crypto.randomUUID() : `music-device-${Date.now()}-${Math.random().toString(36).slice(2)}`);
+    localStorage.setItem(key, value);
+  }
+  return value;
+}
+
+async function _sendMusicGpsPoint(position) {
+  const session = _musicSession;
+  if (!session?.session_id || !position?.coords) return;
+  const coords = position.coords;
+  try {
+    const eventId = `music-gps-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+    const signed = await _buildMusicSignedRequest('music_gps_telemetry', {
+      tenant_id: session.tenant_id,
+      app_id: session.app_id,
+      device_id: session.device_id,
+      session_id: session.session_id,
+      event_id: eventId,
+    });
+    await fetch(`${API_WRITE}/api/music/gps_telemetry`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        ...signed,
+        address: getActiveAddr(),
+        tenant_id: session.tenant_id,
+        app_id: session.app_id,
+        device_id: session.device_id,
+        source: session.source,
+        session_id: session.session_id,
+        event_id: eventId,
+        latitude: coords.latitude,
+        longitude: coords.longitude,
+        altitude: coords.altitude,
+        speed: coords.speed,
+        heading: coords.heading,
+        timestamp: new Date().toISOString(),
+      }),
+    });
+  } catch {
+    // Telemetry is best-effort and never a settlement path.
+  }
+}
+
+
+function _musicTrackFromRow(row) {
+  return {
+    id: row.dataset.tid,
+    title: row.dataset.title,
+    artist: row.dataset.artist,
+    artist_address: row.dataset.artistAddr,
+    url: row.dataset.url,
+  };
+}
+
+async function _refreshMusicOfflineButtons(address, container = document) {
+  let cached = [];
+  try { cached = await _musicCacheList(address); } catch { return; }
+  const cachedIds = new Set(cached.map(item => String(item.track?.id || item.track?.track_id || '')));
+  container.querySelectorAll('.music-offline-btn').forEach(button => {
+    const ready = cachedIds.has(button.dataset.offlineTid);
+    button.textContent = ready ? '✅' : '⇩';
+    button.title = ready ? 'Remove encrypted offline copy' : 'Download encrypted offline copy';
+    button.dataset.cached = ready ? '1' : '0';
+  });
+}
+
+async function _toggleMusicOffline(address, track, button) {
+  if (!address || !track.id) return;
+  button.disabled = true;
+  const wasCached = button.dataset.cached === '1';
+  try {
+    if (wasCached) {
+      const signed = await _buildMusicSignedRequest('music_offline_remove', { track_id: track.id });
+      const r = await fetch(`${API_WRITE}/api/music/offline/${encodeURIComponent(address)}/${encodeURIComponent(track.id)}`, {
+        method: 'DELETE', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...signed, address }),
+      });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok || !d.ok) throw new Error(d.error || 'Offline removal failed');
+      await _musicCacheDelete(address, track.id);
+    } else {
+      if (!track.url) throw new Error('This track has no downloadable audio source');
+      await _cacheMusicTrack(address, track, track.url);
+      try {
+        const signed = await _buildMusicSignedRequest('music_offline_save', { track_id: track.id });
+        const r = await fetch(`${API_WRITE}/api/music/offline/save`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ ...signed, address, track_id: track.id }),
+        });
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok || !d.ok) throw new Error(d.error || 'Offline save failed');
+      } catch (error) {
+        await _musicCacheDelete(address, track.id).catch(() => {});
+        throw error;
+      }
+    }
+    button.dataset.cached = wasCached ? '0' : '1';
+    button.textContent = wasCached ? '⇩' : '✅';
+    button.title = wasCached ? 'Download encrypted offline copy' : 'Remove encrypted offline copy';
+    if (document.getElementById('tabOffline')?.style.background !== 'transparent') _loadMusicOffline(address);
+  } catch (error) {
+    alert(error?.message || 'Offline action failed');
+  } finally {
+    button.disabled = false;
+  }
+}
+
+function _bindMusicTrackRows(container, address) {
+  container.querySelectorAll('.music-track-row').forEach(row => {
+    row.addEventListener('click', () => {
+      const qidx = Number.parseInt(row.dataset.qidx || '', 10);
+      if (Number.isInteger(qidx)) _trackQueueIdx = qidx;
+      _playTrack(_musicTrackFromRow(row));
+    });
+  });
+  container.querySelectorAll('.music-offline-btn').forEach(button => {
+    button.addEventListener('click', event => {
+      event.stopPropagation();
+      _toggleMusicOffline(address, _musicTrackFromRow(button.closest('.music-track-row')), button);
+    });
+  });
+  _refreshMusicOfflineButtons(address, container);
+}
+
+function _resolveMusicUrl(url) {
+  if (!url) return '';
+  try { return new URL(url, API_WRITE || window.location.origin).toString(); }
+  catch { return String(url); }
+}
 
 // Detect CarPlay / Android Auto (audio session on external display)
 function _detectCarPlayOrAuto() {
@@ -3683,6 +4091,7 @@ function _startGpsTracking() {
   _gpsWatchId = navigator.geolocation.watchPosition(
     pos => {
       _gpsPoints.push({ lat: pos.coords.latitude, lng: pos.coords.longitude, ts: Date.now() });
+      void _sendMusicGpsPoint(pos);
       // Keep last 200 points to cap memory
       if (_gpsPoints.length > 200) _gpsPoints.shift();
     },
@@ -3706,6 +4115,7 @@ async function showMusic() {
       <div class="header">
         <button class="btn--icon" id="backBtn">←</button>
         <span class="header__title">♪ Music</span>
+        <button class="btn--icon" id="artistStudioBtn" title="Artist Studio">🎙</button>
         <button class="btn--icon" id="musicTabBtn" title="Library/Playlists">📚</button>
       </div>
 
@@ -3729,9 +4139,10 @@ async function showMusic() {
         <div id="carPlayBadge" style="display:none;margin-top:8px;font-size:.72rem;color:#00ff66">🚗 CarPlay · GPS · +T2E</div>
       </div>
 
-      <!-- Tabs: Library | Playlists -->
+      <!-- Tabs: Library | Offline | Playlists -->
       <div style="display:flex;gap:0;margin-bottom:10px;border:1px solid var(--border);border-radius:8px;overflow:hidden">
         <button id="tabLibrary" style="flex:1;padding:8px;background:#1a1040;border:none;color:#b08cf8;font-size:.82rem;cursor:pointer;font-weight:600">🎵 Library</button>
+        <button id="tabOffline" style="flex:1;padding:8px;background:transparent;border:none;color:var(--muted);font-size:.82rem;cursor:pointer">📥 Offline</button>
         <button id="tabPlaylists" style="flex:1;padding:8px;background:transparent;border:none;color:var(--muted);font-size:.82rem;cursor:pointer">📋 Playlists</button>
       </div>
 
@@ -3748,18 +4159,23 @@ async function showMusic() {
     showWallet();
   });
   document.getElementById('tipBtn').addEventListener('click', _showTipModal);
+  document.getElementById('artistStudioBtn').addEventListener('click', _showArtistStudio);
 
   const switchTab = (tab) => {
     currentTab = tab;
     document.getElementById('tabLibrary').style.background   = tab === 'library'   ? '#1a1040' : 'transparent';
     document.getElementById('tabLibrary').style.color        = tab === 'library'   ? '#b08cf8' : 'var(--muted)';
+    document.getElementById('tabOffline').style.background   = tab === 'offline'   ? '#1a1040' : 'transparent';
+    document.getElementById('tabOffline').style.color        = tab === 'offline'   ? '#b08cf8' : 'var(--muted)';
     document.getElementById('tabPlaylists').style.background = tab === 'playlists' ? '#1a1040' : 'transparent';
     document.getElementById('tabPlaylists').style.color      = tab === 'playlists' ? '#b08cf8' : 'var(--muted)';
     if (tab === 'library')   _loadMusicLibrary(address);
+    if (tab === 'offline')   _loadMusicOffline(address);
     if (tab === 'playlists') _loadPlaylists(address);
   };
 
   document.getElementById('tabLibrary').addEventListener('click',   () => switchTab('library'));
+  document.getElementById('tabOffline').addEventListener('click',   () => switchTab('offline'));
   document.getElementById('tabPlaylists').addEventListener('click', () => switchTab('playlists'));
 
   // Check CarPlay/car environment on open
@@ -3788,13 +4204,15 @@ function _renderTrackRow(t, idx) {
   const activeIconColor = isActive ? '#fff' : '#b08cf8';
   return `<div class="tx-item music-track-row" style="cursor:pointer;${activeBorder}"
       data-tid="${escHtml(tid)}" data-title="${escHtml(title)}" data-artist="${escHtml(artist)}"
-      data-artist-addr="${escHtml(artAddr)}" data-url="${escHtml(t.stream_url || t.audio_url || '')}" ${qidxAttr}>
+      data-artist-addr="${escHtml(artAddr)}" data-url="${escHtml(_resolveMusicUrl(t.stream_url || t.audio_url || ''))}" ${qidxAttr}>
     <div class="tx-item__dir" style="background:${activeIconBg};color:${activeIconColor};font-size:1rem">${isActive ? '🎵' : '▶'}</div>
     <div class="tx-item__info">
       <div class="tx-item__label" style="${isActive ? 'color:#b08cf8;' : ''}">${escHtml(title)}</div>
       <div class="tx-item__date">${escHtml(artist)}${dur ? ' · ' + dur : ''}</div>
     </div>
     <div class="tx-item__amount" style="color:#7c5cbf;font-size:.72rem">${isActive ? '▶ Playing' : '+T2E'}</div>
+    <button class="music-offline-btn" data-offline-tid="${escHtml(tid)}" title="Download encrypted offline copy"
+      style="margin-left:6px;background:transparent;border:1px solid #3a2b68;border-radius:6px;color:#b08cf8;padding:5px 7px;cursor:pointer;font-size:.85rem">⇩</button>
   </div>`;
 }
 
@@ -3811,19 +4229,44 @@ async function _loadMusicLibrary(address) {
     _trackQueue = visibleTracks;
     _trackQueueIdx = -1;
     el.innerHTML = visibleTracks.map((t, i) => _renderTrackRow(t, i)).join('');
-    el.querySelectorAll('.music-track-row').forEach(row => {
-      row.addEventListener('click', () => {
-        const qidx = parseInt(row.dataset.qidx, 10);
-        if (!isNaN(qidx)) _trackQueueIdx = qidx;
-        _playTrack({
-          id: row.dataset.tid, title: row.dataset.title,
-          artist: row.dataset.artist, artist_address: row.dataset.artistAddr,
-          url: row.dataset.url
-        });
-      });
-    });
+    _bindMusicTrackRows(el, address);
   } catch {
     el.innerHTML = '<p style="color:var(--muted);font-size:.88rem">Could not load tracks.</p>';
+  }
+}
+
+async function _loadMusicOffline(address) {
+  const el = document.getElementById('musicContent');
+  if (!el) return;
+  el.innerHTML = '<p style="color:var(--muted);font-size:.88rem">Loading encrypted offline library…</p>';
+  try {
+    const [serverResult, localResult] = await Promise.allSettled([
+      fetch(`${API_WRITE}/api/music/offline/${encodeURIComponent(address)}`).then(r => r.ok ? r.json() : ({ tracks: [] })),
+      _musicCacheList(address),
+    ]);
+    const serverTracks = serverResult.status === 'fulfilled' && Array.isArray(serverResult.value?.tracks)
+      ? serverResult.value.tracks : [];
+    const localItems = localResult.status === 'fulfilled' ? localResult.value : [];
+    const byId = new Map(serverTracks.map(track => [String(track.id || track.track_id), track]));
+    localItems.forEach(item => {
+      const track = item.track || {};
+      const id = String(track.id || track.track_id || '');
+      if (id && !byId.has(id)) byId.set(id, { ...track, id });
+    });
+    const tracks = Array.from(byId.values());
+    _trackQueue = tracks;
+    _trackQueueIdx = -1;
+    if (!tracks.length) {
+      el.innerHTML = `<div style="padding:18px 12px;border:1px dashed #3a2b68;border-radius:10px;color:var(--muted);font-size:.84rem">
+        <div style="color:#b08cf8;font-weight:600;margin-bottom:6px">No offline tracks yet</div>
+        <div>Use ⇩ beside a track in Library. Audio is encrypted on this device and needs an unlocked wallet to play.</div>
+      </div>`;
+      return;
+    }
+    el.innerHTML = `<div style="font-size:.76rem;color:var(--muted);margin:0 2px 4px">Encrypted on this device · wallet unlock required</div>${tracks.map((track, i) => _renderTrackRow(track, i)).join('')}`;
+    _bindMusicTrackRows(el, address);
+  } catch {
+    el.innerHTML = '<p style="color:var(--muted);font-size:.88rem">Offline library unavailable on this device.</p>';
   }
 }
 
@@ -3832,7 +4275,7 @@ async function _loadPlaylists(address) {
   if (!el) return;
   el.innerHTML = '<p style="color:var(--muted);font-size:.88rem">Loading playlists…</p>';
   try {
-    const r = await fetch(`${API_WRITE}/api/v1/music/playlists?address=${encodeURIComponent(address)}`);
+    const r = await fetch(`${API_WRITE}/api/music/playlists/${encodeURIComponent(address)}`);
     const d = r.ok ? await r.json() : {};
     const lists = Array.isArray(d) ? d : (d.playlists || []);
     if (!lists.length) {
@@ -3865,12 +4308,13 @@ async function _createPlaylist(address) {
   const name = prompt('Playlist name:');
   if (!name) return;
   try {
-    const r = await fetch(`${API_WRITE}/api/v1/music/playlists`, {
+    const signed = await _buildMusicSignedRequest('music_playlist_create', { name, track_ids: [] });
+    const r = await fetch(`${API_WRITE}/api/music/playlists/${encodeURIComponent(address)}`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ address, name })
+      body: JSON.stringify({ ...signed, address, name, track_ids: [] })
     });
     const d = await r.json().catch(() => ({}));
-    if (r.ok) { _loadPlaylists(address); }
+    if (r.ok && d.ok) { _loadPlaylists(address); }
     else { alert(d.error || 'Could not create playlist'); }
   } catch { alert('Network error'); }
 }
@@ -3880,26 +4324,128 @@ async function _openPlaylist(playlistId, address) {
   if (!el) return;
   el.innerHTML = '<p style="color:var(--muted)">Loading…</p>';
   try {
-    const r = await fetch(`${API_WRITE}/api/v1/music/playlists/${encodeURIComponent(playlistId)}?address=${encodeURIComponent(address)}`);
+    const r = await fetch(`${API_WRITE}/api/music/playlists/${encodeURIComponent(address)}/${encodeURIComponent(playlistId)}`);
     const d = r.ok ? await r.json() : {};
-    const tracks = d.tracks || [];
+    const playlist = d.playlist || d;
+    const tracks = playlist.tracks || [];
     el.innerHTML = `
       <button class="btn btn--ghost" id="backToPlaylists" style="margin-bottom:8px">← Back</button>
-      <div style="font-weight:600;color:#fff;margin-bottom:8px">${escHtml(d.name || 'Playlist')}</div>
+      <div style="font-weight:600;color:#fff;margin-bottom:8px">${escHtml(playlist.name || playlist.title || 'Playlist')}</div>
       ${tracks.length ? tracks.map(_renderTrackRow).join('') : '<p style="color:var(--muted);font-size:.85rem">Empty playlist</p>'}`;
     document.getElementById('backToPlaylists')?.addEventListener('click', () => _loadPlaylists(address));
-    el.querySelectorAll('.music-track-row').forEach(row => {
-      row.addEventListener('click', () => _playTrack({
-        id: row.dataset.tid, title: row.dataset.title,
-        artist: row.dataset.artist, artist_address: row.dataset.artistAddr,
-        url: row.dataset.url
-      }));
-    });
+    _bindMusicTrackRows(el, address);
   } catch {
     el.innerHTML = '<p style="color:var(--muted)">Could not load playlist.</p>';
   }
 }
 
+function _showArtistStudio() {
+  const address = getActiveAddr();
+  if (!address) {
+    alert('Unlock a Wallet V1 account before opening Artist Studio.');
+    return;
+  }
+  const overlay = document.createElement('div');
+  overlay.style.cssText = 'position:fixed;inset:0;background:#000000aa;z-index:1000;display:flex;align-items:flex-end;justify-content:center;';
+  overlay.innerHTML = `
+    <div style="background:#13112a;border-radius:16px 16px 0 0;width:100%;max-width:520px;padding:20px 20px 30px;max-height:92vh;overflow-y:auto">
+      <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:14px">
+        <div>
+          <div style="font-size:1.05rem;font-weight:700;color:#fff">🎙 Artist Studio</div>
+          <div style="font-size:.76rem;color:var(--muted)">Register your profile and publish a track from this PWA.</div>
+        </div>
+        <button id="artistStudioClose" style="background:none;border:none;color:var(--muted);font-size:1.35rem;cursor:pointer">✕</button>
+      </div>
+      <label style="font-size:.78rem;color:var(--muted)">Artist / project name</label>
+      <input id="artistStudioName" class="input" maxlength="80" placeholder="Artist name" style="margin:4px 0 10px">
+      <label style="font-size:.78rem;color:var(--muted)">Bio</label>
+      <textarea id="artistStudioBio" class="input" maxlength="800" placeholder="Short artist bio" style="margin:4px 0 10px;min-height:62px;resize:vertical"></textarea>
+      <label style="font-size:.78rem;color:var(--muted)">Track title</label>
+      <input id="artistStudioTitle" class="input" maxlength="160" placeholder="Track title" style="margin:4px 0 10px">
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+        <div><label style="font-size:.78rem;color:var(--muted)">Genre</label><input id="artistStudioGenre" class="input" maxlength="60" placeholder="Other" style="margin:4px 0 10px"></div>
+        <div><label style="font-size:.78rem;color:var(--muted)">Status</label><select id="artistStudioStatus" class="input" style="margin:4px 0 10px"><option value="draft">Draft</option><option value="published">Published</option></select></div>
+      </div>
+      <label style="font-size:.78rem;color:var(--muted)">Description</label>
+      <textarea id="artistStudioDescription" class="input" maxlength="1200" placeholder="Track description" style="margin:4px 0 10px;min-height:62px;resize:vertical"></textarea>
+      <label style="font-size:.78rem;color:var(--muted)">Audio file</label>
+      <input id="artistStudioAudio" type="file" accept="audio/mpeg,audio/wav,audio/ogg,audio/flac,audio/mp4,audio/x-m4a,.mp3,.wav,.ogg,.flac,.m4a" style="display:block;width:100%;margin:5px 0 10px;color:var(--muted)">
+      <label style="font-size:.78rem;color:var(--muted)">Cover art (optional)</label>
+      <input id="artistStudioCover" type="file" accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp" style="display:block;width:100%;margin:5px 0 10px;color:var(--muted)">
+      <div id="artistStudioErr" style="display:none;margin:8px 0;color:#ff6b6b;font-size:.82rem"></div>
+      <button id="artistStudioSubmit" class="btn btn--primary" style="width:100%;padding:12px">Upload track</button>
+      <div style="margin-top:8px;color:var(--muted);font-size:.7rem">Audio limit 50 MB · cover limit 8 MB · uploads are signed by the active Wallet V1 address.</div>
+    </div>`;
+  document.body.appendChild(overlay);
+  overlay.querySelector('#artistStudioClose').addEventListener('click', () => overlay.remove());
+  const errorEl = overlay.querySelector('#artistStudioErr');
+  const submitBtn = overlay.querySelector('#artistStudioSubmit');
+  let uploadIdempotencyKey = null;
+  let uploadFingerprint = '';
+  const showError = (message) => { errorEl.textContent = message; errorEl.style.display = ''; };
+  submitBtn.addEventListener('click', async () => {
+    const name = overlay.querySelector('#artistStudioName').value.trim();
+    const bio = overlay.querySelector('#artistStudioBio').value.trim();
+    const title = overlay.querySelector('#artistStudioTitle').value.trim();
+    const genre = overlay.querySelector('#artistStudioGenre').value.trim() || 'Other';
+    const description = overlay.querySelector('#artistStudioDescription').value.trim();
+    const status = overlay.querySelector('#artistStudioStatus').value;
+    const audio = overlay.querySelector('#artistStudioAudio').files?.[0];
+    const cover = overlay.querySelector('#artistStudioCover').files?.[0];
+    errorEl.style.display = 'none';
+    if (name.length < 2) return showError('Artist name is required (minimum 2 characters).');
+    if (title.length < 2) return showError('Track title is required.');
+    if (!audio) return showError('Choose an audio file first.');
+    if (audio.size > 50 * 1024 * 1024) return showError('Audio file exceeds the 50 MB limit.');
+    if (cover && cover.size > 8 * 1024 * 1024) return showError('Cover file exceeds the 8 MB limit.');
+    const fingerprint = [name, bio, title, genre, description, status, audio.name, audio.size, cover?.name || '', cover?.size || 0].join('|');
+    if (fingerprint !== uploadFingerprint) {
+      uploadIdempotencyKey = `music-upload-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+      uploadFingerprint = fingerprint;
+    }
+    submitBtn.disabled = true;
+    submitBtn.textContent = 'Uploading…';
+    try {
+      const profileSigned = await _buildMusicSignedRequest('music_artist_profile', { name, bio });
+      const profileResponse = await fetch(`${API_WRITE}/api/v1/music/register_artist`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...profileSigned, address, name, bio }),
+      });
+      const profileResult = await profileResponse.json().catch(() => ({}));
+      if (!profileResponse.ok || profileResult.status !== 'success') throw new Error(profileResult.message || profileResult.error || 'Artist profile registration failed');
+      const signed = await _buildMusicSignedRequest('music_upload', { title, genre, description, status });
+      const formData = new FormData();
+      [
+        ['canonical_v1_address', signed.canonical_v1_address],
+        ['public_key', signed.public_key],
+        ['bound_key_address', signed.bound_key_address || ''],
+        ['signature', signed.signature],
+        ['signature_format', signed.signature_format],
+        ['action', signed.action],
+        ['timestamp', signed.timestamp],
+        ['nonce', signed.nonce],
+        ['artist_address', address],
+        ['idempotency_key', uploadIdempotencyKey],
+        ['title', title],
+        ['genre', genre],
+        ['description', description],
+        ['status', status],
+      ].forEach(([key, value]) => formData.append(key, String(value ?? '')));
+      formData.append('audio', audio, audio.name);
+      if (cover) formData.append('cover', cover, cover.name);
+      const uploadResponse = await fetch(`${API_WRITE}/api/v1/music/upload`, { method: 'POST', body: formData });
+      const uploadResult = await uploadResponse.json().catch(() => ({}));
+      if (!uploadResponse.ok || uploadResult.status !== 'success') throw new Error(uploadResult.message || uploadResult.error || 'Track upload failed');
+      overlay.innerHTML = `<div style="padding:28px 20px 38px;text-align:center;color:#00ff66;font-size:1rem">✅ ${status === 'draft' ? 'Draft saved' : 'Track published'}<br><span style="font-size:.82rem;color:#fff">${escHtml(uploadResult.track?.title || title)}</span></div>`;
+      setTimeout(() => { overlay.remove(); _loadMusicLibrary(address); }, 1400);
+    } catch (error) {
+      submitBtn.disabled = false;
+      submitBtn.textContent = 'Upload track';
+      showError(error?.message || 'Upload failed');
+    }
+  });
+}
 function _showTipModal() {
   if (!_musicSession?.artist_address) {
     alert('No artist address available for this track.');
@@ -3922,19 +4468,53 @@ function _showTipModal() {
     </div>`;
   document.body.appendChild(overlay);
   overlay.querySelector('#tipCancel').addEventListener('click', () => overlay.remove());
+  let tipIdempotencyKey = null;
+  let tipAmountForKey = null;
   overlay.querySelector('#tipSend').addEventListener('click', async () => {
     const amount = parseFloat(overlay.querySelector('#tipAmount').value);
-    if (!amount || amount <= 0) { overlay.querySelector('#tipErr').textContent = 'Enter a valid amount'; overlay.querySelector('#tipErr').style.display = ''; return; }
+    const errorEl = overlay.querySelector('#tipErr');
+    if (!amount || amount <= 0) { errorEl.textContent = 'Enter a valid amount'; errorEl.style.display = ''; return; }
     const address = getActiveAddr();
-    const { privHex } = unlocked.get(address) || {};
-    if (!privHex) { overlay.querySelector('#tipErr').textContent = 'Wallet locked'; overlay.querySelector('#tipErr').style.display = ''; return; }
+    const trackId = _musicSession?.track_id || '';
+    if (!trackId) { errorEl.textContent = 'Play a track before sending a tip'; errorEl.style.display = ''; return; }
+    if (tipAmountForKey !== amount) {
+      tipIdempotencyKey = `music-tip-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+      tipAmountForKey = amount;
+    }
+    const sendBtn = overlay.querySelector('#tipSend');
+    sendBtn.disabled = true;
+    sendBtn.textContent = 'Sending…';
     try {
-      const result = await sendToken(address, artistAddr, amount, 'THR', privHex);
-      overlay.innerHTML = `<div style="padding:24px 20px 40px;text-align:center;color:#00ff66;font-size:1rem">✅ Tip sent! TXid: ${result.tx_hash || result.txid || 'ok'}</div>`;
+      const signed = await _buildMusicSignedRequest('tip', {
+        track_id: trackId,
+        amount,
+        token_symbol: 'THR',
+        idempotency_key: tipIdempotencyKey,
+      });
+      const response = await fetch(`${API_WRITE}/api/v1/music/tip`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ...signed,
+          address,
+          from_address: address,
+          track_id: trackId,
+          amount,
+          token_symbol: 'THR',
+          idempotency_key: tipIdempotencyKey,
+        }),
+      });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok || result.status !== 'success') {
+        throw new Error(result.message || result.error || 'Tip failed');
+      }
+      overlay.innerHTML = `<div style="padding:24px 20px 40px;text-align:center;color:#00ff66;font-size:1rem">✅ Tip sent! TXid: ${escHtml(result.tx_id || result.tx_hash || result.txid || 'ok')}</div>`;
       setTimeout(() => overlay.remove(), 2500);
     } catch (e) {
-      overlay.querySelector('#tipErr').textContent = e.message || 'Send failed';
-      overlay.querySelector('#tipErr').style.display = '';
+      sendBtn.disabled = false;
+      sendBtn.textContent = 'Send Tip';
+      errorEl.textContent = e.message || 'Send failed';
+      errorEl.style.display = '';
     }
   });
 }
@@ -3962,32 +4542,72 @@ async function _playTrack(track) {
     navigator.mediaSession.setActionHandler('nexttrack',     _playNext);
   }
 
-  // Start server session (telemetry / T2E)
+
+  // Start a signed session. GPS is evidence-only and cannot settle rewards.
   try {
+    const source = carCtx.likelyCar ? (carCtx.isIOS ? 'carplay' : 'android_auto') : 'pwa';
+    const context = {
+      tenant_id: 'thronos_music',
+      app_id: 'thronos_wallet_pwa',
+      device_id: _musicDeviceId(),
+      source,
+    };
+    const idempotencyKey = `music-start-${track.id}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+    const signed = await _buildMusicSignedRequest('music_session_start', {
+      ...context,
+      idempotency_key: idempotencyKey,
+      track_id: track.id,
+      artist_address: track.artist_address || '',
+    });
     const carPayload = carCtx.likelyCar
-      ? { car_context: true, platform: carCtx.isIOS ? 'carplay' : 'android_auto' }
+      ? { car_context: true, platform: source }
       : {};
     const r = await fetch(`${API_WRITE}/api/music/session/start`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ address, track_id: track.id,
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        ...signed,
+        address,
+        ...context,
+        idempotency_key: idempotencyKey,
+        track_id: track.id,
         artist_address: track.artist_address || '',
-        source: carCtx.likelyCar ? (carCtx.isIOS ? 'carplay' : 'android_auto') : 'pwa',
-        ...carPayload })
+        ...carPayload,
+      }),
     });
     const d = await r.json().catch(() => ({}));
-    _musicSession = { session_id: d.session_id || '', track_id: track.id,
-                      artist_address: track.artist_address || '',
-                      started: Date.now(), car: carCtx.likelyCar };
-  } catch {
-    _musicSession = { session_id: '', track_id: track.id,
-                      artist_address: track.artist_address || '',
-                      started: Date.now(), car: carCtx.likelyCar };
+    if (!r.ok || !d.session_id) throw new Error(d.error || 'Music session start failed');
+    _musicSession = {
+      session_id: d.session_id,
+      track_id: track.id,
+      artist_address: d.artist_address || track.artist_address || '',
+      started: Date.now(),
+      car: carCtx.likelyCar,
+      ...context,
+      start_idempotency_key: idempotencyKey,
+      end_idempotency_key: `music-end-${d.session_id}`,
+    };
+  } catch (error) {
+    console.warn('[Music] Signed session start failed', error);
+    _musicSession = null;
   }
 
-  // Audio playback
-  if (track.url) {
+  // Audio playback.  // Audio playback. Prefer the wallet-bound encrypted IndexedDB copy. If no
+  // local copy exists, use the normal stream while online.
+  let playbackUrl = track.url || '';
+  try {
+    const cachedAudio = await _loadCachedMusicAudio(address, track.id);
+    if (cachedAudio) {
+      _musicObjectUrl = URL.createObjectURL(cachedAudio.blob);
+      playbackUrl = _musicObjectUrl;
+    }
+  } catch {
+    // A stale/corrupt local record must not block online playback.
+    await _musicCacheDelete(address, track.id).catch(() => {});
+  }
+  if (playbackUrl) {
     if (_musicAudio) { _musicAudio.pause(); _musicAudio = null; }
-    _musicAudio = new Audio(track.url);
+    _musicAudio = new Audio(playbackUrl);
     _musicAudio.play().catch(() => {});
     _musicAudio.addEventListener('ended', _playNext);
     _musicAudio.addEventListener('timeupdate', () => {
@@ -4049,31 +4669,15 @@ async function _playTrack(track) {
     });
   }
 
-  // Session timer — also send GPS route snapshot every 60s
-  let gpsInterval = null;
-  const tick = setInterval(async () => {
+
+  // Individual GPS points are signed and sent by _startGpsTracking().
+  const tick = setInterval(() => {
     const timerEl = document.getElementById('sessionTimer');
-    if (!timerEl || !_musicSession) { clearInterval(tick); if (gpsInterval) clearInterval(gpsInterval); return; }
+    if (!timerEl || !_musicSession) { clearInterval(tick); return; }
     const sec = Math.floor((Date.now() - _musicSession.started) / 1000);
     timerEl.textContent = `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2,'0')}`;
   }, 1000);
 
-  // GPS route telemetry — batch-send every 60s if car context
-  if (carCtx.likelyCar) {
-    gpsInterval = setInterval(async () => {
-      if (!_musicSession || !_gpsPoints.length) return;
-      const routeHash = await _hashRoute(_gpsPoints);
-      fetch(`${API_WRITE}/api/music/telemetry/route`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          address, session_id: _musicSession.session_id,
-          route_hash: routeHash, point_count: _gpsPoints.length,
-          platform: carCtx.isIOS ? 'carplay' : 'android_auto'
-        })
-      }).catch(() => {});
-    }, 60000);
-    _musicSession._gpsInterval = gpsInterval;
-  }
 }
 
 function _playPrev() {
@@ -4116,13 +4720,9 @@ async function _showArtistProfile(artistAddr, artistName) {
       overlay.remove();
       _showTipModal();
     });
+    _bindMusicTrackRows(overlay, getActiveAddr());
     overlay.querySelectorAll('.music-track-row').forEach(row => {
-      row.addEventListener('click', () => {
-        overlay.remove();
-        _playTrack({ id: row.dataset.tid, title: row.dataset.title,
-                     artist: row.dataset.artist, artist_address: row.dataset.artistAddr,
-                     url: row.dataset.url });
-      });
+      row.addEventListener('click', () => overlay.remove(), { once: true });
     });
   } catch {
     alert('Could not load artist profile');
@@ -4131,35 +4731,50 @@ async function _showArtistProfile(artistAddr, artistName) {
 
 async function _stopMusic() {
   if (_musicAudio) { _musicAudio.pause(); _musicAudio = null; }
+  if (_musicObjectUrl) {
+    URL.revokeObjectURL(_musicObjectUrl);
+    _musicObjectUrl = null;
+  }
   _stopGpsTracking();
   if (_musicSession?._gpsInterval) clearInterval(_musicSession._gpsInterval);
 
-  // Send final GPS route snapshot
-  if (_musicSession?.car && _gpsPoints.length) {
-    const address = getActiveAddr();
-    const routeHash = await _hashRoute(_gpsPoints).catch(() => '');
-    if (routeHash) {
-      fetch(`${API_WRITE}/api/music/telemetry/route`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          address, session_id: _musicSession.session_id,
-          route_hash: routeHash, point_count: _gpsPoints.length,
-          final: true
-        })
-      }).catch(() => {});
-    }
-    _gpsPoints = [];
-  }
+  // GPS points are local evidence only; each point was sent signed above.
+  _gpsPoints = [];
+
 
   if (_musicSession?.session_id) {
     try {
-      await fetch(`${API_WRITE}/api/music/session/end`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ session_id: _musicSession.session_id, reason: 'stop', tip_amount: 0 })
+      const session = _musicSession;
+      const signed = await _buildMusicSignedRequest('music_session_end', {
+        tenant_id: session.tenant_id,
+        app_id: session.app_id,
+        device_id: session.device_id,
+        session_id: session.session_id,
+        idempotency_key: session.end_idempotency_key || `music-end-${session.session_id}`,
       });
-    } catch {}
+      const r = await fetch(`${API_WRITE}/api/music/session/end`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ...signed,
+          address: getActiveAddr(),
+          tenant_id: session.tenant_id,
+          app_id: session.app_id,
+          device_id: session.device_id,
+          source: session.source,
+          session_id: session.session_id,
+          idempotency_key: session.end_idempotency_key || `music-end-${session.session_id}`,
+          reason: 'stop',
+          tip_amount: 0,
+        }),
+      });
+      if (!r.ok) throw new Error('Music session end failed');
+    } catch (error) {
+      console.warn('[Music] Signed session end failed', error);
+    }
   }
-  _musicSession = null;
+
+  _musicSession = null;  _musicSession = null;
 
   const np = document.getElementById('nowPlaying');
   if (np) np.style.display = 'none';

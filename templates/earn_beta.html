@@ -454,11 +454,6 @@
           <button id="earn-surveys" class="earn-action" type="button" disabled data-i18n="cpxPending">Surveys selected for your account.</button>
           <div id="cpx-status" class="earn-provider-status" aria-live="polite" data-earn-copy="cpxPending">Checking availability…</div>
         </section>
-        <section class="earn-provider is-unavailable" id="provider-bitcotasks">
-          <div class="earn-provider-heading"><span class="earn-provider-brand earn-provider-brand--bitcotasks" aria-hidden="true"><span class="earn-provider-letter">B</span><img src="https://bitcotasks.com/favicon.ico" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.hidden=true"></span><h3 data-i18n="bitcoTitle">BitcoTasks</h3></div><p id="bitcotasks-copy" data-i18n="bitcoDesc">More tasks and offers are being prepared.</p>
-          <button id="earn-bitcotasks" class="earn-action" type="button" disabled data-i18n="bitcoSoon">Coming soon</button>
-          <div id="bitcotasks-status" class="earn-provider-status" aria-live="polite" data-i18n="bitcoPending">Provider approval pending</div>
-        </section>
         <section class="earn-provider is-unavailable" id="provider-pure">
           <div class="earn-provider-heading"><span class="earn-provider-brand earn-provider-brand--pure" aria-hidden="true"><span class="earn-provider-letter">P</span><img src="https://www.purespectrum.com/favicon.ico" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.hidden=true"></span><h3 data-i18n="pureTitle">PureSpectrum</h3></div><p id="pure-copy" data-i18n="pureDesc">Additional surveys coming soon.</p>
           <button id="earn-pure" class="earn-action" type="button" disabled data-i18n="pureSoon">Coming soon</button>
@@ -473,7 +468,7 @@
           <div class="earn-provider-heading"><span class="earn-provider-brand earn-provider-brand--gym" aria-hidden="true">T2E</span><h3>Train2Earn · Gym</h3></div>
           <p data-earn-copy="gymDescription">Verified training and gym challenges. Independent application in preparation.</p>
           <div class="earn-provider-status" data-earn-copy="gymStatus">No THC rewards yet · Verified integration pending</div>
-          <button type="button" class="earn-action" disabled>Coming soon</button>
+          <button type="button" id="earn-gym-open" class="earn-action" disabled>Gym challenges · coming soon</button>
         </section>
       </div>
       <div id="earn-checkin-bar" class="earn-checkin-bar" style="display:none;margin-top:14px;padding:10px 12px;background:#1a3148;border-radius:8px;display:none">
@@ -550,7 +545,7 @@
         <div class="earn-advertiser-intro">
           <span class="earn-panel-kicker" data-earn-copy="advertiserKicker">THRONOS EARN · ADVERTISERS</span>
           <h2 data-earn-copy="advertiseHeadline">Promote your business</h2>
-          <p data-earn-copy="advertiseDescription">Create a Thronos Earn campaign. All campaigns and creatives require review and verified funding before delivery.</p>
+          <p data-earn-copy="advertiseDescription">Create a campaign, pass deterministic policy checks, then explicitly fund it with reserved THC. Manual review is used only when policy cannot decide.</p>
           <p class="earn-advertiser-disclosure" data-earn-copy="advertisePlacement">Ads appear only in approved Earn placements, never in wallet home, signing, send or receive.</p>
         </div>
         <form id="earn-advertiser-form" class="earn-advertiser-form">
@@ -560,10 +555,10 @@
             <label><span data-earn-copy="typeLabel">Type</span><select id="earn-ad-campaign-type"><option value="cpm" data-earn-copy="cpmText">CPM · impressions</option><option value="cpc" data-earn-copy="cpcText">CPC · clicks</option></select></label>
             <label><span data-earn-copy="bidLabel">Bid (THC)</span><input id="earn-ad-campaign-bid" required type="number" min="0.000001" step="0.000001" value="1.000000"></label>
             <label><span data-earn-copy="dailyLabel">Daily cap (THC)</span><input id="earn-ad-campaign-daily" required type="number" min="0" step="0.000001" value="0"></label>
-            <label><span data-earn-copy="totalLabel">Total cap (THC)</span><input id="earn-ad-campaign-total" required type="number" min="0" step="0.000001" value="0"></label>
+            <label><span data-earn-copy="totalLabel">Total cap (THC)</span><input id="earn-ad-campaign-total" required type="number" min="0.000001" step="0.000001" value="10.000000"></label>
           </div>
-          <p class="earn-advertiser-disclosure" data-earn-copy="capsInfo">These are proposed budget limits, not an immediate charge. New campaigns require review.</p>
-          <button class="earn-action" type="submit" data-earn-copy="createDraft">Create draft campaign</button>
+          <p class="earn-advertiser-disclosure" data-earn-copy="capsInfo">Creating a campaign does not debit THC. After policy approval, use Create &amp; Fund to explicitly reserve the exact budget.</p>
+          <button class="earn-action" type="submit" data-earn-copy="createDraft">Create campaign</button>
         </form>
         <form id="earn-advertiser-creative-form" class="earn-advertiser-form">
           <h3 data-earn-copy="creativeHeading">Campaign artwork</h3>
@@ -578,7 +573,7 @@
             <strong id="earn-ad-preview-headline"></strong>
             <small id="earn-ad-preview-domain"></small>
           </aside>
-          <button class="earn-action" type="submit" data-earn-copy="submitCreative">Submit creative for review</button>
+          <button class="earn-action" type="submit" data-earn-copy="submitCreative">Run creative policy check</button>
         </form>
         <div id="earn-advertiser-feedback" class="earn-provider-status" role="status" aria-live="polite"></div>
         <div class="earn-advertiser-existing">
@@ -650,10 +645,10 @@
       journeyDisclaimer:'Rewards require verified provider receipts, applicable hold periods and funded settlement. No wallet is required to start.',
       offersTab:'Offers',rewardsTab:'Rewards',communityTab:'Community',accountTab:'Account',advertiseTab:'Advertise',
       accountHelp:'Your account and verified reward history. Pending provider receipts are not yet spendable.',
-      advertiseHeadline:'Promote your business',advertiseDescription:'Create Thronos Earn campaigns. Ads and creatives require approval and verified funding before display.',
+      advertiseHeadline:'Promote your business',advertiseDescription:'Create campaigns, pass deterministic policy checks, then explicitly reserve THC funding before delivery.',
       advertisePlacement:'Ads appear only in Earn, never in wallet home, signing, send or receive.',
-      newCampaign:'Create campaign',creativeHeading:'Campaign artwork',createDraft:'Create draft campaign',
-      submitCreative:'Submit creative for review',myCampaigns:'My campaigns',refresh:'Refresh',
+      newCampaign:'Create campaign',creativeHeading:'Campaign artwork',createDraft:'Create campaign',
+      submitCreative:'Run creative policy check',myCampaigns:'My campaigns',refresh:'Refresh',
       gymDescription:'Training and gym challenges with verified participation. Independent app in preparation.',
       gymStatus:'No THC rewards yet · Verified integration pending',
       campaignLabel:"Campaign name",
@@ -661,7 +656,7 @@
       bidLabel:"Bid (THC)",
       dailyLabel:"Daily cap (THC)",
       totalLabel:"Total cap (THC)",
-      capsInfo:"These are proposed budget limits, not an immediate charge. New campaigns require review.",
+      capsInfo:"Creating does not debit THC. After policy approval, explicitly reserve the exact budget with Create & Fund.",
       campaignSelect:"Campaign",
       creativeTitle:"Title",
       creativeImage:"Image URL (HTTPS)",
@@ -688,10 +683,10 @@
       journeyDisclaimer:'Οι ανταμοιβές απαιτούν επιβεβαίωση παρόχου, περίοδο αναμονής και επαρκή χρηματοδότηση. Δεν απαιτείται wallet για να ξεκινήσεις.',
       offersTab:'Αποστολές',rewardsTab:'Ανταμοιβές',communityTab:'Κοινότητα',accountTab:'Λογαριασμός',advertiseTab:'Διαφήμιση',
       accountHelp:'Ο λογαριασμός και το ιστορικό σου. Οι εκκρεμείς ανταμοιβές δεν είναι ακόμη διαθέσιμες.',
-      advertiseHeadline:'Προώθησε την επιχείρησή σου',advertiseDescription:'Δημιούργησε καμπάνιες στο Thronos Earn. Η προβολή απαιτεί έγκριση και επιβεβαιωμένη χρηματοδότηση.',
+      advertiseHeadline:'Προώθησε την επιχείρησή σου',advertiseDescription:'Δημιούργησε καμπάνια, πέρασε τους ντετερμινιστικούς ελέγχους πολιτικής και δέσμευσε ρητά THC πριν από την προβολή.',
       advertisePlacement:'Οι διαφημίσεις προβάλλονται μόνο στο Earn, ποτέ σε αρχική, υπογραφές ή μεταφορές wallet.',
-      newCampaign:'Νέα καμπάνια',creativeHeading:'Εικόνα και δημιουργικό',createDraft:'Δημιουργία πρόχειρης καμπάνιας',
-      submitCreative:'Υποβολή δημιουργικού για έγκριση',myCampaigns:'Οι καμπάνιες μου',refresh:'Ανανέωση',
+      newCampaign:'Νέα καμπάνια',creativeHeading:'Εικόνα και δημιουργικό',createDraft:'Δημιουργία καμπάνιας',
+      submitCreative:'Έλεγχος πολιτικής δημιουργικού',myCampaigns:'Οι καμπάνιες μου',refresh:'Ανανέωση',
       gymDescription:'Προπονήσεις και προκλήσεις με επιβεβαιωμένη συμμετοχή από γυμναστήριο. Η εφαρμογή ετοιμάζεται.',
       gymStatus:'Χωρίς THC ακόμη · Αναμονή επαληθευμένης σύνδεσης',
       campaignLabel:"Όνομα καμπάνιας",
@@ -699,7 +694,7 @@
       bidLabel:"Προσφορά (THC)",
       dailyLabel:"Ημερήσιο όριο (THC)",
       totalLabel:"Συνολικό όριο (THC)",
-      capsInfo:"Τα ποσά είναι προτεινόμενα όρια, όχι άμεση χρέωση. Οι νέες καμπάνιες χρειάζονται έγκριση.",
+      capsInfo:"Η δημιουργία δεν χρεώνει THC. Μετά τον έλεγχο πολιτικής, δέσμευσε ρητά το ακριβές budget.",
       campaignSelect:"Καμπάνια",
       creativeTitle:"Τίτλος",
       creativeImage:"Σύνδεσμος εικόνας (HTTPS)",
@@ -852,18 +847,20 @@
   }
   const dynamic = {
     en: { loading:'Loading campaigns…', pick:'Select campaign', createFirst:'Create a campaign first',
-      empty:'No campaigns yet. New campaigns await manual review.',status:'Status',unknown:'unknown',
+      empty:'No campaigns yet.',status:'Status',unknown:'unknown',
       bid:'Bid',unavailable:'Campaign list unavailable. Please sign in or try again.',
       login:'Sign in to your Earn Account first',failed:'Request failed',
-      campaignCreated:'Campaign {id} created. Pending review; not live or charged.',
+      campaignCreated:'Campaign {id} created and policy checked. Add a creative and explicitly fund it before delivery.',
       invalidLinks:'Select your campaign and use HTTPS image and destination URLs.',
       previewNeedTitle:'Enter an ad headline before previewing.',
-      artworkCreated:'Artwork submitted for review. It is not live until approved and funded.',
-      fundBtn:'Fund',activateBtn:'Activate',pauseBtn:'Pause',resumeBtn:'Resume',refundBtn:'Refund',reportBtn:'Report',
+      artworkCreated:'Creative policy check completed. It is not live until the campaign is fully funded.',
+      fundBtn:'Create & Fund',activateBtn:'Activate',pauseBtn:'Pause',resumeBtn:'Resume',refundBtn:'Refund',cancelBtn:'Cancel',reportBtn:'Report',
       escrowBal:'Escrow',pricingCpmMin:'CPM min bid',pricingCpmMax:'CPM max bid',pricingCpcMin:'CPC min bid',pricingCpcMax:'CPC max bid',
       fundAmount:'Amount (THC)',fundConfirm:'Confirm deposit',funding:'Processing…',funded:'Deposited {amount} THC',
       activating:'Activating…',activated:'Campaign activated',pausing:'Pausing…',paused:'Campaign paused',
       resuming:'Resuming…',resumed:'Campaign resumed',refunding:'Processing refund…',refunded:'Refunded {amount} THC',
+      cancelling:'Cancelling…',cancelled:'Campaign cancelled; residual reservation released.',
+      cancelConfirm:'Cancel this campaign and release its remaining reserved THC?',
       refundConfirm:'Refund remaining escrow? This cannot be undone.',reportLoading:'Loading report…',
       impressions:'Impressions',clicks:'Clicks',ctr:'CTR',spent:'Spent',vipCredits:'VIP credits',
       treasuryContrib:'Treasury',dailyBreakdown:'Daily breakdown',date:'Date',cost:'Cost',
@@ -874,14 +871,16 @@
       status:'Κατάσταση',unknown:'άγνωστη',bid:'Προσφορά',
       unavailable:'Η λίστα δεν είναι διαθέσιμη. Συνδέσου στο Earn ή προσπάθησε ξανά.',
       login:'Συνδέσου πρώτα στον λογαριασμό Earn',failed:'Αποτυχία αιτήματος',
-      campaignCreated:'Η καμπάνια {id} καταχωρίστηκε. Αναμένει έγκριση, δεν προβάλλεται ούτε χρεώθηκε.',
+      campaignCreated:'Η καμπάνια {id} δημιουργήθηκε και ελέγχθηκε από την πολιτική. Πρόσθεσε δημιουργικό και χρηματοδότησέ την ρητά.',
       invalidLinks:'Επίλεξε καμπάνια και χρησιμοποίησε συνδέσμους HTTPS για εικόνα και προορισμό.',previewNeedTitle:'Πληκτρολόγησε τίτλο για την προεπισκόπηση.',
-      artworkCreated:'Το δημιουργικό υποβλήθηκε για έγκριση. Δεν προβάλλεται μέχρι να εγκριθεί και να χρηματοδοτηθεί.',
-      fundBtn:'Χρηματοδότηση',activateBtn:'Ενεργοποίηση',pauseBtn:'Παύση',resumeBtn:'Συνέχεια',refundBtn:'Επιστροφή',reportBtn:'Αναφορά',
+      artworkCreated:'Ο έλεγχος πολιτικής του δημιουργικού ολοκληρώθηκε. Δεν προβάλλεται πριν από την πλήρη χρηματοδότηση.',
+      fundBtn:'Δημιουργία & Χρηματοδότηση',activateBtn:'Ενεργοποίηση',pauseBtn:'Παύση',resumeBtn:'Συνέχεια',refundBtn:'Επιστροφή',cancelBtn:'Ακύρωση',reportBtn:'Αναφορά',
       escrowBal:'Εγγύηση',pricingCpmMin:'CPM ελάχ.',pricingCpmMax:'CPM μέγ.',pricingCpcMin:'CPC ελάχ.',pricingCpcMax:'CPC μέγ.',
       fundAmount:'Ποσό (THC)',fundConfirm:'Επιβεβαίωση κατάθεσης',funding:'Επεξεργασία…',funded:'Κατατέθηκαν {amount} THC',
       activating:'Ενεργοποίηση…',activated:'Η καμπάνια ενεργοποιήθηκε',pausing:'Παύση…',paused:'Η καμπάνια σε παύση',
       resuming:'Συνέχεια…',resumed:'Η καμπάνια συνεχίστηκε',refunding:'Επεξεργασία επιστροφής…',refunded:'Επιστράφηκαν {amount} THC',
+      cancelling:'Ακύρωση…',cancelled:'Η καμπάνια ακυρώθηκε και αποδεσμεύτηκε το υπόλοιπο THC.',
+      cancelConfirm:'Ακύρωση καμπάνιας και αποδέσμευση του υπόλοιπου THC;',
       refundConfirm:'Επιστροφή υπολοίπου; Η ενέργεια δεν αναιρείται.',reportLoading:'Φόρτωση αναφοράς…',
       impressions:'Εμφανίσεις',clicks:'Κλικ',ctr:'CTR',spent:'Δαπάνη',vipCredits:'VIP πόντοι',
       treasuryContrib:'Ταμείο',dailyBreakdown:'Ημερήσια ανάλυση',date:'Ημερομηνία',cost:'Κόστος',
@@ -981,7 +980,6 @@
   const balanceBar = $('earn-balance-bar'), balanceValue = $('earn-balance-value'), pendingValue = $('earn-pending-value');
   const historySection = $('earn-history'), historyList = $('earn-history-list');
   const activityDialog = $('earn-activity-dialog'), activityCount = $('earn-activity-count');
-  const bitcoButton = $('earn-bitcotasks'), bitcoProvider = $('provider-bitcotasks');
   const pureButton = $('earn-pure'), pureProvider = $('provider-pure');
   const timewallButton = $('earn-timewall'), timewallProvider = $('provider-timewall');
   $('earn-christmas-timewall').addEventListener('click', () => {
@@ -997,7 +995,7 @@
 
   const promoAds = [
     { title: 'LitBits Faucet', desc: 'Earn free Bitcoin daily with the LitBits Faucet on Telegram. Claim, grow and withdraw your crypto.', url: 'https://t.me/litebits_faucet_bot/app?startapp=BPS0MGLI', badge: 'Thronos Recommends', cta: 'Open Faucet' },
-    { title: 'BitcoTasks', desc: 'Complete simple tasks and offers to earn crypto rewards instantly.', url: 'https://bitcotasks.com/promote/81663', badge: 'Sponsor', cta: 'Visit BitcoTasks' },
+    { title: 'BitcoTasks', desc: 'Sponsored external link; this is not a Thronos Earn offerwall and carries no THC credit.', url: 'https://bitcotasks.com/promote/81663', badge: 'Sponsor', cta: 'Visit BitcoTasks' },
   ];
   let promoIndex = Math.floor(Math.random() * promoAds.length);
   let _promoActive = false;
@@ -1007,7 +1005,23 @@
     _promoActive = true;
     durationSec = durationSec || 15;
     return new Promise(resolve => {
-      const ad = promoAds[promoIndex++ % promoAds.length];
+      let ad = promoAds[promoIndex++ % promoAds.length];
+      // Respect a 24h per-browser cap for this external house promotion.
+      // This is not a provider task, paid Earn click, or THC reward.
+      if (ad.title === 'BitcoTasks') {
+        const capKey = 'thronos_bitcotasks_sponsor_last_shown';
+        try {
+          const last = Number(localStorage.getItem(capKey) || 0);
+          if (Date.now() - last < 86400000) {
+            ad = promoAds[0];
+          } else {
+            localStorage.setItem(capKey, String(Date.now()));
+          }
+        } catch (_) {
+          // No storage: avoid showing a repeatedly uncapped sponsor.
+          ad = promoAds[0];
+        }
+      }
       const overlay = $('promo-overlay');
       $('promo-badge').textContent = ad.badge;
       $('promo-title').textContent = ad.title;
@@ -1206,14 +1220,25 @@
   $('earn-surveys').addEventListener('click', () => {
     openProviderWithPromo('cpx', '/api/earn/cpx/offerwall', t('surveysUnavail'));
   });
-  bitcoButton.addEventListener('click', () => {
-    openProvider('bitcotasks', '/api/earn/bitcotasks/offerwall', t('connectedBitco'), t('bitcoUnavail'));
-  });
   pureButton.addEventListener('click', () => {
     openProvider('pure', '/api/earn/pure/offerwall', t('connectedPure'), t('pureUnavail'));
   });
   timewallButton.addEventListener('click', () => {
     openProviderWithPromo('timewall', '/api/earn/timewall/offerwall', t('twUnavail'));
+  });
+  $('earn-gym-open').addEventListener('click', () => {
+    window.ThronosEarnTabs.open('train2earn', async () => {
+      const res = await fetch('/api/earn/t2e/discovery', { headers: earnAuthHeaders() });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.ok || !data.url) {
+        throw new Error(data.error || 'gym_offerwall_unavailable');
+      }
+      return data.url;
+    }, token || 'earn-session').then(() => {
+      setStatus('Train2Earn gym challenges opened. No automatic THC credit.');
+    }).catch(error => {
+      setStatus((error.message || 'gym_offerwall_unavailable').replace(/_/g, ' '), true);
+    });
   });
 
   function closeSurvey() {
@@ -1235,6 +1260,20 @@
 
   async function refreshDashboard() {
     const progressToken = token;
+    try {
+      const available = await fetch('/api/earn/providers', { headers: earnAuthHeaders() });
+      const body = await available.json().catch(() => ({}));
+      const gymReady = !!(available.ok && body.ok &&
+        body.providers?.some(item => item.id === 'train2earn' && item.enabled === true));
+      $('earn-gym-open').disabled = !gymReady;
+      const gymStatus = $('provider-train2earn').querySelector('.earn-provider-status');
+      if (gymStatus) gymStatus.textContent = gymReady
+        ? 'Gym challenges available · eligibility only, no THC credited automatically'
+        : 'Gym integration pending · no THC credited';
+    } catch (_) {
+      $('earn-gym-open').disabled = true;
+    }
+
     try {
       const progressRes = await fetch('/api/earn/goblins-wood/progress', { headers: earnAuthHeaders() });
       const progress = await progressRes.json();
@@ -1345,16 +1384,6 @@
         } else {
           $('earn-surveys').disabled = true; $('earn-surveys').textContent = t('cpxPending');
           $('cpx-status').textContent = t('cpxPending'); $('provider-cpx').classList.add('is-unavailable');
-        }
-        // BitcoTasks
-        const bitco = map['bitcotasks'];
-        if (bitco && bitco.enabled) {
-          bitcoButton.disabled = false; bitcoButton.textContent = t('openBitco');
-          $('bitcotasks-copy').textContent = t('bitcoReady');
-          $('bitcotasks-status').textContent = t('bitcoAvail'); bitcoProvider.classList.remove('is-unavailable');
-        } else {
-          bitcoButton.disabled = true; bitcoButton.textContent = t('bitcoSoon');
-          $('bitcotasks-status').textContent = t('bitcoPending'); bitcoProvider.classList.add('is-unavailable');
         }
         // PureSpectrum
         const pure = map['pure'];
@@ -1656,7 +1685,7 @@
 
 <script>
 /* Advertiser dashboard UI. Existing provider/interstitial/receipt scripts are untouched.
-   All campaign writes stay in pending_review and require backend approval/funding. */
+   Campaigns activate only after deterministic policy checks and explicit funding. */
 (() => {
   'use strict';
   const $ = id => document.getElementById(id);
@@ -1737,24 +1766,44 @@
     return btn;
   }
 
-  async function fundCampaign(campaignId, detailEl) {
+  async function fundCampaign(campaignId, detailEl, initialQuote) {
     const existing = detailEl.querySelector('.earn-fund-inline');
     if (existing) { existing.remove(); return; }
+    if (!initialQuote?.fundable) {
+      setFeedback('Funding requires approved campaign, creative, and reconciled escrow.', true);
+      return;
+    }
     const wrap = document.createElement('div');
     wrap.className = 'earn-fund-inline';
     const inp = document.createElement('input');
     inp.type = 'number'; inp.min = '0.000001'; inp.step = '0.000001';
     inp.placeholder = localized('fundAmount'); inp.required = true;
+    inp.value = String(initialQuote.funding_due || '');
+    const hint = document.createElement('small');
+    hint.textContent = 'Remaining budget: ' + String(initialQuote.remaining_budget) +
+      ' THC · Reserved: ' + String(initialQuote.reserved_thc) +
+      ' THC · Available: ' + String(initialQuote.available_thc) + ' THC';
     const btn = document.createElement('button');
     btn.type = 'button'; btn.textContent = localized('fundConfirm');
-    wrap.appendChild(inp); wrap.appendChild(btn);
+    wrap.appendChild(hint); wrap.appendChild(inp); wrap.appendChild(btn);
     detailEl.appendChild(wrap);
     inp.focus();
     btn.addEventListener('click', async () => {
       const amount = inp.value.trim();
-      if (!amount || Number(amount) <= 0) return;
+      if (!/^\\d+(?:\\.\\d{1,6})?$/.test(amount) || Number(amount) <= 0) return;
       btn.disabled = true; btn.textContent = localized('funding');
       try {
+        // Never submit a stale legacy charge: re-check owner, budget and
+        // escrow/reservation equality immediately before authorizing it.
+        const quote = await readApi('/api/earn/ads/campaign/' +
+          encodeURIComponent(campaignId) + '/funding-quote');
+        if (!quote.fundable || Number(amount) > Number(quote.funding_due)) {
+          throw new Error('Funding quote changed. Refresh the campaign.');
+        }
+        if (!window.confirm('Reserve ' + amount + ' THC from your Earn available balance for campaign ' +
+              campaignId + '? This is not a THR wallet transaction.')) {
+          btn.disabled = false; btn.textContent = localized('fundConfirm'); return;
+        }
         const intent = await post('/api/earn/ads/escrow/walletless/intent', {
           campaign_id: campaignId, action: 'deposit', amount,
         });
@@ -1892,12 +1941,24 @@
           }).catch(() => { escrowSpan.textContent = localized('escrowBal') + ': —'; });
           const actions = document.createElement('div');
           actions.className = 'earn-campaign-actions';
-          if (status === 'approved' || status === 'active') {
-            actions.appendChild(makeBtn('act-fund', localized('fundBtn'), () => fundCampaign(id, detail)));
-          }
-          if (status === 'approved') {
-            actions.appendChild(makeBtn('act-activate', localized('activateBtn'),
-              () => campaignAction(id, 'activate', null, 'activating', 'activated')));
+          if (['funding_required', 'approved', 'active', 'paused'].includes(status)) {
+            readApi('/api/earn/ads/campaign/' + encodeURIComponent(id) + '/funding-quote')
+              .then(quote => {
+                const funding = addText(detail, 'small',
+                  'THC funding due: ' + String(quote.funding_due) +
+                  ' · Escrow: ' + String(quote.escrow_balance) +
+                  ' · Reserved: ' + String(quote.reserved_thc));
+                funding.className = 'earn-campaign-funding-snapshot';
+                if (quote.fundable) {
+                  actions.prepend(makeBtn('act-fund', localized('fundBtn'),
+                    () => fundCampaign(id, detail, quote)));
+                } else if (quote.reason === 'escrow_reservation_mismatch') {
+                  addText(detail, 'small',
+                    'Funding review required: escrow/reservation records differ. No new charge.');
+                }
+              }).catch(() => {
+                addText(detail, 'small', 'Funding status unavailable; no charge permitted.');
+              });
           }
           if (status === 'active') {
             actions.appendChild(makeBtn('act-pause', localized('pauseBtn'),
@@ -1907,11 +1968,15 @@
             actions.appendChild(makeBtn('act-resume', localized('resumeBtn'),
               () => campaignAction(id, 'resume', null, 'resuming', 'resumed')));
           }
-          if (status === 'paused' || status === 'completed' || status === 'cancelled') {
+          if (['funding_required', 'manual_review', 'active', 'paused'].includes(status)) {
+            actions.appendChild(makeBtn('act-cancel', localized('cancelBtn'),
+              () => campaignAction(id, 'cancel', 'cancelConfirm', 'cancelling', 'cancelled')));
+          }
+          if (status === 'paused' || status === 'completed' || status === 'exhausted') {
             actions.appendChild(makeBtn('act-refund', localized('refundBtn'),
               () => campaignAction(id, 'refund', 'refundConfirm', 'refunding', 'refunded')));
           }
-          if (status !== 'pending_review') {
+          if (status !== 'draft' && status !== 'policy_check') {
             actions.appendChild(makeBtn('act-report', localized('reportBtn'),
               () => showReport(id, detail)));
           }

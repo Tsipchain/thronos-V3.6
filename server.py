@@ -30,7 +30,7 @@ from __future__ import annotations
 # - Real Fiat Gateway (Stripe + Bank Withdrawals) (V5.0)
 # - Admin Withdrawal Panel (V5.1)
 
-import os, json, time, hashlib, logging, secrets, random, uuid, zipfile, struct, binascii, tempfile, shutil, sqlite3, base64, hmac
+import os, json, time, hashlib, logging, secrets, random, uuid, zipfile, struct, binascii, tempfile, shutil, sqlite3, base64, hmac, math
 import sys
 import threading
 import queue
@@ -41,7 +41,7 @@ import qrcode
 import io
 import numpy as np
 import wave
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Tuple, Optional
 from PIL import Image
 
@@ -44432,6 +44432,102 @@ def ai_settings_page():
 # THR royalties from plays and tips from listeners.
 
 MUSIC_FILE = os.path.join(DATA_DIR, "music_registry.json")
+MUSIC_TIP_IDEMPOTENCY_FILE = os.path.join(DATA_DIR, "music_tip_idempotency.json")
+_MUSIC_TIP_IDEMPOTENCY_LOCK = threading.RLock()
+MUSIC_UPLOAD_IDEMPOTENCY_FILE = os.path.join(DATA_DIR, "music_upload_idempotency.json")
+_MUSIC_UPLOAD_IDEMPOTENCY_LOCK = threading.RLock()
+
+# Artist uploads are media/profile writes, not ledger writes.  Keep their
+# limits explicit and configurable so a mobile client cannot turn the Music
+# volume into an unbounded object store.
+MUSIC_AUDIO_MAX_BYTES = int(os.getenv("MUSIC_AUDIO_MAX_BYTES", str(50 * 1024 * 1024)))
+MUSIC_COVER_MAX_BYTES = int(os.getenv("MUSIC_COVER_MAX_BYTES", str(8 * 1024 * 1024)))
+MUSIC_UPLOAD_AUTH_MAX_AGE_SECONDS = int(os.getenv("MUSIC_UPLOAD_AUTH_MAX_AGE_SECONDS", "600"))
+MUSIC_AUDIO_EXTENSIONS = {".mp3", ".wav", ".ogg", ".flac", ".m4a"}
+MUSIC_COVER_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp"}
+MUSIC_AUDIO_MIME_TYPES = {
+    "audio/mpeg", "audio/mp3", "audio/wav", "audio/x-wav", "audio/ogg",
+    "audio/flac", "audio/x-flac", "audio/mp4", "audio/x-m4a",
+    "application/octet-stream",  # common mobile fallback; extension + magic still required
+}
+MUSIC_COVER_MIME_TYPES = {"image/jpeg", "image/png", "image/webp"}
+
+
+def _load_music_tip_idempotency() -> dict:
+    """Load the master-owned durable state for direct Music tip replays."""
+    state = load_json(MUSIC_TIP_IDEMPOTENCY_FILE, {"version": 1, "records": {}})
+    if not isinstance(state, dict):
+        state = {}
+    records = state.get("records")
+    if not isinstance(records, dict):
+        records = {}
+    return {"version": 1, "records": records}
+
+
+def _save_music_tip_idempotency(state: dict) -> None:
+    """Persist direct Music tip replay state without touching any pool file."""
+    save_json(MUSIC_TIP_IDEMPOTENCY_FILE, state)
+
+
+def _load_music_upload_idempotency() -> dict:
+    state = load_json(MUSIC_UPLOAD_IDEMPOTENCY_FILE, {"version": 1, "records": {}})
+    if not isinstance(state, dict) or not isinstance(state.get("records"), dict):
+        return {"version": 1, "records": {}}
+    return {"version": 1, "records": state["records"]}
+
+
+def _save_music_upload_idempotency(state: dict) -> None:
+    save_json(MUSIC_UPLOAD_IDEMPOTENCY_FILE, state)
+
+
+def _music_tip_request_key(data: dict) -> tuple[str | None, str | None, int]:
+    """Return the canonical tip key, accepting source_event_id only as an alias.
+
+    Direct tips are financial writes.  Requests without a key are rejected so
+    legacy callers cannot accidentally create an un-replayable debit.
+    """
+    raw_idempotency_key = data.get("idempotency_key")
+    raw_source_event_id = data.get("source_event_id")
+
+    if raw_idempotency_key is not None and not isinstance(raw_idempotency_key, str):
+        return None, "Invalid idempotency_key", 400
+    if raw_source_event_id is not None and not isinstance(raw_source_event_id, str):
+        return None, "Invalid source_event_id", 400
+
+    idempotency_key = (raw_idempotency_key or "").strip()
+    source_event_id = (raw_source_event_id or "").strip()
+    if idempotency_key and source_event_id and idempotency_key != source_event_id:
+        return None, "idempotency_key conflicts with source_event_id", 409
+
+    key = idempotency_key or source_event_id
+    if not key:
+        return None, "idempotency_key is required for direct Music tips", 400
+    if len(key) > 160 or any(ord(char) < 32 for char in key):
+        return None, "Invalid idempotency_key", 400
+    return key, None, 200
+
+
+def _music_tip_scope_id(sender: str, idempotency_key: str) -> str:
+    """Scope the caller-provided key to the authenticated sender."""
+    payload = {"sender": sender, "idempotency_key": idempotency_key}
+    encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
+def _music_tip_fingerprint(sender: str, track_id: str, artist_address: str,
+                           token_symbol: str, amount_dec: Decimal,
+                           network_fee: float) -> str:
+    """Fingerprint every value that affects a direct tip debit or credit."""
+    payload = {
+        "sender": sender,
+        "track_id": track_id,
+        "artist_address": artist_address,
+        "token_symbol": token_symbol,
+        "amount": str(amount_dec),
+        "fee": str(network_fee),
+    }
+    encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
 
 def load_music_registry():
@@ -44442,6 +44538,153 @@ def load_music_registry():
 def save_music_registry(registry):
     """Save music registry to file"""
     save_json(MUSIC_FILE, registry)
+
+
+def _music_upload_stream_size(file_storage) -> int:
+    """Return a multipart file size without consuming its stream."""
+    stream = file_storage.stream
+    try:
+        current = stream.tell()
+        stream.seek(0, os.SEEK_END)
+        size = int(stream.tell())
+        stream.seek(current)
+        return size
+    except (AttributeError, OSError, ValueError):
+        # Werkzeug normally exposes a seekable temporary stream.  If a custom
+        # client supplies a non-seekable stream, fail closed rather than save
+        # an unbounded upload.
+        return -1
+
+
+def _music_upload_magic_matches(file_storage, extension: str) -> bool:
+    """Check a small signature for the supported audio/container formats."""
+    stream = file_storage.stream
+    try:
+        current = stream.tell()
+        stream.seek(0)
+        header = stream.read(16)
+        stream.seek(current)
+    except (AttributeError, OSError, ValueError):
+        return False
+
+    if extension == ".mp3":
+        return header.startswith(b"ID3") or header[:2] in (b"\xff\xfb", b"\xff\xf3", b"\xff\xf2")
+    if extension == ".wav":
+        return header[:4] == b"RIFF" and header[8:12] == b"WAVE"
+    if extension == ".ogg":
+        return header.startswith(b"OggS")
+    if extension == ".flac":
+        return header.startswith(b"fLaC")
+    if extension == ".m4a":
+        return len(header) >= 8 and header[4:8] == b"ftyp"
+    return False
+
+
+def _music_upload_media_error(file_storage, *, kind: str) -> str | None:
+    """Validate extension, declared MIME, size and basic file signature."""
+    safe_name = secure_filename(file_storage.filename or "")
+    extension = os.path.splitext(safe_name)[1].lower()
+    if kind == "audio":
+        allowed_extensions = MUSIC_AUDIO_EXTENSIONS
+        allowed_mimes = MUSIC_AUDIO_MIME_TYPES
+        max_bytes = MUSIC_AUDIO_MAX_BYTES
+    else:
+        allowed_extensions = MUSIC_COVER_EXTENSIONS
+        allowed_mimes = MUSIC_COVER_MIME_TYPES
+        max_bytes = MUSIC_COVER_MAX_BYTES
+
+    if extension not in allowed_extensions:
+        return f"Invalid {kind} file extension"
+
+    mime = (file_storage.mimetype or "").split(";", 1)[0].strip().lower()
+    if mime and mime not in allowed_mimes:
+        return f"Invalid {kind} MIME type"
+
+    size = _music_upload_stream_size(file_storage)
+    if size < 1:
+        return f"Empty or unreadable {kind} file"
+    if size > max_bytes:
+        return f"{kind.title()} file exceeds the {max_bytes} byte limit"
+
+    if kind == "audio" and not _music_upload_magic_matches(file_storage, extension):
+        return "Audio file signature does not match its extension"
+    if kind == "cover":
+        try:
+            stream = file_storage.stream
+            current = stream.tell()
+            stream.seek(0)
+            with Image.open(stream) as image:
+                image.verify()
+            stream.seek(current)
+        except Exception:
+            return "Invalid cover image"
+    return None
+
+
+def _music_artist_auth(signed: dict, expected_action: str):
+    """Verify a Wallet V1 signed Music artist request and return its owner."""
+    ok, error, address = _verify_walletv1_new_format(signed, expected_action)
+    if not ok:
+        return None, (jsonify({
+            "status": "error",
+            "error": "artist_auth_failed",
+            "message": error.get("message", "Wallet signature verification failed"),
+        }), 403)
+
+    if not validate_thr_address(address):
+        return None, (jsonify({"status": "error", "error": "invalid_artist_address"}), 400)
+
+    timestamp = signed.get("timestamp", "")
+    try:
+        parsed_timestamp = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
+        if abs(time.time() - parsed_timestamp.timestamp()) > MUSIC_UPLOAD_AUTH_MAX_AGE_SECONDS:
+            return None, (jsonify({"status": "error", "error": "stale_upload_auth"}), 403)
+    except (TypeError, ValueError, OverflowError):
+        return None, (jsonify({"status": "error", "error": "invalid_upload_timestamp"}), 403)
+
+    return address, None
+
+
+def _music_upload_auth_from_form():
+    """Verify a Wallet V1 signed multipart upload and return its owner."""
+    signed = {
+        key: (request.form.get(key) or "").strip()
+        for key in (
+            "canonical_v1_address", "public_key", "bound_key_address", "signature",
+            "signature_format", "action", "timestamp", "nonce",
+        )
+    }
+    return _music_artist_auth(signed, "music_upload")
+
+
+def _music_signed_json_auth(data: dict, expected_action: str, path_address: str | None = None):
+    """Authenticate a Music JSON write and return its canonical owner.
+
+    Playlist/offline writes are master-owned state changes.  Do not trust a
+    caller-supplied address or the old auth_secret field; the Wallet V1
+    envelope is the only identity source for these mutations.
+    """
+    if not isinstance(data, dict):
+        return None, (jsonify({"ok": False, "error": "invalid_json_body"}), 400)
+
+    signed = {
+        key: (data.get(key) or "").strip()
+        for key in (
+            "canonical_v1_address", "public_key", "bound_key_address", "signature",
+            "signature_format", "action", "timestamp", "nonce",
+        )
+    }
+    address, auth_error = _music_artist_auth(signed, expected_action)
+    if auth_error:
+        return None, auth_error
+
+    supplied = (data.get("address") or data.get("wallet") or data.get("owner_address") or "").strip()
+    if supplied and supplied.upper() != address.upper():
+        return None, (jsonify({"ok": False, "error": "address_mismatch"}), 403)
+    if path_address and path_address.strip().upper() != address.upper():
+        return None, (jsonify({"ok": False, "error": "address_mismatch"}), 403)
+
+    return address, None
 
 
 def enrich_track_media(track: dict) -> dict:
@@ -44500,6 +44743,90 @@ MUSIC_SESSIONS_FILE = os.path.join(DATA_DIR, "music_sessions.json")
 MUSIC_GPS_FILE = os.path.join(DATA_DIR, "music_gps_telemetry.json")
 
 
+
+MUSIC_TELEMETRY_TENANT_ID = "thronos_music"
+MUSIC_TELEMETRY_MAX_FIELD_LENGTH = 120
+
+
+def _music_telemetry_context(payload: dict, *, require_session: bool = False,
+                             require_idempotency: bool = False,
+                             require_event: bool = False):
+    """Validate the non-financial identity boundary for Music telemetry."""
+    if not isinstance(payload, dict):
+        return None, (jsonify({"ok": False, "error": "invalid_json_body"}), 400)
+
+    def field(name: str, required: bool = True) -> str:
+        value = payload.get(name)
+        if value is None:
+            value = ""
+        value = str(value).strip()
+        if required and not value:
+            raise ValueError(f"{name} required")
+        if len(value) > MUSIC_TELEMETRY_MAX_FIELD_LENGTH:
+            raise ValueError(f"{name} too long")
+        return value
+
+    try:
+        tenant_id = field("tenant_id")
+        app_id = field("app_id")
+        device_id = field("device_id")
+        source = field("source")
+        session_id = field("session_id", require_session)
+        idempotency_key = field("idempotency_key", require_idempotency)
+        event_id = field("event_id", require_event)
+    except ValueError as exc:
+        return None, (jsonify({"ok": False, "error": str(exc)}), 400)
+
+    if tenant_id != MUSIC_TELEMETRY_TENANT_ID:
+        return None, (jsonify({"ok": False, "error": "invalid_music_tenant"}), 403)
+    return {
+        "tenant_id": tenant_id,
+        "app_id": app_id,
+        "device_id": device_id,
+        "source": source,
+        "session_id": session_id,
+        "idempotency_key": idempotency_key,
+        "event_id": event_id,
+    }, None
+
+
+def _music_coordinate(value, *, minimum: float, maximum: float, name: str):
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        raise ValueError(f"{name} invalid")
+    if not math.isfinite(number) or number < minimum or number > maximum:
+        raise ValueError(f"{name} invalid")
+    return number
+
+
+def _music_hash(value: dict) -> str:
+    encoded = json.dumps(value, sort_keys=True, separators=(",", ":"), default=str)
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
+def _music_track_and_artist(track_id: str):
+    if not track_id:
+        return None, ""
+    registry = load_music_registry()
+    for track in registry.get("tracks", []):
+        candidate_id = str(track.get("id") or track.get("track_id") or "").strip()
+        if candidate_id == track_id:
+            artist = str(track.get("artist_address") or track.get("artist") or "").strip()
+            return track, artist
+    return None, ""
+
+
+def _music_source_route_hash(context: dict) -> str:
+    return _music_hash({
+        "tenant_id": context["tenant_id"],
+        "app_id": context["app_id"],
+        "device_id": context["device_id"],
+        "source": context["source"],
+        "path": request.path,
+    })
+
+
 def _proxy_music_request(path: str, payload: dict | None = None, timeout: int = 2):
     if not READ_ONLY:
         return None
@@ -44517,198 +44844,270 @@ def _proxy_music_request(path: str, payload: dict | None = None, timeout: int = 
         return None
 
 
+
 @app.route("/api/music/session/start", methods=["POST"])
 def api_music_session_start():
-    """
-    Start music session with optional GPS tracking.
-
-    Payload:
-    - address: Wallet address (required)
-    - track_id: Track being played (optional)
-    - artist_address: Artist wallet (optional)
-    - gps_lat: Initial GPS latitude (optional)
-    - gps_lng: Initial GPS longitude (optional)
-    - source: Session source (default: "modal")
-
-    DB Integration: Tracks music plays in music_plays table for telemetry
-    """
-    payload = request.get_json() or {}
+    payload = request.get_json(silent=True) or {}
+    address, auth_error = _music_signed_json_auth(payload, "music_session_start")
+    if auth_error:
+        return auth_error
+    context, context_error = _music_telemetry_context(payload, require_idempotency=True)
+    if context_error:
+        return context_error
     if READ_ONLY:
         response = _proxy_music_request("/api/music/session/start", payload)
         if response is not None:
             return jsonify(response.json()), response.status_code
 
-    address = (payload.get("address") or "").strip()
-    track_id = (payload.get("track_id") or "").strip()
-    artist_address = (payload.get("artist_address") or "").strip()
-    gps_lat = payload.get("gps_lat")
-    gps_lng = payload.get("gps_lng")
-
-    session_id = f"MUSIC-{int(time.time())}-{secrets.token_hex(4)}"
-
-    # Legacy: Save to JSON file (backward compatibility)
+    track_id = str(payload.get("track_id") or "").strip()
+    supplied_artist = str(payload.get("artist_address") or "").strip()
+    track, registered_artist = _music_track_and_artist(track_id)
+    if track_id and track is None:
+        return jsonify({"ok": False, "error": "unknown_track"}), 404
+    if track_id and supplied_artist and registered_artist and supplied_artist.upper() != registered_artist.upper():
+        return jsonify({"ok": False, "error": "track_artist_mismatch"}), 403
+    artist_address = registered_artist or supplied_artist
+    request_hash = _music_hash({
+        "address": address.upper(),
+        "track_id": track_id,
+        "artist_address": artist_address.upper(),
+        **context,
+        "gps_lat": payload.get("gps_lat", payload.get("latitude")),
+        "gps_lng": payload.get("gps_lng", payload.get("longitude")),
+        "carplay": bool(payload.get("carplay")),
+        "android_auto": bool(payload.get("android_auto")),
+    })
     sessions = load_json(MUSIC_SESSIONS_FILE, [])
-    sessions.append({
+    for existing in sessions:
+        if (existing.get("address") or "").upper() == address.upper() and existing.get("idempotency_key") == context["idempotency_key"]:
+            if existing.get("request_hash") != request_hash:
+                return jsonify({"ok": False, "error": "session_idempotency_conflict"}), 409
+            return jsonify({
+                "ok": True,
+                "session_id": existing["session_id"],
+                "tenant_id": existing.get("tenant_id"),
+                "app_id": existing.get("app_id"),
+                "device_id": existing.get("device_id"),
+                "source": existing.get("source"),
+                "source_route_hash": existing.get("source_route_hash"),
+                "idempotent_replay": True,
+            }), 200
+
+    now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+    session_id = f"MUSIC-{int(time.time())}-{secrets.token_hex(4)}"
+    session = {
         "session_id": session_id,
         "address": address,
         "track_id": track_id,
         "artist_address": artist_address,
-        "started_at": time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime()),
-        "source": payload.get("source", "modal"),
+        "tenant_id": context["tenant_id"],
+        "app_id": context["app_id"],
+        "device_id": context["device_id"],
+        "source": context["source"],
+        "source_route_hash": _music_source_route_hash(context),
+        "idempotency_key": context["idempotency_key"],
+        "request_hash": request_hash,
+        "started_at": now,
+        "server_started_at": now,
         "user_agent": request.headers.get("User-Agent", ""),
-        "gps_lat": gps_lat,
-        "gps_lng": gps_lng,
-    })
+        "gps_lat": payload.get("gps_lat", payload.get("latitude")),
+        "gps_lng": payload.get("gps_lng", payload.get("longitude")),
+        "car_context": bool(payload.get("car_context") or payload.get("carplay") or payload.get("android_auto")),
+    }
+    sessions.append(session)
     save_json(MUSIC_SESSIONS_FILE, sessions)
-
-    # NEW: Track in DB for GPS/Music telemetry
     if track_id and address:
         try:
             _track_music_play(
                 track_id=track_id,
                 wallet_address=address,
                 artist_address=artist_address or None,
-                gps_lat=gps_lat,
-                gps_lng=gps_lng,
+                gps_lat=session["gps_lat"],
+                gps_lng=session["gps_lng"],
             )
-        except Exception as e:
-            logger.warning(f"Failed to track music play in DB: {e}")
-
-    return jsonify({"ok": True, "session_id": session_id}), 200
+        except Exception as exc:
+            logger.warning("[MUSIC] Failed to track session play: %s", exc)
+    return jsonify({
+        "ok": True,
+        "session_id": session_id,
+        "tenant_id": context["tenant_id"],
+        "app_id": context["app_id"],
+        "device_id": context["device_id"],
+        "source": context["source"],
+        "source_route_hash": session["source_route_hash"],
+    }), 200
 
 
 @app.route("/api/music/session/end", methods=["POST"])
 def api_music_session_end():
-    """
-    End music session and record tip amount.
-
-    Payload:
-    - session_id: Music session ID (required)
-    - reason: End reason (optional, default: "modal_close")
-    - tip_amount: Tip amount in THR (optional, default: 0.0)
-
-    DB Integration: Updates music_plays record with tip_amount and duration
-    """
-    payload = request.get_json() or {}
+    payload = request.get_json(silent=True) or {}
+    address, auth_error = _music_signed_json_auth(payload, "music_session_end")
+    if auth_error:
+        return auth_error
+    context, context_error = _music_telemetry_context(payload, require_session=True, require_idempotency=True)
+    if context_error:
+        return context_error
+    try:
+        tip_amount = float(payload.get("tip_amount", 0.0) or 0.0)
+    except (TypeError, ValueError):
+        return jsonify({"ok": False, "error": "tip_amount_not_supported"}), 400
+    if tip_amount != 0.0:
+        return jsonify({"ok": False, "error": "tip_amount_not_supported"}), 400
     if READ_ONLY:
         response = _proxy_music_request("/api/music/session/end", payload)
         if response is not None:
             return jsonify(response.json()), response.status_code
 
-    session_id = (payload.get("session_id") or "").strip()
-    if not session_id:
-        return jsonify({"ok": False, "error": "session_id required"}), 400
-
-    # Legacy: Update JSON file (backward compatibility)
     sessions = load_json(MUSIC_SESSIONS_FILE, [])
-    session_found = None
-    for session in sessions:
-        if session.get("session_id") == session_id and not session.get("ended_at"):
-            ended_at = time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime())
-            session["ended_at"] = ended_at
-            session["ended_reason"] = payload.get("reason", "modal_close")
-            session_found = session
-            break
-    save_json(MUSIC_SESSIONS_FILE, sessions)
+    session = next((item for item in sessions if item.get("session_id") == context["session_id"]), None)
+    if not session:
+        return jsonify({"ok": False, "error": "session_not_found"}), 404
+    if (session.get("address") or "").upper() != address.upper():
+        return jsonify({"ok": False, "error": "session_owner_mismatch"}), 403
+    for key in ("tenant_id", "app_id", "device_id", "source"):
+        if session.get(key) != context[key]:
+            return jsonify({"ok": False, "error": "session_context_mismatch"}), 403
 
-    # NEW: Update DB with tip amount and duration
-    if session_found:
-        track_id = session_found.get("track_id")
-        address = session_found.get("address")
-        tip_amount = float(payload.get("tip_amount", 0.0))
+    request_hash = _music_hash({
+        "session_id": context["session_id"],
+        **context,
+        "reason": str(payload.get("reason") or "modal_close"),
+        "tip_amount": 0.0,
+    })
+    if session.get("ended_at"):
+        if session.get("end_idempotency_key") == context["idempotency_key"] and session.get("end_request_hash") == request_hash:
+            return jsonify({"ok": True, "session_id": context["session_id"], "idempotent_replay": True}), 200
+        return jsonify({"ok": False, "error": "session_already_ended"}), 409
 
-        # Calculate session duration
+    ended_at = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+    session["ended_at"] = ended_at
+    session["server_ended_at"] = ended_at
+    session["ended_reason"] = str(payload.get("reason") or "modal_close")[:MUSIC_TELEMETRY_MAX_FIELD_LENGTH]
+    session["end_idempotency_key"] = context["idempotency_key"]
+    session["end_request_hash"] = request_hash
+    try:
+        started_dt = datetime.fromisoformat(str(session.get("server_started_at") or "").replace("Z", "+00:00"))
+        ended_dt = datetime.fromisoformat(ended_at.replace("Z", "+00:00"))
+        duration_seconds = max(0, int((ended_dt - started_dt).total_seconds()))
+    except (TypeError, ValueError, OverflowError):
         duration_seconds = None
+    save_json(MUSIC_SESSIONS_FILE, sessions)
+    if session.get("track_id") and session.get("address"):
         try:
-            started_at = session_found.get("started_at")
-            ended_at = session_found.get("ended_at")
-            if started_at and ended_at:
-                start_time = time.mktime(time.strptime(started_at, "%Y-%m-%d %H:%M:%S UTC"))
-                end_time = time.mktime(time.strptime(ended_at, "%Y-%m-%d %H:%M:%S UTC"))
-                duration_seconds = int(end_time - start_time)
-        except Exception as e:
-            logger.warning(f"Failed to calculate session duration: {e}")
-
-        # Update music play record with tip and duration
-        if track_id and address:
-            try:
-                _update_music_play_tip(track_id, address, tip_amount, duration_seconds)
-            except Exception as e:
-                logger.warning(f"Failed to update music play tip in DB: {e}")
-
-    return jsonify({"ok": True, "session_id": session_id}), 200
+            _update_music_play_tip(session["track_id"], session["address"], 0.0, duration_seconds)
+        except Exception as exc:
+            logger.warning("[MUSIC] Failed to update session duration: %s", exc)
+    return jsonify({"ok": True, "session_id": context["session_id"], "duration_seconds": duration_seconds}), 200
 
 
 @app.route("/api/music/gps_telemetry", methods=["POST"])
 def api_music_gps_telemetry():
-    """
-    Submit GPS telemetry during music playback.
-
-    Payload:
-    - session_id: Music session ID
-    - address: Wallet address
-    - track_id: Currently playing track (optional)
-    - artist_address: Artist wallet (optional)
-    - latitude: GPS latitude (required)
-    - longitude: GPS longitude (required)
-    - altitude: GPS altitude (optional)
-    - speed: GPS speed (optional)
-    - heading: GPS heading (optional)
-
-    DB Integration: Creates new music_plays entry with GPS coords
-    """
-    payload = request.get_json() or {}
+    payload = request.get_json(silent=True) or {}
+    address, auth_error = _music_signed_json_auth(payload, "music_gps_telemetry")
+    if auth_error:
+        return auth_error
+    context, context_error = _music_telemetry_context(payload, require_session=True, require_event=True)
+    if context_error:
+        return context_error
     if READ_ONLY:
         response = _proxy_music_request("/api/music/gps_telemetry", payload)
         if response is not None:
             return jsonify(response.json()), response.status_code
 
-    latitude = payload.get("latitude")
-    longitude = payload.get("longitude")
-    if latitude is None or longitude is None:
-        return jsonify({"ok": False, "error": "latitude and longitude required"}), 400
+    sessions = load_json(MUSIC_SESSIONS_FILE, [])
+    session = next((item for item in sessions if item.get("session_id") == context["session_id"]), None)
+    if not session:
+        return jsonify({"ok": False, "error": "session_not_found"}), 404
+    if (session.get("address") or "").upper() != address.upper():
+        return jsonify({"ok": False, "error": "session_owner_mismatch"}), 403
+    for key in ("tenant_id", "app_id", "device_id", "source"):
+        if session.get(key) != context[key]:
+            return jsonify({"ok": False, "error": "session_context_mismatch"}), 403
+    if session.get("ended_at"):
+        return jsonify({"ok": False, "error": "session_ended"}), 409
+    try:
+        latitude = _music_coordinate(payload.get("latitude"), minimum=-90, maximum=90, name="latitude")
+        longitude = _music_coordinate(payload.get("longitude"), minimum=-180, maximum=180, name="longitude")
+    except ValueError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
 
+    track_id = str(session.get("track_id") or "")
+    artist_address = str(session.get("artist_address") or "")
+    request_hash = _music_hash({
+        "session_id": context["session_id"],
+        "event_id": context["event_id"],
+        "latitude": latitude,
+        "longitude": longitude,
+        "altitude": payload.get("altitude"),
+        "speed": payload.get("speed"),
+        "heading": payload.get("heading"),
+        "tenant_id": context["tenant_id"],
+        "app_id": context["app_id"],
+        "device_id": context["device_id"],
+        "source": context["source"],
+    })
+    gps_data = load_json(MUSIC_GPS_FILE, [])
+    existing = next((item for item in gps_data if item.get("session_id") == context["session_id"] and item.get("event_id") == context["event_id"]), None)
+    if existing:
+        if existing.get("request_hash") != request_hash:
+            return jsonify({"ok": False, "error": "telemetry_event_conflict"}), 409
+        return jsonify({
+            "ok": True,
+            "entry_id": existing["entry_id"],
+            "session_id": context["session_id"],
+            "telemetry_hash": existing.get("telemetry_hash"),
+            "session_gps_points": sum(1 for item in gps_data if item.get("session_id") == context["session_id"]),
+            "artist_reward_paid": 0.0,
+            "idempotent_replay": True,
+        }), 200
+
+    ts_now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
     entry_id = f"MUSIC-GPS-{int(time.time())}-{secrets.token_hex(4)}"
-    ts_now = time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime())
-    session_id = payload.get("session_id") or f"MSESS-{int(time.time())}-{secrets.token_hex(4)}"
-    address = (payload.get("address") or "").strip()
-    track_id = payload.get("track_id")
-    artist_address = (payload.get("artist_address") or "").strip()
-
-    # Build GPS entry
     entry = {
-        "session_id": session_id,
+        "session_id": context["session_id"],
         "address": address,
+        "tenant_id": context["tenant_id"],
+        "app_id": context["app_id"],
+        "device_id": context["device_id"],
+        "source": context["source"],
+        "event_id": context["event_id"],
         "latitude": latitude,
         "longitude": longitude,
         "altitude": payload.get("altitude"),
         "speed": payload.get("speed"),
         "heading": payload.get("heading"),
         "timestamp": payload.get("timestamp") or ts_now,
+        "server_timestamp": ts_now,
         "entry_id": entry_id,
         "track_id": track_id,
+        "artist_address": artist_address,
+        "request_hash": request_hash,
     }
-    gps_data = load_json(MUSIC_GPS_FILE, [])
+    entry["telemetry_hash"] = _music_hash({
+        "entry_id": entry_id,
+        "session_id": context["session_id"],
+        "event_id": context["event_id"],
+        "address": address.upper(),
+        "latitude": latitude,
+        "longitude": longitude,
+        "server_timestamp": ts_now,
+    })
     gps_data.append(entry)
     if len(gps_data) > 1000:
         gps_data = gps_data[-1000:]
     save_json(MUSIC_GPS_FILE, gps_data)
 
-    # Hash the GPS data point for IoT chain verification
-    telemetry_payload = f"{address}:{latitude}:{longitude}:{entry.get('altitude','')}:{entry.get('speed','')}:{ts_now}"
-    telemetry_hash = hashlib.sha256(telemetry_payload.encode()).hexdigest()
-
-    # Record telemetry hash on IoT chain for ASIC verification
     chain = load_json(CHAIN_FILE, [])
-    iot_tx = {
+    chain.append({
         "type": "iot_telemetry",
         "kind": "music_gps_telemetry",
         "category": "iot",
-        "from": address or "anonymous",
+        "from": address,
         "to": AI_WALLET_ADDRESS,
         "amount": 0,
-        "telemetry_hash": telemetry_hash,
-        "session_id": session_id,
+        "telemetry_hash": entry["telemetry_hash"],
+        "session_id": context["session_id"],
+        "event_id": context["event_id"],
         "track_id": track_id,
         "timestamp": ts_now,
         "tx_id": entry_id,
@@ -44718,91 +45117,39 @@ def api_music_gps_telemetry():
             "data_type": "music_gps_telemetry",
             "lat": latitude,
             "lng": longitude,
-            "telemetry_hash": telemetry_hash,
-            "session_id": session_id,
-        }
-    }
-    chain.append(iot_tx)
+            "telemetry_hash": entry["telemetry_hash"],
+            "tenant_id": context["tenant_id"],
+            "app_id": context["app_id"],
+            "device_id": context["device_id"],
+            "source": context["source"],
+            "session_id": context["session_id"],
+            "event_id": context["event_id"],
+            "reward_settlement": "not_in_telemetry",
+        },
+    })
     save_json(CHAIN_FILE, chain)
-
-    # Record T2E training contribution (route data for autopilot AI)
-    if address:
+    try:
         record_training_contribution(
             device_id=f"LISTENER-{address[:16]}",
             wallet_address=address,
             data_type="music_telemetry",
             data_points=1,
-            gps_data={"lat": latitude, "lng": longitude, "speed": payload.get("speed"), "heading": payload.get("heading")}
+            gps_data={"lat": latitude, "lng": longitude, "speed": payload.get("speed"), "heading": payload.get("heading")},
         )
-
-    # Track music play in DB if track info provided
+    except Exception as exc:
+        logger.warning("[MUSIC] Failed to record training contribution: %s", exc)
     if track_id and address:
         try:
-            _track_music_play(
-                track_id=track_id,
-                wallet_address=address,
-                artist_address=artist_address,
-                gps_lat=float(latitude),
-                gps_lng=float(longitude),
-            )
-        except Exception as e:
-            logger.warning(f"Failed to track GPS telemetry in DB: {e}")
-
-    # Count session GPS points - reward artist from plays when enough accumulate
-    session_points = sum(1 for g in gps_data if g.get("session_id") == session_id)
-    artist_reward_paid = 0.0
-    PLAY_ROYALTY = 0.0001  # THR per play/session tick
-
-    # Every 10 GPS samples in a session = 1 play reward to artist
-    if session_points > 0 and session_points % 10 == 0 and artist_address and track_id:
-        try:
-            ledger = load_json(LEDGER_FILE, {})
-            ai_balance = float(ledger.get(AI_WALLET_ADDRESS, 0))
-            if ai_balance >= PLAY_ROYALTY:
-                ledger[AI_WALLET_ADDRESS] = round(ai_balance - PLAY_ROYALTY, 6)
-                ledger[artist_address] = round(float(ledger.get(artist_address, 0)) + PLAY_ROYALTY, 6)
-                save_json(LEDGER_FILE, ledger)
-                artist_reward_paid = PLAY_ROYALTY
-
-                # Record artist play reward on chain
-                reward_tx = {
-                    "type": "music_royalty",
-                    "kind": "music_royalty",
-                    "category": "music_royalty",
-                    "from": AI_WALLET_ADDRESS,
-                    "to": artist_address,
-                    "amount": PLAY_ROYALTY,
-                    "track_id": track_id,
-                    "session_id": session_id,
-                    "timestamp": ts_now,
-                    "tx_id": f"PLAY-REWARD-{int(time.time())}-{secrets.token_hex(4)}",
-                    "status": "confirmed",
-                    "thr_address": artist_address,
-                    "note": f"Play royalty from music telemetry session",
-                    "meta": {
-                        "track_id": track_id,
-                        "session_id": session_id,
-                        "session_gps_points": session_points,
-                        "royalty_type": "play_reward",
-                        "pool_source": "AI_WALLET",
-                        "listener": address,
-                    }
-                }
-                chain = load_json(CHAIN_FILE, [])
-                chain.append(reward_tx)
-                save_json(CHAIN_FILE, chain)
-                persist_normalized_tx(reward_tx)
-                logger.info(f"[MUSIC_TELEMETRY] Play reward {PLAY_ROYALTY} THR to artist {artist_address} (session {session_id}, {session_points} points)")
-        except Exception as e:
-            logger.warning(f"Failed to pay play royalty: {e}")
-
+            _track_music_play(track_id=track_id, wallet_address=address, artist_address=artist_address or None, gps_lat=latitude, gps_lng=longitude)
+        except Exception as exc:
+            logger.warning("[MUSIC] Failed to track GPS play: %s", exc)
     return jsonify({
         "ok": True,
         "entry_id": entry_id,
-        "session_id": session_id,
-        "telemetry_hash": telemetry_hash,
-        "session_gps_points": session_points,
-        "artist_reward_paid": artist_reward_paid,
+        "session_id": context["session_id"],
+        "telemetry_hash": entry["telemetry_hash"],
+        "session_gps_points": sum(1 for item in gps_data if item.get("session_id") == context["session_id"]),
+        "artist_reward_paid": 0.0,
     }), 200
 
 
@@ -44896,14 +45243,30 @@ def api_v1_music_artist(artist_address):
 
 @app.route("/api/v1/music/register_artist", methods=["POST"])
 def api_v1_music_register_artist():
-    """Register as an artist on the platform"""
+    """Register or update an artist profile through Wallet V1 auth."""
+    if READ_ONLY or NODE_ROLE != "master":
+        return jsonify({
+            "status": "error",
+            "error": "read_only_node",
+            "message": "Artist profile writes must be submitted to the master node",
+            "node_role": NODE_ROLE,
+        }), 403
+
     data = request.get_json() or {}
-    address = (data.get("address") or "").strip()
+    address, auth_error = _music_artist_auth(data, "music_artist_profile")
+    if auth_error:
+        return auth_error
+
+    requested_address = (data.get("address") or "").strip()
+    if requested_address and requested_address != address:
+        return jsonify({
+            "status": "error",
+            "error": "artist_ownership_mismatch",
+            "message": "address must match the signed Wallet V1 address",
+        }), 403
+
     artist_name = (data.get("name") or "").strip()
     bio = (data.get("bio") or "").strip()
-
-    if not address or not validate_thr_address(address):
-        return jsonify({"status": "error", "message": "Invalid THR address"}), 400
 
     if not artist_name or len(artist_name) < 2:
         return jsonify({"status": "error", "message": "Artist name required (min 2 chars)"}), 400
@@ -45030,24 +45393,52 @@ def _transfer_course_teacher(old_address: str, new_address: str) -> int:
 @app.route("/api/v1/music/upload", methods=["POST"])
 @app.route("/api/music/upload", methods=["POST"])
 def api_v1_music_upload():
-    """Upload a new track"""
+    """Upload a new track through the canonical Wallet V1 artist contract.
+
+    The request is multipart so browsers and mobile clients can send audio and
+    cover art together.  Identity comes from the signed Wallet V1 envelope,
+    never from a caller-controlled ``artist_address`` field.
+    """
+    if READ_ONLY or NODE_ROLE != "master":
+        return jsonify({
+            "status": "error",
+            "error": "read_only_node",
+            "message": "Music uploads must be submitted to the master node",
+            "node_role": NODE_ROLE,
+        }), 403
+
+    artist_address, auth_error = _music_upload_auth_from_form()
+    if auth_error:
+        return auth_error
+
     # Handle form data
-    artist_address = (request.form.get("artist_address") or "").strip()
+    requested_artist_address = (request.form.get("artist_address") or "").strip()
+    if requested_artist_address and requested_artist_address != artist_address:
+        return jsonify({
+            "status": "error",
+            "error": "artist_ownership_mismatch",
+            "message": "artist_address must match the signed Wallet V1 address",
+        }), 403
+
     title = (request.form.get("title") or "").strip()
     genre = (request.form.get("genre") or "Other").strip()
     description = (request.form.get("description") or "").strip()
-    status = (request.form.get("status") or "published").strip().lower()
+    status = (request.form.get("status") or "draft").strip().lower()
     raw_playlist_ids = request.form.getlist("playlist_ids") or []
     if not raw_playlist_ids:
         raw_value = (request.form.get("playlist_ids") or "").strip()
         if raw_value:
             raw_playlist_ids = [pid.strip() for pid in raw_value.split(",") if pid.strip()]
 
-    if not artist_address or not validate_thr_address(artist_address):
-        return jsonify({"status": "error", "message": "Invalid artist address"}), 400
-
     if not title or len(title) < 2:
         return jsonify({"status": "error", "message": "Track title required"}), 400
+
+    if status not in {"draft", "published"}:
+        return jsonify({
+            "status": "error",
+            "error": "invalid_track_status",
+            "message": "status must be draft or published",
+        }), 400
 
     registry = load_music_registry()
 
@@ -45063,29 +45454,98 @@ def api_v1_music_upload():
     if not audio_file.filename:
         return jsonify({"status": "error", "message": "Empty filename"}), 400
 
-    # Validate file type
-    allowed_extensions = {'.mp3', '.wav', '.ogg', '.flac', '.m4a'}
-    ext = os.path.splitext(secure_filename(audio_file.filename))[1].lower()
-    if ext not in allowed_extensions:
-        return jsonify({"status": "error", "message": f"Invalid file type. Allowed: {', '.join(allowed_extensions)}"}), 400
+    audio_error = _music_upload_media_error(audio_file, kind="audio")
+    if audio_error:
+        return jsonify({"status": "error", "error": "invalid_audio", "message": audio_error}), 400
+
+    cover_file = request.files.get("cover")
+    if cover_file and cover_file.filename:
+        cover_error = _music_upload_media_error(cover_file, kind="cover")
+        if cover_error:
+            return jsonify({"status": "error", "error": "invalid_cover", "message": cover_error}), 400
+
+    idempotency_key = (request.form.get("idempotency_key") or "").strip()
+    if not idempotency_key or len(idempotency_key) > 160 or any(ord(char) < 32 for char in idempotency_key):
+        return jsonify({
+            "status": "error",
+            "error": "idempotency_key_required",
+            "message": "idempotency_key is required for Music uploads",
+        }), 400
+
+    fingerprint_payload = {
+        "artist_address": artist_address,
+        "title": title,
+        "genre": genre,
+        "description": description,
+        "status": status,
+        "audio_filename": secure_filename(audio_file.filename),
+        "audio_size": _music_upload_stream_size(audio_file),
+        "cover_filename": secure_filename(cover_file.filename) if cover_file and cover_file.filename else "",
+        "cover_size": _music_upload_stream_size(cover_file) if cover_file and cover_file.filename else 0,
+        "playlist_ids": sorted(pid for pid in raw_playlist_ids if pid),
+    }
+    upload_fingerprint = hashlib.sha256(
+        json.dumps(fingerprint_payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("utf-8")
+    ).hexdigest()
+    upload_scope_id = _music_tip_scope_id(artist_address, f"music-upload:{idempotency_key}")
+
+    with _MUSIC_UPLOAD_IDEMPOTENCY_LOCK:
+        upload_state = _load_music_upload_idempotency()
+        existing_upload = upload_state["records"].get(upload_scope_id)
+        if existing_upload:
+            if existing_upload.get("fingerprint") != upload_fingerprint:
+                return jsonify({
+                    "status": "error",
+                    "error": "idempotency_conflict",
+                    "message": "idempotency_key was already used with different upload data",
+                }), 409
+            if existing_upload.get("status") == "confirmed" and existing_upload.get("track"):
+                return jsonify({
+                    "ok": True,
+                    "status": "success",
+                    "track": existing_upload["track"],
+                    "idempotency_key": idempotency_key,
+                    "idempotent_replay": True,
+                }), 200
+            return jsonify({
+                "status": "error",
+                "error": "upload_in_progress",
+                "message": "An upload with this idempotency_key is still being reconciled",
+            }), 409
+
+        upload_state["records"][upload_scope_id] = {
+            "status": "in_progress",
+            "fingerprint": upload_fingerprint,
+            "artist_address": artist_address,
+            "idempotency_key": idempotency_key,
+            "created_at": datetime.utcnow().isoformat(timespec="seconds") + "Z",
+        }
+        _save_music_upload_idempotency(upload_state)
+
+    saved_files = []
+    registry_saved = False
 
     try:
         # Generate track ID
         track_id = f"TRACK-{int(time.time())}-{secrets.token_hex(4)}"
 
         # Save audio file in persistent media volume
+        ext = os.path.splitext(secure_filename(audio_file.filename))[1].lower()
         audio_filename = f"{track_id}{ext}"
         audio_relative = os.path.join("music_audio", audio_filename)
-        audio_file.save(os.path.join(MEDIA_DIR, audio_relative))
+        audio_path = os.path.join(MEDIA_DIR, audio_relative)
+        audio_file.save(audio_path)
+        saved_files.append(audio_path)
 
-        # Handle cover art if provided (stored as <track_id>.jpg under music_covers)
+        # Handle cover art if provided, preserving the validated format.
         cover_relative = None
-        if "cover" in request.files:
-            cover_file = request.files["cover"]
-            if cover_file.filename:
-                cover_filename = f"{track_id}.jpg"
-                cover_relative = os.path.join("music_covers", cover_filename)
-                cover_file.save(os.path.join(MEDIA_DIR, cover_relative))
+        if cover_file and cover_file.filename:
+            cover_ext = os.path.splitext(secure_filename(cover_file.filename))[1].lower()
+            cover_filename = f"{track_id}{cover_ext}"
+            cover_relative = os.path.join("music_covers", cover_filename)
+            cover_path = os.path.join(MEDIA_DIR, cover_relative)
+            cover_file.save(cover_path)
+            saved_files.append(cover_path)
 
         # Create track entry
         published = status == "published"
@@ -45109,6 +45569,7 @@ def api_v1_music_upload():
         registry["tracks"].append(track)
         registry["plays"][track_id] = []
         save_music_registry(registry)
+        registry_saved = True
 
         logger.info(f"Track uploaded: {title} by {registry['artists'][artist_address]['name']}")
 
@@ -45122,13 +45583,31 @@ def api_v1_music_upload():
         track = enrich_track_media(track)
         track["play_count"] = 0
 
+        with _MUSIC_UPLOAD_IDEMPOTENCY_LOCK:
+            upload_state = _load_music_upload_idempotency()
+            upload_state["records"][upload_scope_id].update({
+                "status": "confirmed",
+                "track": track,
+                "confirmed_at": datetime.utcnow().isoformat(timespec="seconds") + "Z",
+            })
+            _save_music_upload_idempotency(upload_state)
+
         return jsonify({
             "ok": True,
             "status": "success",
-            "track": track
+            "track": track,
+            "idempotency_key": idempotency_key,
+            "idempotent_replay": False,
         }), 201
 
     except Exception as e:
+        if not registry_saved:
+            for saved_path in saved_files:
+                try:
+                    if os.path.isfile(saved_path):
+                        os.remove(saved_path)
+                except OSError:
+                    logger.warning("Failed to clean partial Music upload: %s", saved_path)
         logger.error(f"Track upload error: {e}", exc_info=True)
         return jsonify({"ok": False, "status": "error", "message": f"Upload failed: {str(e)}"}), 500
 
@@ -45247,7 +45726,34 @@ def api_v1_music_tip():
         return jsonify({"status": "error", "message": f"Tip error: {type(_tip_exc).__name__}: {_tip_exc}"}), 500
 
 def _api_v1_music_tip_impl():
-    data = request.get_json() or {}
+    """Create one direct artist tip with a sender-scoped replay guard.
+
+    ``idempotency_key`` is required for all three public aliases.  The older
+    ``source_event_id`` name is accepted as a compatibility alias; if both
+    names are present they must match.  A missing key is rejected because a
+    financial debit without a replay identity cannot be made safely
+    backward-compatible.
+    """
+    data = request.get_json(silent=True) or {}
+    if not isinstance(data, dict):
+        return jsonify({"status": "error", "message": "Invalid tip payload"}), 400
+
+    # Direct tip writes are authoritative master writes.  Keep the explicit
+    # check in addition to the global read-only middleware so a misconfigured
+    # replica cannot reach the ledger mutation path.
+    if READ_ONLY or NODE_ROLE != "master":
+        return jsonify({
+            "status": "error",
+            "error": "read_only_node",
+            "message": "Music tip writes must be submitted to the master node",
+            "node_role": NODE_ROLE,
+        }), 403
+
+    idempotency_key, key_error, key_status = _music_tip_request_key(data)
+    if key_error:
+        error_name = "idempotency_conflict" if key_status == 409 else "idempotency_key_required" if "required" in key_error else "invalid_idempotency_key"
+        return jsonify({"status": "error", "error": error_name, "message": key_error}), key_status
+
     track_id = (data.get("track_id") or "").strip()
     from_address = (data.get("from_address") or "").strip()
     token_symbol = (data.get("token_symbol") or "THR").strip().upper() or "THR"
@@ -45271,6 +45777,8 @@ def _api_v1_music_tip_impl():
     if not track:
         return jsonify({"status": "error", "message": "Track not found"}), 404
 
+    # The artist is resolved from the registered track, never from the
+    # request body.  This keeps ownership and payment attribution coupled.
     artist_address = track["artist_address"]
 
     # Support walletV1BuildSignedRequest format (canonical_v1_address + signature at top level)
@@ -45278,7 +45786,8 @@ def _api_v1_music_tip_impl():
         tip_auth_ok, tip_auth_err, tip_addr = _verify_walletv1_new_format(data, "tip")
         if not tip_auth_ok:
             return jsonify({"status": "error", "message": tip_auth_err.get("message", "Signature verification failed")}), 403
-        # Override from_address with verified canonical address
+        # Override from_address with verified canonical address before the key
+        # is scoped or fingerprinted.
         from_address = tip_addr or from_address
     else:
         ok, _, error_key = validate_effective_auth(from_address, auth_secret, passphrase)
@@ -45301,165 +45810,236 @@ def _api_v1_music_tip_impl():
     artist_amount = amount
     network_fee = 0.0
     fee_split_info = {}
+    token_meta = None
 
     if token_symbol == "THR":
-        # Calculate network fee on top of tip amount
         network_fee = round(max(MUSIC_TIP_MIN_FEE, amount * MUSIC_TIP_FEE_RATE), 6)
-        total_cost = round(amount + network_fee, 6)
-
-        ledger = load_json(LEDGER_FILE, {})
-        sender_balance = float(ledger.get(from_address, 0))
-        if sender_balance < total_cost:
-            return jsonify({"status": "error", "message": f"Insufficient balance (need {total_cost} THR: {amount} tip + {network_fee} fee)"}), 400
-
-        # Debit sender: tip + fee
-        ledger[from_address] = round(sender_balance - total_cost, 6)
-        # Credit artist: 100% of tip amount
-        ledger[artist_address] = round(float(ledger.get(artist_address, 0)) + amount, 6)
-        save_json(LEDGER_FILE, ledger)
-
-        # Split the fee: 50% agent wallet, 50% burned
-        fee_split_info = split_and_credit_fee(network_fee, source="music_tip")
-        new_balance = ledger[from_address]
     elif token_symbol == "WBTC":
-        wbtc_ledger = load_json(WBTC_LEDGER_FILE, {})
-        sender_balance = float(wbtc_ledger.get(from_address, 0.0))
-        if sender_balance < amount:
-            return jsonify({"status": "error", "message": "Insufficient WBTC balance"}), 400
-        wbtc_ledger[from_address] = round(sender_balance - amount, 8)
-        wbtc_ledger[artist_address] = round(float(wbtc_ledger.get(artist_address, 0.0)) + amount, 8)
-        save_json(WBTC_LEDGER_FILE, wbtc_ledger)
-        new_balance = wbtc_ledger[from_address]
+        pass
     else:
-        token_balances = load_token_balances()
-        # Use get_all_tokens() (base + custom catalog) instead of CUSTOM_TOKENS_FILE directly
+        # Validate the asset before reserving the idempotency key so an
+        # unsupported asset can never leave a pending financial intent.
         token_meta = next((t for t in get_all_tokens() if (t.get("symbol") or "").upper() == token_symbol), None)
         if not token_meta:
             return jsonify({"status": "error", "message": f"Unknown token: {token_symbol}"}), 400
         if not token_meta.get("transferable", True):
             return jsonify({"status": "error", "message": f"Token {token_symbol} is not transferable"}), 400
 
-        token_balances.setdefault(token_symbol, {})
-        sender_balance = float(token_balances[token_symbol].get(from_address, 0.0))
-        if sender_balance < amount:
-            return jsonify({"status": "error", "message": f"Insufficient {token_symbol} balance"}), 400
-
-        tok_dec = _token_decimals(token_symbol)
-        token_balances[token_symbol][from_address] = round(sender_balance - amount, tok_dec)
-        token_balances[token_symbol][artist_address] = round(float(token_balances[token_symbol].get(artist_address, 0.0)) + amount, tok_dec)
-        save_token_balances(token_balances)
-        new_balance = token_balances[token_symbol][from_address]
-
-    for t in registry["tracks"]:
-        if t["id"] == track_id:
-            if token_symbol == "THR":
-                t["tips_total"] = float(t.get("tips_total", 0)) + amount
-            token_totals = t.get("tips_by_token") if isinstance(t.get("tips_by_token"), dict) else {}
-            token_totals[token_symbol] = round(float(token_totals.get(token_symbol, 0.0)) + amount, 6)
-            t["tips_by_token"] = token_totals
-            break
-
-    if artist_address in registry["artists"]:
-        earnings = registry["artists"][artist_address].get("token_earnings")
-        earnings = earnings if isinstance(earnings, dict) else {}
-        earnings[token_symbol] = round(float(earnings.get(token_symbol, 0.0)) + artist_amount, 6)
-        registry["artists"][artist_address]["token_earnings"] = earnings
-        if token_symbol == "THR":
-            registry["artists"][artist_address]["total_earnings"] = float(registry["artists"][artist_address].get("total_earnings", 0)) + artist_amount
-
-    save_music_registry(registry)
-
-    # Record on-chain transaction
-    chain = load_json(CHAIN_FILE, [])
-    tx_id = f"MUSIC-TIP-{token_symbol}-{int(time.time())}-{secrets.token_hex(4)}"
-    ts_now = time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime())
-    tx = {
-        "type": "music_tip",
-        "kind": "music_tip",
-        "category": "music_tip",
-        "track_id": track_id,
-        "track_title": track["title"],
-        "from": from_address,
-        "to": artist_address,
-        "amount": amount,
-        "artist_amount": artist_amount,
-        "fee_burned": network_fee,
-        "fee_split": fee_split_info if fee_split_info else None,
-        "symbol": token_symbol,
-        "asset_symbol": token_symbol,
-        "token_symbol": token_symbol,
-        "timestamp": ts_now,
-        "tx_id": tx_id,
-        "status": "confirmed",
-        "thr_address": from_address,
-        "note": f"Music tip: {track['title']} ({amount} {token_symbol})",
-        "meta": {
-            "track_id": track_id,
-            "track_title": track.get("title"),
-            "artist_address": artist_address,
-            "artist_name": track.get("artist_name", "Unknown"),
-            "tip_type": "music_tip",
-            "fee": network_fee,
-            "fee_agent_share": fee_split_info.get("agent_share", 0) if fee_split_info else 0,
-            "fee_burned": fee_split_info.get("burn_share", 0) if fee_split_info else 0,
-        }
-    }
-
-    gps_data = None
-    if gps_lat is not None and gps_lng is not None:
-        gps_data = {"lat": gps_lat, "lng": gps_lng}
-        tx["gps_data"] = gps_data
-        tx["gps_recorded"] = True
-
-    chain.append(tx)
-    save_json(CHAIN_FILE, chain)
-    # Also persist to tx_log for wallet history
-    persist_normalized_tx(tx)
-    update_last_block(tx, is_block=False)
-
-    _track_music_play(
-        track_id=track_id,
-        wallet_address=from_address,
-        artist_address=artist_address,
-        duration_seconds=duration_seconds,
-        gps_lat=gps_lat,
-        gps_lng=gps_lng,
-        tip_amount=amount if token_symbol == "THR" else 0.0,
+    fingerprint = _music_tip_fingerprint(
+        from_address,
+        track_id,
+        artist_address,
+        token_symbol,
+        amount_dec,
+        network_fee,
     )
+    scope_id = _music_tip_scope_id(from_address, idempotency_key)
 
-    if gps_data:
-        record_training_contribution(
-            device_id=f"TIPPER-{from_address[:16]}",
+    # The in-process lock serializes the check/reserve/debit sequence on the
+    # master.  The durable reservation is written before the debit: if the
+    # process fails after a partial financial write, a retry fails closed with
+    # tip_in_progress rather than risking a second debit.
+    with _MUSIC_TIP_IDEMPOTENCY_LOCK:
+        idempotency_state = _load_music_tip_idempotency()
+        existing = idempotency_state["records"].get(scope_id)
+        if existing:
+            if existing.get("fingerprint") != fingerprint:
+                return jsonify({
+                    "status": "error",
+                    "error": "idempotency_conflict",
+                    "message": "Idempotency key was already used with a different tip payload",
+                }), 409
+            if existing.get("status") == "confirmed" and isinstance(existing.get("response"), dict):
+                replay = dict(existing["response"])
+                replay["idempotent_replay"] = True
+                return jsonify(replay), 200
+            return jsonify({
+                "status": "error",
+                "error": "tip_in_progress",
+                "message": "A tip with this idempotency key is already being processed",
+            }), 409
+
+        # Preflight balances while the same lock protects the reservation.
+        ledger = None
+        wbtc_ledger = None
+        token_balances = None
+        total_cost = amount
+        if token_symbol == "THR":
+            total_cost = round(amount + network_fee, 6)
+            ledger = load_json(LEDGER_FILE, {})
+            sender_balance = float(ledger.get(from_address, 0))
+            if sender_balance < total_cost:
+                return jsonify({"status": "error", "message": f"Insufficient balance (need {total_cost} THR: {amount} tip + {network_fee} fee)"}), 400
+        elif token_symbol == "WBTC":
+            wbtc_ledger = load_json(WBTC_LEDGER_FILE, {})
+            sender_balance = float(wbtc_ledger.get(from_address, 0.0))
+            if sender_balance < amount:
+                return jsonify({"status": "error", "message": "Insufficient WBTC balance"}), 400
+        else:
+            token_balances = load_token_balances()
+            token_balances.setdefault(token_symbol, {})
+            sender_balance = float(token_balances[token_symbol].get(from_address, 0.0))
+            if sender_balance < amount:
+                return jsonify({"status": "error", "message": f"Insufficient {token_symbol} balance"}), 400
+
+        idempotency_state["records"][scope_id] = {
+            "version": 1,
+            "idempotency_key": idempotency_key,
+            "sender": from_address,
+            "fingerprint": fingerprint,
+            "status": "processing",
+            "created_at": datetime.utcnow().isoformat(timespec="seconds") + "Z",
+        }
+        _save_music_tip_idempotency(idempotency_state)
+
+        if token_symbol == "THR":
+            # Debit sender: tip + fee
+            ledger[from_address] = round(sender_balance - total_cost, 6)
+            # Credit artist: 100% of tip amount
+            ledger[artist_address] = round(float(ledger.get(artist_address, 0)) + amount, 6)
+            save_json(LEDGER_FILE, ledger)
+
+            # Split the fee: 50% agent wallet, 50% burned
+            fee_split_info = split_and_credit_fee(network_fee, source="music_tip")
+            new_balance = ledger[from_address]
+        elif token_symbol == "WBTC":
+            wbtc_ledger[from_address] = round(sender_balance - amount, 8)
+            wbtc_ledger[artist_address] = round(float(wbtc_ledger.get(artist_address, 0.0)) + amount, 8)
+            save_json(WBTC_LEDGER_FILE, wbtc_ledger)
+            new_balance = wbtc_ledger[from_address]
+        else:
+            tok_dec = _token_decimals(token_symbol)
+            token_balances[token_symbol][from_address] = round(sender_balance - amount, tok_dec)
+            token_balances[token_symbol][artist_address] = round(float(token_balances[token_symbol].get(artist_address, 0.0)) + amount, tok_dec)
+            save_token_balances(token_balances)
+            new_balance = token_balances[token_symbol][from_address]
+
+        for t in registry["tracks"]:
+            if t["id"] == track_id:
+                if token_symbol == "THR":
+                    t["tips_total"] = float(t.get("tips_total", 0)) + amount
+                token_totals = t.get("tips_by_token") if isinstance(t.get("tips_by_token"), dict) else {}
+                token_totals[token_symbol] = round(float(token_totals.get(token_symbol, 0.0)) + amount, 6)
+                t["tips_by_token"] = token_totals
+                break
+
+        if artist_address in registry["artists"]:
+            earnings = registry["artists"][artist_address].get("token_earnings")
+            earnings = earnings if isinstance(earnings, dict) else {}
+            earnings[token_symbol] = round(float(earnings.get(token_symbol, 0.0)) + artist_amount, 6)
+            registry["artists"][artist_address]["token_earnings"] = earnings
+            if token_symbol == "THR":
+                registry["artists"][artist_address]["total_earnings"] = float(registry["artists"][artist_address].get("total_earnings", 0)) + artist_amount
+
+        save_music_registry(registry)
+
+        # Record on-chain transaction
+        chain = load_json(CHAIN_FILE, [])
+        tx_id = f"MUSIC-TIP-{token_symbol}-{int(time.time())}-{secrets.token_hex(4)}"
+        ts_now = time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime())
+        tx = {
+            "type": "music_tip",
+            "kind": "music_tip",
+            "category": "music_tip",
+            "track_id": track_id,
+            "track_title": track["title"],
+            "from": from_address,
+            "to": artist_address,
+            "amount": amount,
+            "artist_amount": artist_amount,
+            "fee_burned": network_fee,
+            "fee_split": fee_split_info if fee_split_info else None,
+            "symbol": token_symbol,
+            "asset_symbol": token_symbol,
+            "token_symbol": token_symbol,
+            "idempotency_key": idempotency_key,
+            "timestamp": ts_now,
+            "tx_id": tx_id,
+            "status": "confirmed",
+            "thr_address": from_address,
+            "note": f"Music tip: {track['title']} ({amount} {token_symbol})",
+            "meta": {
+                "track_id": track_id,
+                "track_title": track.get("title"),
+                "artist_address": artist_address,
+                "artist_name": track.get("artist_name", "Unknown"),
+                "tip_type": "music_tip",
+                "fee": network_fee,
+                "fee_agent_share": fee_split_info.get("agent_share", 0) if fee_split_info else 0,
+                "fee_burned": fee_split_info.get("burn_share", 0) if fee_split_info else 0,
+                "idempotency_key": idempotency_key,
+            }
+        }
+
+        gps_data = None
+        if gps_lat is not None and gps_lng is not None:
+            gps_data = {"lat": gps_lat, "lng": gps_lng}
+            tx["gps_data"] = gps_data
+            tx["gps_recorded"] = True
+
+        chain.append(tx)
+        save_json(CHAIN_FILE, chain)
+        # Also persist to tx_log for wallet history
+        persist_normalized_tx(tx)
+        update_last_block(tx, is_block=False)
+
+        _track_music_play(
+            track_id=track_id,
             wallet_address=from_address,
-            data_type="music_telemetry",
-            data_points=1,
-            gps_data=gps_data
+            artist_address=artist_address,
+            duration_seconds=duration_seconds,
+            gps_lat=gps_lat,
+            gps_lng=gps_lng,
+            tip_amount=amount if token_symbol == "THR" else 0.0,
         )
 
-    event = emit_crosschain_event("MUSIC_TIP", {
-        "tx_id": tx_id,
-        "track_id": track_id,
-        "from": from_address,
-        "to": artist_address,
-        "token_symbol": token_symbol,
-        "amount": str(amount_dec),
-        "fee": str(network_fee),
-    }, status="confirmed")
+        if gps_data:
+            record_training_contribution(
+                device_id=f"TIPPER-{from_address[:16]}",
+                wallet_address=from_address,
+                data_type="music_telemetry",
+                data_points=1,
+                gps_data=gps_data
+            )
 
-    return jsonify({
-        "status": "success",
-        "tx_status": "confirmed",
-        "event_id": event.get("event_id"),
-        "tx_id": tx_id,
-        "token_symbol": token_symbol,
-        "amount": amount,
-        "artist_amount": artist_amount,
-        "network_fee": network_fee,
-        "fee_split": fee_split_info,
-        "new_balance": new_balance,
-        "gps_recorded": bool(gps_lat and gps_lng),
-        "t2e_contribution_recorded": bool(gps_data)
-    }), 200
+        event = emit_crosschain_event("MUSIC_TIP", {
+            "tx_id": tx_id,
+            "track_id": track_id,
+            "from": from_address,
+            "to": artist_address,
+            "token_symbol": token_symbol,
+            "amount": str(amount_dec),
+            "fee": str(network_fee),
+            "idempotency_key": idempotency_key,
+        }, status="confirmed")
+
+        response_payload = {
+            "status": "success",
+            "tx_status": "confirmed",
+            "event_id": event.get("event_id"),
+            "tx_id": tx_id,
+            "token_symbol": token_symbol,
+            "idempotency_key": idempotency_key,
+            "amount": amount,
+            "artist_amount": artist_amount,
+            "network_fee": network_fee,
+            "fee_split": fee_split_info,
+            "new_balance": new_balance,
+            "gps_recorded": bool(gps_lat and gps_lng),
+            "t2e_contribution_recorded": bool(gps_data),
+            "idempotent_replay": False,
+        }
+
+        idempotency_state["records"][scope_id].update({
+            "status": "confirmed",
+            "tx_id": tx_id,
+            "event_id": event.get("event_id"),
+            "response": response_payload,
+            "confirmed_at": datetime.utcnow().isoformat(timespec="seconds") + "Z",
+        })
+        _save_music_tip_idempotency(idempotency_state)
+
+        return jsonify(response_payload), 200
 
 
 @app.route("/api/v1/music/search")
@@ -45809,7 +46389,14 @@ def api_music_create_playlist(wallet):
     PRIORITY 10: Create new playlist for wallet.
     Stores in DATA_DIR/music/playlists/<wallet>.json
     """
+    if READ_ONLY or NODE_ROLE != "master":
+        return jsonify({"ok": False, "error": "read_only_node"}), 403
+
     data = request.get_json() or {}
+    signed_address, auth_error = _music_signed_json_auth(data, "music_playlist_create", wallet)
+    if auth_error:
+        return auth_error
+
     name = data.get("name", "").strip()
     description = data.get("description", "").strip()
     track_ids = data.get("track_ids", [])
@@ -45819,11 +46406,11 @@ def api_music_create_playlist(wallet):
         return jsonify({"ok": False, "error": "Playlist name required"}), 400
 
     try:
-        new_playlist = _create_music_playlist(wallet, name)
+        new_playlist = _create_music_playlist(signed_address, name)
         if track_ids:
             for track_id in track_ids:
-                _add_track_to_playlist(new_playlist["id"], track_id, wallet)
-        app.logger.info(f"🎵 Playlist Created: {name} → {wallet} | {len(track_ids)} tracks")
+                _add_track_to_playlist(new_playlist["id"], track_id, signed_address)
+        app.logger.info(f"🎵 Playlist Created: {name} → {signed_address} | {len(track_ids)} tracks")
 
         return jsonify({
             "ok": True,
@@ -45843,8 +46430,15 @@ def api_music_create_playlist(wallet):
 @app.route("/api/music/playlists/<wallet>/<playlist_id>", methods=["DELETE"])
 def api_music_delete_playlist(wallet, playlist_id):
     """PRIORITY 10: Delete playlist."""
+    if READ_ONLY or NODE_ROLE != "master":
+        return jsonify({"ok": False, "error": "read_only_node"}), 403
+
     try:
-        deleted, message = _delete_music_playlist(playlist_id, wallet)
+        data = request.get_json(silent=True) or {}
+        signed_address, auth_error = _music_signed_json_auth(data, "music_playlist_delete", wallet)
+        if auth_error:
+            return auth_error
+        deleted, message = _delete_music_playlist(playlist_id, signed_address)
         if not deleted:
             return jsonify({"ok": False, "error": message}), 404
 
@@ -45866,60 +46460,37 @@ def api_music_delete_playlist(wallet, playlist_id):
 def api_music_offline_save():
     """
     PRIORITY 10: Save track for offline listening.
-    Tip-eligible: Users can tip 0.01 THR to artist when saving offline.
+    Offline storage is a non-financial state change. Direct tips use the
+    separate signed music tip endpoint and never piggyback on this request.
     """
-    data = request.get_json() or {}
-    wallet = data.get("wallet", "").strip()
-    track_id = data.get("track_id", "").strip()
-    send_tip = data.get("send_tip", False)
+    if READ_ONLY or NODE_ROLE != "master":
+        return jsonify({"ok": False, "error": "read_only_node"}), 403
 
-    if not wallet or not track_id:
-        return jsonify({"ok": False, "error": "Missing wallet or track_id"}), 400
+    data = request.get_json() or {}
+    wallet, auth_error = _music_signed_json_auth(data, "music_offline_save")
+    if auth_error:
+        return auth_error
+
+    track_id = data.get("track_id", "").strip()
+
+    if not track_id:
+        return jsonify({"ok": False, "error": "Missing track_id"}), 400
+    if data.get("send_tip"):
+        return jsonify({
+            "ok": False,
+            "error": "offline_tip_requires_direct_tip",
+            "message": "Offline save does not mutate the ledger; use the signed direct tip flow separately.",
+        }), 409
 
     try:
-        # Load music registry to get artist info
+        # Validate the track before recording the offline preference.
         registry = load_music_registry()
         track = next((t for t in registry["tracks"] if t["id"] == track_id), None)
 
         if not track:
             return jsonify({"ok": False, "error": "Track not found"}), 404
 
-        artist_wallet = track.get("artist_address")
-        tip_amount = 0.01  # 0.01 THR tip for offline save
-
-        # Handle optional tip
         tip_sent = False
-        if send_tip and artist_wallet and wallet != artist_wallet:
-            ledger = load_json(LEDGER_FILE, {})
-            wallet_balance = float(ledger.get(wallet, 0.0))
-
-            if wallet_balance >= tip_amount:
-                # Deduct from user, credit to artist
-                ledger[wallet] = round(wallet_balance - tip_amount, 6)
-                ledger[artist_wallet] = round(float(ledger.get(artist_wallet, 0.0)) + tip_amount, 6)
-                save_json(LEDGER_FILE, ledger)
-
-                # Create tip transaction
-                chain = load_json(CHAIN_FILE, [])
-                tx = {
-                    "type": "music_offline_tip",
-                    "tx_id": f"MUSIC_TIP-{len(chain)}-{int(time.time())}",
-                    "from": wallet,
-                    "to": artist_wallet,
-                    "amount": tip_amount,
-                    "track_id": track_id,
-                    "track_title": track.get("title", "Unknown"),
-                    "timestamp": time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime()),
-                    "status": "confirmed",
-                    "meta": {"feature": "music", "category": "music_tip"},
-                }
-                chain.append(tx)
-                save_json(CHAIN_FILE, chain)
-                update_last_block(tx, is_block=False)
-                persist_normalized_tx(tx)
-
-                tip_sent = True
-                app.logger.info(f"🎵 Offline Tip: {wallet} → {artist_wallet} | {tip_amount} THR | Track: {track_id}")
 
         # Save to offline storage
         offline_file = os.path.join(MUSIC_PLAYLISTS_DIR, f"{wallet}_offline.json")
@@ -45936,8 +46507,8 @@ def api_music_offline_save():
             "track_id": track_id,
             "saved_offline": True,
             "tip_sent": tip_sent,
-            "tip_amount": tip_amount if tip_sent else 0,
-            "message": "Track saved for offline listening" + (" with tip sent to artist" if tip_sent else "")
+            "tip_amount": 0,
+            "message": "Track saved for offline listening"
         }), 200
 
     except Exception as e:
@@ -45987,8 +46558,15 @@ def api_music_get_offline(wallet):
 @app.route("/api/music/offline/<wallet>/<track_id>", methods=["DELETE"])
 def api_music_remove_offline(wallet, track_id):
     """PRIORITY 10: Remove track from offline storage."""
+    if READ_ONLY or NODE_ROLE != "master":
+        return jsonify({"ok": False, "error": "read_only_node"}), 403
+
     try:
-        offline_file = os.path.join(MUSIC_PLAYLISTS_DIR, f"{wallet}_offline.json")
+        data = request.get_json(silent=True) or {}
+        signed_address, auth_error = _music_signed_json_auth(data, "music_offline_remove", wallet)
+        if auth_error:
+            return auth_error
+        offline_file = os.path.join(MUSIC_PLAYLISTS_DIR, f"{signed_address}_offline.json")
         offline_data = load_json(offline_file, {"tracks": []})
 
         if track_id in offline_data.get("tracks", []):
@@ -46018,14 +46596,20 @@ def api_music_remove_offline(wallet, track_id):
 @app.route("/api/music/playlists/<wallet>/<playlist_id>/add", methods=["POST"])
 def api_music_playlist_add_track(wallet, playlist_id):
     """PRIORITY 10: Add track to playlist."""
+    if READ_ONLY or NODE_ROLE != "master":
+        return jsonify({"ok": False, "error": "read_only_node"}), 403
+
     data = request.get_json() or {}
+    signed_address, auth_error = _music_signed_json_auth(data, "music_playlist_add", wallet)
+    if auth_error:
+        return auth_error
     track_id = data.get("track_id", "").strip()
 
     if not track_id:
         return jsonify({"ok": False, "error": "Missing track_id"}), 400
 
     try:
-        added, message = _add_track_to_playlist(playlist_id, track_id, wallet)
+        added, message = _add_track_to_playlist(playlist_id, track_id, signed_address)
         if not added:
             return jsonify({"ok": False, "error": message}), 404
 
@@ -46046,14 +46630,20 @@ def api_music_playlist_add_track(wallet, playlist_id):
 @app.route("/api/music/playlists/<wallet>/<playlist_id>/remove", methods=["POST"])
 def api_music_playlist_remove_track(wallet, playlist_id):
     """PRIORITY 10: Remove track from playlist."""
+    if READ_ONLY or NODE_ROLE != "master":
+        return jsonify({"ok": False, "error": "read_only_node"}), 403
+
     data = request.get_json() or {}
+    signed_address, auth_error = _music_signed_json_auth(data, "music_playlist_remove", wallet)
+    if auth_error:
+        return auth_error
     track_id = data.get("track_id", "").strip()
 
     if not track_id:
         return jsonify({"ok": False, "error": "Missing track_id"}), 400
 
     try:
-        removed, message = _remove_track_from_playlist(playlist_id, track_id, wallet)
+        removed, message = _remove_track_from_playlist(playlist_id, track_id, signed_address)
         if not removed:
             return jsonify({"ok": False, "error": message}), 404
 
@@ -46189,8 +46779,13 @@ def api_music_playlists():
 @app.route("/api/music/playlists", methods=["POST"])
 def api_music_playlists_create():
     """Create a new playlist (DB-backed)."""
+    if READ_ONLY or NODE_ROLE != "master":
+        return jsonify({"ok": False, "error": "read_only_node"}), 403
+
     data = request.get_json() or {}
-    address = (data.get("address") or "").strip()
+    address, auth_error = _music_signed_json_auth(data, "music_playlist_create")
+    if auth_error:
+        return auth_error
     title = (data.get("title") or data.get("name") or "").strip()
     track_ids = data.get("track_ids") or []
 
@@ -46218,8 +46813,13 @@ def api_music_playlists_create_alias():
 @app.route("/api/music/playlists/add_track", methods=["POST"])
 def api_music_playlists_add_track():
     """Add a track to a playlist (DB-backed)."""
+    if READ_ONLY or NODE_ROLE != "master":
+        return jsonify({"ok": False, "error": "read_only_node"}), 403
+
     data = request.get_json() or {}
-    address = (data.get("address") or "").strip()
+    address, auth_error = _music_signed_json_auth(data, "music_playlist_add")
+    if auth_error:
+        return auth_error
     playlist_id = (data.get("playlist_id") or "").strip()
     track_id = (data.get("track_id") or "").strip()
 
@@ -46239,8 +46839,13 @@ def api_music_playlists_add_track():
 @app.route("/api/music/playlists/<playlist_id>/items", methods=["POST"])
 def api_music_playlist_add_item(playlist_id):
     """Add a track to a playlist (DB-backed)."""
+    if READ_ONLY or NODE_ROLE != "master":
+        return jsonify({"ok": False, "error": "read_only_node"}), 403
+
     data = request.get_json() or {}
-    address = (data.get("address") or "").strip()
+    address, auth_error = _music_signed_json_auth(data, "music_playlist_add")
+    if auth_error:
+        return auth_error
     track_id = (data.get("track_id") or "").strip()
     if not track_id:
         return jsonify({"ok": False, "error": "track_id required"}), 400
@@ -46262,7 +46867,13 @@ def api_music_playlist_add_item(playlist_id):
 )
 def api_music_playlist_remove_item(playlist_id, track_id):
     """Remove a track from a playlist (DB-backed)."""
-    address = (request.args.get("address") or "").strip()
+    if READ_ONLY or NODE_ROLE != "master":
+        return jsonify({"ok": False, "error": "read_only_node"}), 403
+
+    data = request.get_json(silent=True) or {}
+    address, auth_error = _music_signed_json_auth(data, "music_playlist_remove")
+    if auth_error:
+        return auth_error
     if not track_id:
         return jsonify({"ok": False, "error": "track_id required"}), 400
 
@@ -48778,7 +49389,9 @@ def api_wallet_v1_music_capability():
     """
     address = (request.args.get("address") or "").strip().upper()
 
-    if not address or not validate_thr_address(address):
+    if not address:
+        return jsonify(ok=False, error="no_canonical_address"), 400
+    if not address.startswith("THR") or not validate_thr_address(address):
         return jsonify(ok=False, error="invalid_address"), 400
 
     try:

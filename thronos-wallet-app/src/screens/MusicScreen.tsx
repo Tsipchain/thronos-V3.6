@@ -2,16 +2,36 @@ import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   View, Text, StyleSheet, FlatList, TouchableOpacity, ScrollView,
   RefreshControl, ActivityIndicator, Modal, Animated, Dimensions, Platform,
-  Image,
+  Image, TextInput, Alert,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
 import * as Location from 'expo-location';
 import { Audio } from 'expo-av';
+import * as DocumentPicker from 'expo-document-picker';
 import { COLORS, SPACING, FONT_SIZES, BORDER_RADIUS } from '../constants/theme';
 import { useStore } from '../store/useStore';
 import { CONFIG } from '../constants/config';
+import { buildWalletV1SignedRequest } from '../services/signing';
+import {
+  addMusicTrackToPlaylist,
+  createMusicPlaylist,
+  deleteMusicPlaylist,
+  registerMusicArtist,
+  removeMusicTrackFromPlaylist,
+  removeOfflineTrack,
+  saveOfflineTrack,
+  uploadMusicTrack,
+} from '../services/api';
+import {
+  cacheMusicTrack,
+  cleanupPlayableMusicUris,
+  getPlayableMusicUri,
+  listCachedMusicTracks,
+  removeCachedMusicTrack,
+  releasePlayableMusicUri,
+} from '../services/musicCache';
 
 const { width: SCREEN_W } = Dimensions.get('window');
 
@@ -47,6 +67,13 @@ interface ArtistStats {
   total_plays: number;
   total_earnings_thr: number;
 }
+
+type UploadAsset = {
+  uri: string;
+  name: string;
+  mimeType?: string;
+  size?: number;
+};
 
 // ── API Helpers ──────────────────────────────────────────────────────────────
 
@@ -89,6 +116,13 @@ function resolveMediaUrl(url?: string): string | undefined {
   return `${CONFIG.API_URL}${url.startsWith('/') ? '' : '/'}${url}`;
 }
 
+function mergeOfflineTracks(serverTracks: Track[], cachedTracks: Track[]): Track[] {
+  const merged = new Map<string, Track>();
+  for (const track of cachedTracks) merged.set(track.id, track);
+  for (const track of serverTracks) merged.set(track.id, { ...merged.get(track.id), ...track });
+  return Array.from(merged.values());
+}
+
 // ── Component ────────────────────────────────────────────────────────────────
 
 type TabType = 'tracks' | 'playlists' | 'earnings' | 'offline';
@@ -98,6 +132,7 @@ export default function MusicScreen({ navigation }: any) {
   const [activeTab, setActiveTab] = useState<TabType>('tracks');
   const [tracks, setTracks] = useState<Track[]>([]);
   const [offlineTracks, setOfflineTracks] = useState<Track[]>([]);
+  const [cachedTrackIds, setCachedTrackIds] = useState<string[]>([]);
   const [playlists, setPlaylists] = useState<Playlist[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -107,18 +142,48 @@ export default function MusicScreen({ navigation }: any) {
   const [tipModalVisible, setTipModalVisible] = useState(false);
   const [tipAmount, setTipAmount] = useState(1);
   const [tipTarget, setTipTarget] = useState<Track | null>(null);
+  const tipIdempotencyKeyRef = useRef<string | null>(null);
   const [artistStats, setArtistStats] = useState<ArtistStats>({
     total_tracks: 0, total_plays: 0, total_earnings_thr: 0,
   });
   const [artistName, setArtistName] = useState<string>('');
+  const [artistStudioVisible, setArtistStudioVisible] = useState(false);
+  const [artistFormName, setArtistFormName] = useState('');
+  const [artistBio, setArtistBio] = useState('');
+  const [uploadTitle, setUploadTitle] = useState('');
+  const [uploadGenre, setUploadGenre] = useState('');
+  const [uploadDescription, setUploadDescription] = useState('');
+  const [uploadStatus, setUploadStatus] = useState<'draft' | 'published'>('draft');
+  const [audioAsset, setAudioAsset] = useState<UploadAsset | null>(null);
+  const [coverAsset, setCoverAsset] = useState<UploadAsset | null>(null);
+  const [uploadIdempotencyKey, setUploadIdempotencyKey] = useState('');
+  const [uploading, setUploading] = useState(false);
+  const [playlistTitle, setPlaylistTitle] = useState('');
+  const [playlistTargetTrack, setPlaylistTargetTrack] = useState<Track | null>(null);
+  const [playlistPickerVisible, setPlaylistPickerVisible] = useState(false);
+  const [playlistDetails, setPlaylistDetails] = useState<Playlist | null>(null);
+  const [playlistDetailsVisible, setPlaylistDetailsVisible] = useState(false);
+  const [musicAction, setMusicAction] = useState<string | null>(null);
 
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [gpsEnabled, setGpsEnabled] = useState(false);
   const [isCarMode, setIsCarMode] = useState(false);
   const gpsIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const musicDeviceIdRef = useRef<string | null>(null);
+  const sessionContextRef = useRef<{ tenant_id: string; app_id: string; device_id: string; source: string } | null>(null);
+  const sessionStartKeyRef = useRef<string | null>(null);
+  const sessionEndKeyRef = useRef<string | null>(null);
+
+  const getMusicDeviceId = useCallback(() => {
+    if (!musicDeviceIdRef.current) {
+      musicDeviceIdRef.current = `native-music-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+    }
+    return musicDeviceIdRef.current;
+  }, []);
 
   // Real audio state
   const soundRef = useRef<Audio.Sound | null>(null);
+  const playbackTempUriRef = useRef<string | null>(null);
   const [trackQueue, setTrackQueue] = useState<Track[]>([]);
   const [queueIdx, setQueueIdx] = useState(-1);
   const [position, setPosition] = useState(0);   // ms
@@ -142,6 +207,7 @@ export default function MusicScreen({ navigation }: any) {
 
   // Audio mode + cleanup on unmount
   useEffect(() => {
+    cleanupPlayableMusicUris().catch(() => {});
     Audio.setAudioModeAsync({
       staysActiveInBackground: true,
       playsInSilentModeIOS: true,
@@ -158,8 +224,9 @@ export default function MusicScreen({ navigation }: any) {
     };
   }, []);
 
-  // Start music session with GPS when playing begins
-  const startSession = useCallback(async () => {
+
+  // Start signed Music session; GPS remains evidence-only.
+  const startSession = useCallback(async (track?: Track) => {
     if (!wallet.address) return;
     try {
       const { status } = await Location.requestForegroundPermissionsAsync();
@@ -170,40 +237,97 @@ export default function MusicScreen({ navigation }: any) {
         const loc = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
         coords = { latitude: loc.coords.latitude, longitude: loc.coords.longitude };
       }
-      const res = await postJSON('/api/music/session/start', {
+      const source = isCarMode ? (Platform.OS === 'ios' ? 'carplay' : 'android_auto') : 'native';
+      const context = {
+        tenant_id: 'thronos_music',
+        app_id: 'thronos_wallet_native',
+        device_id: getMusicDeviceId(),
+        source,
+      };
+      const idempotencyKey = `music-native-start-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+      const signed = await buildWalletV1SignedRequest('music_session_start', {
+        ...context,
+        idempotency_key: idempotencyKey,
+        track_id: track?.id || '',
+        artist_address: track?.artist_address || '',
+      });
+      const res = await postJSON<any>('/api/music/session/start', {
+        ...signed,
         address: wallet.address,
+        ...context,
+        idempotency_key: idempotencyKey,
+        track_id: track?.id || '',
+        artist_address: track?.artist_address || '',
         ...coords,
+        car_context: isCarMode,
         carplay: Platform.OS === 'ios' && isCarMode,
         android_auto: Platform.OS === 'android' && isCarMode,
       });
-      if (res.session_id) setSessionId(res.session_id);
+      if (!res.session_id) throw new Error('Music session start failed');
+      setSessionId(res.session_id);
+      sessionContextRef.current = context;
+      sessionStartKeyRef.current = idempotencyKey;
+      sessionEndKeyRef.current = `music-native-end-${res.session_id}`;
 
-      // GPS telemetry every 30s while playing
       if (hasGps) {
         gpsIntervalRef.current = setInterval(async () => {
           try {
             const loc = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
-            await postJSON('/api/music/gps_telemetry', {
-              address: wallet.address,
+            const eventId = `music-native-gps-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+            const gpsSigned = await buildWalletV1SignedRequest('music_gps_telemetry', {
+              ...context,
               session_id: res.session_id,
+              event_id: eventId,
+            });
+            await postJSON('/api/music/gps_telemetry', {
+              ...gpsSigned,
+              address: wallet.address,
+              ...context,
+              session_id: res.session_id,
+              event_id: eventId,
               latitude: loc.coords.latitude,
               longitude: loc.coords.longitude,
               speed: loc.coords.speed ?? 0,
+              heading: loc.coords.heading ?? 0,
+              timestamp: new Date().toISOString(),
             });
-          } catch { /* silent */ }
+          } catch { /* telemetry is best-effort */ }
         }, 30000);
       }
-    } catch { /* silent */ }
-  }, [wallet.address, isCarMode]);
+    } catch (error) {
+      console.warn('Music signed session failed', error);
+    }
+  }, [wallet.address, isCarMode, getMusicDeviceId]);
 
   const endSession = useCallback(async () => {
     if (gpsIntervalRef.current) {
       clearInterval(gpsIntervalRef.current);
       gpsIntervalRef.current = null;
     }
-    if (sessionId && wallet.address) {
-      postJSON('/api/music/session/end', { session_id: sessionId, address: wallet.address }).catch(() => {});
+    if (!sessionId || !wallet.address || !sessionContextRef.current) return;
+    const context = sessionContextRef.current;
+    const idempotencyKey = sessionEndKeyRef.current || `music-native-end-${sessionId}`;
+    try {
+      const signed = await buildWalletV1SignedRequest('music_session_end', {
+        ...context,
+        session_id: sessionId,
+        idempotency_key: idempotencyKey,
+      });
+      await postJSON('/api/music/session/end', {
+        ...signed,
+        address: wallet.address,
+        ...context,
+        session_id: sessionId,
+        idempotency_key: idempotencyKey,
+        reason: 'stop',
+        tip_amount: 0,
+      });
       setSessionId(null);
+      sessionContextRef.current = null;
+      sessionStartKeyRef.current = null;
+      sessionEndKeyRef.current = null;
+    } catch (error) {
+      console.warn('Music signed session end failed', error);
     }
   }, [sessionId, wallet.address]);
 
@@ -211,12 +335,17 @@ export default function MusicScreen({ navigation }: any) {
     if (!wallet.address) return;
     setLoading(true);
     try {
-      const [trackRes, playlistRes, artistRes, offlineRes] = await Promise.allSettled([
+      const [trackRes, playlistRes, artistRes, offlineRes, cacheRes] = await Promise.allSettled([
         fetchJSON(`/api/v1/music/tracks`),
         fetchJSON(`/api/music/playlists?address=${wallet.address}`),
         fetchJSON(`/api/v1/music/artist/${wallet.address}`),
         fetchJSON(`/api/music/offline/${wallet.address}`),
+        listCachedMusicTracks(wallet.address),
       ]);
+      const cachedTracks: Track[] = cacheRes.status === 'fulfilled'
+        ? cacheRes.value.map((record) => record.track)
+        : [];
+      setCachedTrackIds(cachedTracks.map((track) => track.id));
       if (trackRes.status === 'fulfilled' && trackRes.value?.tracks) {
         setTracks(trackRes.value.tracks);
         setTrackQueue(trackRes.value.tracks);
@@ -231,7 +360,9 @@ export default function MusicScreen({ navigation }: any) {
         }
       }
       if (offlineRes.status === 'fulfilled' && offlineRes.value?.tracks) {
-        setOfflineTracks(offlineRes.value.tracks);
+        setOfflineTracks(mergeOfflineTracks(offlineRes.value.tracks, cachedTracks));
+      } else {
+        setOfflineTracks(cachedTracks);
       }
     } catch (err) {
       console.warn('Failed to load music data:', err);
@@ -248,7 +379,291 @@ export default function MusicScreen({ navigation }: any) {
     setRefreshing(false);
   }, [loadData]);
 
+  const openArtistStudio = () => {
+    if (!wallet.address) {
+      Alert.alert('Wallet required', 'Connect and unlock the Wallet V1 signer before uploading music.');
+      return;
+    }
+    setArtistFormName(artistName);
+    setArtistBio('');
+    setUploadTitle('');
+    setUploadGenre('');
+    setUploadDescription('');
+    setUploadStatus('draft');
+    setAudioAsset(null);
+    setCoverAsset(null);
+    setUploadIdempotencyKey(`music-upload-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`);
+    setArtistStudioVisible(true);
+  };
+
+  const pickMusicAsset = async (kind: 'audio' | 'cover') => {
+    try {
+      const result = await DocumentPicker.getDocumentAsync({
+        type: kind === 'audio' ? 'audio/*' : 'image/*',
+        copyToCacheDirectory: true,
+        multiple: false,
+      });
+      if (result.canceled || !result.assets?.[0]) return;
+
+      const selected = result.assets[0];
+      const name = selected.name || (kind === 'audio' ? 'track.mp3' : 'cover.jpg');
+      const valid = kind === 'audio'
+        ? /\.(mp3|wav|ogg|flac|m4a)$/i.test(name)
+        : /\.(jpg|jpeg|png|webp)$/i.test(name);
+      if (!valid) {
+        Alert.alert('Unsupported file', kind === 'audio'
+          ? 'Choose an MP3, WAV, OGG, FLAC or M4A file.'
+          : 'Choose a JPG, PNG or WEBP cover image.');
+        return;
+      }
+
+      const asset: UploadAsset = {
+        uri: selected.uri,
+        name,
+        mimeType: selected.mimeType || undefined,
+        size: selected.size,
+      };
+      if (kind === 'audio') setAudioAsset(asset);
+      else setCoverAsset(asset);
+    } catch {
+      Alert.alert('File picker', 'Could not open the device file picker.');
+    }
+  };
+
+  const submitArtistUpload = async () => {
+    const name = artistFormName.trim();
+    const title = uploadTitle.trim();
+    if (!wallet.address) return Alert.alert('Wallet required', 'Connect your Wallet V1 first.');
+    if (!name) return Alert.alert('Artist name required', 'Add the artist or project name.');
+    if (!title) return Alert.alert('Track title required', 'Add a title before uploading.');
+    if (!audioAsset) return Alert.alert('Audio required', 'Choose the audio file to upload.');
+
+    setUploading(true);
+    try {
+      const profileSigned = await buildWalletV1SignedRequest('music_artist_profile', {
+        name,
+        bio: artistBio.trim(),
+      });
+      await registerMusicArtist({ signed: profileSigned, name, bio: artistBio.trim() });
+
+      const signed = await buildWalletV1SignedRequest('music_upload', {
+        title,
+        genre: uploadGenre.trim() || 'Other',
+        description: uploadDescription.trim(),
+        status: uploadStatus,
+      });
+      const result = await uploadMusicTrack({
+        signed,
+        idempotencyKey: uploadIdempotencyKey,
+        title,
+        genre: uploadGenre.trim() || 'Other',
+        description: uploadDescription.trim(),
+        status: uploadStatus,
+        audio: {
+          uri: audioAsset.uri,
+          name: audioAsset.name,
+          type: audioAsset.mimeType || 'application/octet-stream',
+        },
+        cover: coverAsset ? {
+          uri: coverAsset.uri,
+          name: coverAsset.name,
+          type: coverAsset.mimeType || 'image/jpeg',
+        } : undefined,
+      });
+      if (!result?.track) throw new Error(result?.error || 'The upload was not accepted.');
+
+      setArtistStudioVisible(false);
+      await loadData();
+      Alert.alert('Upload accepted', uploadStatus === 'draft'
+        ? 'The track was saved as a draft in your artist profile.'
+        : 'The track was uploaded and published.');
+    } catch (error: any) {
+      Alert.alert('Upload failed', error?.message || 'The signed upload could not be completed.');
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  // ── Signed playlist and offline actions ─────────────────────────────────────
+
+  const createPlaylist = async () => {
+    const title = playlistTitle.trim();
+    if (!wallet.address) {
+      Alert.alert('Wallet required', 'Connect and unlock your Wallet V1 first.');
+      return;
+    }
+    if (!title) {
+      Alert.alert('Playlist name required', 'Add a name before creating the playlist.');
+      return;
+    }
+
+    setMusicAction('playlist:create');
+    try {
+      const signed = await buildWalletV1SignedRequest('music_playlist_create', {
+        title,
+        track_ids: [],
+      });
+      const result = await createMusicPlaylist({ signed, title });
+      if (!result.ok || !result.playlist) throw new Error(result.error || 'Playlist creation failed.');
+      setPlaylistTitle('');
+      await loadData();
+      Alert.alert('Playlist created', `“${title}” is ready for tracks.`);
+    } catch (error: any) {
+      Alert.alert('Playlist creation failed', error?.message || 'The signed request was rejected.');
+    } finally {
+      setMusicAction(null);
+    }
+  };
+
+  const confirmDeletePlaylist = (playlist: Playlist) => {
+    const title = playlist.name || playlist.title || 'Untitled playlist';
+    Alert.alert('Delete playlist?', `This will remove “${title}” from your Wallet V1 music library.`, [
+      { text: 'Cancel', style: 'cancel' },
+      {
+        text: 'Delete',
+        style: 'destructive',
+        onPress: () => { void deletePlaylist(playlist); },
+      },
+    ]);
+  };
+
+  const deletePlaylist = async (playlist: Playlist) => {
+    if (!wallet.address) {
+      Alert.alert('Wallet required', 'Connect and unlock your Wallet V1 first.');
+      return;
+    }
+    const actionKey = `playlist:delete:${playlist.id}`;
+    setMusicAction(actionKey);
+    try {
+      const signed = await buildWalletV1SignedRequest('music_playlist_delete', {
+        playlist_id: playlist.id,
+      });
+      const result = await deleteMusicPlaylist({ signed, playlistId: playlist.id });
+      if (!result.ok) throw new Error(result.error || 'Playlist deletion failed.');
+      if (playlistDetails?.id === playlist.id) {
+        setPlaylistDetailsVisible(false);
+        setPlaylistDetails(null);
+      }
+      await loadData();
+    } catch (error: any) {
+      Alert.alert('Playlist deletion failed', error?.message || 'The signed request was rejected.');
+    } finally {
+      setMusicAction(null);
+    }
+  };
+
+  const openPlaylistPicker = (track: Track) => {
+    if (!wallet.address) {
+      Alert.alert('Wallet required', 'Connect and unlock your Wallet V1 first.');
+      return;
+    }
+    if (!playlists.length) {
+      setActiveTab('playlists');
+      Alert.alert('Create a playlist first', 'Create your first playlist, then add tracks from the Tracks tab.');
+      return;
+    }
+    setPlaylistTargetTrack(track);
+    setPlaylistPickerVisible(true);
+  };
+
+  const addTrackToPlaylist = async (playlist: Playlist) => {
+    if (!wallet.address || !playlistTargetTrack) return;
+    const trackId = playlistTargetTrack.id;
+    const actionKey = `playlist:add:${playlist.id}:${trackId}`;
+    setMusicAction(actionKey);
+    try {
+      const signed = await buildWalletV1SignedRequest('music_playlist_add', {
+        playlist_id: playlist.id,
+        track_id: trackId,
+      });
+      const result = await addMusicTrackToPlaylist({
+        signed,
+        playlistId: playlist.id,
+        trackId,
+      });
+      if (!result.ok) throw new Error(result.error || 'Track could not be added.');
+      setPlaylistPickerVisible(false);
+      setPlaylistTargetTrack(null);
+      await loadData();
+    } catch (error: any) {
+      Alert.alert('Add to playlist failed', error?.message || 'The signed request was rejected.');
+    } finally {
+      setMusicAction(null);
+    }
+  };
+
+  const removeTrackFromPlaylist = async (playlist: Playlist, trackId: string) => {
+    if (!wallet.address) return;
+    const actionKey = `playlist:remove:${playlist.id}:${trackId}`;
+    setMusicAction(actionKey);
+    try {
+      const signed = await buildWalletV1SignedRequest('music_playlist_remove', {
+        playlist_id: playlist.id,
+        track_id: trackId,
+      });
+      const result = await removeMusicTrackFromPlaylist({
+        signed,
+        playlistId: playlist.id,
+        trackId,
+      });
+      if (!result.ok) throw new Error(result.error || 'Track could not be removed.');
+      setPlaylistDetails((current) => current
+        ? { ...current, track_ids: (current.track_ids || []).filter((id) => id !== trackId) }
+        : current);
+      await loadData();
+    } catch (error: any) {
+      Alert.alert('Remove from playlist failed', error?.message || 'The signed request was rejected.');
+    } finally {
+      setMusicAction(null);
+    }
+  };
+
+  const toggleOffline = async (track: Track) => {
+    if (!wallet.address) {
+      Alert.alert('Wallet required', 'Connect and unlock your Wallet V1 first.');
+      return;
+    }
+    const isOffline = offlineTracks.some((offlineTrack) => offlineTrack.id === track.id);
+    const isCached = cachedTrackIds.includes(track.id);
+    const actionKey = `offline:${track.id}`;
+    let cachedDuringAction = false;
+    setMusicAction(actionKey);
+    try {
+      if (isCached) {
+        const signed = await buildWalletV1SignedRequest('music_offline_remove', { track_id: track.id });
+        const result = await removeOfflineTrack({ signed, trackId: track.id });
+        if (!result.ok) throw new Error(result.error || 'Offline track removal failed.');
+        await removeCachedMusicTrack(wallet.address, track.id);
+      } else {
+        const sourceUrl = resolveMediaUrl(track.audio_url);
+        if (!sourceUrl) throw new Error('This track has no downloadable audio source.');
+        await cacheMusicTrack({ address: wallet.address, track, sourceUrl });
+        cachedDuringAction = true;
+        if (!isOffline) {
+          const signed = await buildWalletV1SignedRequest('music_offline_save', { track_id: track.id });
+          const result = await saveOfflineTrack({ signed, trackId: track.id });
+          if (!result.ok) throw new Error(result.error || 'Offline save failed.');
+        }
+      }
+      await loadData();
+    } catch (error: any) {
+      if (cachedDuringAction && !isOffline) {
+        await removeCachedMusicTrack(wallet.address, track.id).catch(() => {});
+      }
+      const title = isCached ? 'Offline removal failed' : isOffline ? 'Offline download failed' : 'Offline save failed';
+      Alert.alert(title, error?.message || 'The offline action was rejected.');
+    } finally {
+      setMusicAction(null);
+    }
+  };
+
   // ── Audio Playback ───────────────────────────────────────────────────────────
+
+  const releasePlaybackTemp = async () => {
+    const uri = playbackTempUriRef.current;
+    playbackTempUriRef.current = null;
+    await releasePlayableMusicUri(uri);
+  };
 
   const stopTrack = async () => {
     if (soundRef.current) {
@@ -256,6 +671,7 @@ export default function MusicScreen({ navigation }: any) {
       await soundRef.current.unloadAsync().catch(() => {});
       soundRef.current = null;
     }
+    await releasePlaybackTemp();
     setIsPlaying(false);
     setCurrentTrack(null);
     setPosition(0);
@@ -277,10 +693,19 @@ export default function MusicScreen({ navigation }: any) {
       await soundRef.current.unloadAsync().catch(() => {});
       soundRef.current = null;
     }
+    await releasePlaybackTemp();
     setPosition(0);
     setDuration(0);
 
-    const url = resolveMediaUrl(track.audio_url);
+    let localUri: string | null = null;
+    if (wallet.address && cachedTrackIds.includes(track.id)) {
+      try {
+        localUri = await getPlayableMusicUri(wallet.address, track.id);
+      } catch {
+        localUri = null;
+      }
+    }
+    const url = localUri || resolveMediaUrl(track.audio_url);
     if (!url) {
       setIsLoading(false);
       return;
@@ -299,12 +724,13 @@ export default function MusicScreen({ navigation }: any) {
         }
       );
       soundRef.current = sound;
+      playbackTempUriRef.current = localUri;
       setIsPlaying(true);
       // Record play
       postJSON('/api/v1/music/play/' + track.id, { address: wallet?.address }).catch(() => {});
-      if (!sessionId) startSession();
+      if (!sessionId) startSession(track);
     } catch {
-      // silent
+      await releasePlayableMusicUri(localUri);
     } finally {
       setIsLoading(false);
     }
@@ -336,21 +762,36 @@ export default function MusicScreen({ navigation }: any) {
   const openTipModal = (track: Track) => {
     setTipTarget(track);
     setTipAmount(1);
+    tipIdempotencyKeyRef.current = `music-tip-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
     setTipModalVisible(true);
   };
 
   const sendTip = async () => {
     if (!tipTarget || !wallet.address) return;
+    const idempotencyKey = tipIdempotencyKeyRef.current ||
+      `music-tip-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+    tipIdempotencyKeyRef.current = idempotencyKey;
     try {
-      await postJSON('/api/v1/music/tip', {
-        address: wallet.address,
+      const signed = await buildWalletV1SignedRequest('tip', {
         track_id: tipTarget.id,
-        artist: tipTarget.artist_address,
         amount: tipAmount,
+        token_symbol: 'THR',
+        idempotency_key: idempotencyKey,
       });
-    } catch {
-      // Silent fail
+      await postJSON('/api/v1/music/tip', {
+        ...signed,
+        address: wallet.address,
+        from_address: wallet.address,
+        track_id: tipTarget.id,
+        amount: tipAmount,
+        token_symbol: 'THR',
+        idempotency_key: idempotencyKey,
+      });
+    } catch (error) {
+      Alert.alert('Tip failed', error instanceof Error ? error.message : 'The tip was not sent.');
+      return;
     }
+    tipIdempotencyKeyRef.current = null;
     setTipModalVisible(false);
   };
 
@@ -359,10 +800,13 @@ export default function MusicScreen({ navigation }: any) {
   const renderTrack = ({ item, index }: { item: Track; index: number }) => {
     const isCurrent = currentTrack?.id === item.id;
     const coverUri = resolveMediaUrl(item.cover_url);
+    const isOffline = offlineTracks.some((offlineTrack) => offlineTrack.id === item.id);
+    const isCached = cachedTrackIds.includes(item.id);
+    const offlineBusy = musicAction === `offline:${item.id}`;
     return (
       <TouchableOpacity
         style={[styles.trackRow, isCurrent && styles.trackRowActive]}
-        onPress={() => playTrack(item, tracks, index)}
+        onPress={() => playTrack(item, activeTab === 'offline' ? offlineTracks : tracks, index)}
         activeOpacity={0.7}
       >
         <View style={styles.trackNumber}>
@@ -388,6 +832,35 @@ export default function MusicScreen({ navigation }: any) {
             <Ionicons name="play" size={10} color={COLORS.textMuted} />
             <Text style={styles.trackPlays}>{formatNumber(item.play_count)}</Text>
           </View>
+          <View style={styles.trackActions}>
+            <TouchableOpacity
+              style={[styles.trackActionBtn, isOffline && styles.trackActionBtnActive]}
+              onPress={() => { void toggleOffline(item); }}
+              disabled={offlineBusy}
+              accessibilityLabel={isCached
+                ? 'Remove from offline library'
+                : isOffline
+                  ? 'Download for offline playback'
+                  : 'Save for offline playback'}
+            >
+              {offlineBusy ? (
+                <ActivityIndicator size="small" color={COLORS.gold} />
+              ) : (
+                <Ionicons
+                  name={isCached ? 'cloud-done' : isOffline ? 'cloud-download-outline' : 'cloud-outline'}
+                  size={15}
+                  color={isCached ? COLORS.success : isOffline ? COLORS.gold : COLORS.textSecondary}
+                />
+              )}
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={styles.trackActionBtn}
+              onPress={() => openPlaylistPicker(item)}
+              accessibilityLabel="Add track to playlist"
+            >
+              <Ionicons name="add-circle-outline" size={15} color={COLORS.primaryLight} />
+            </TouchableOpacity>
+          </View>
         </View>
         <TouchableOpacity style={styles.tipBtn} onPress={() => openTipModal(item)}>
           <Ionicons name="heart" size={16} color={COLORS.gold} />
@@ -397,22 +870,46 @@ export default function MusicScreen({ navigation }: any) {
     );
   };
 
-  const renderPlaylist = ({ item }: { item: Playlist }) => (
-    <TouchableOpacity style={styles.playlistCard} activeOpacity={0.7}>
-      <LinearGradient
-        colors={['#2A1A4A', '#1A1A33']}
-        style={styles.playlistGradient}
-        start={{ x: 0, y: 0 }}
-        end={{ x: 1, y: 1 }}
+  const renderPlaylist = ({ item }: { item: Playlist }) => {
+    const deleteBusy = musicAction === `playlist:delete:${item.id}`;
+    return (
+      <TouchableOpacity
+        style={styles.playlistCard}
+        activeOpacity={0.7}
+        onPress={() => {
+          setPlaylistDetails(item);
+          setPlaylistDetailsVisible(true);
+        }}
       >
-        <Ionicons name="musical-notes" size={32} color={COLORS.primaryLight} />
-        <Text style={styles.playlistName} numberOfLines={1}>{item.name || item.title || 'Untitled'}</Text>
-        <Text style={styles.playlistMeta}>
-          {item.track_count ?? item.track_ids?.length ?? 0} tracks
-        </Text>
-      </LinearGradient>
-    </TouchableOpacity>
-  );
+        <LinearGradient
+          colors={['#2A1A4A', '#1A1A33']}
+          style={styles.playlistGradient}
+          start={{ x: 0, y: 0 }}
+          end={{ x: 1, y: 1 }}
+        >
+          <View style={styles.playlistIconRow}>
+            <Ionicons name="musical-notes" size={32} color={COLORS.primaryLight} />
+            <TouchableOpacity
+              style={styles.playlistDeleteBtn}
+              onPress={() => confirmDeletePlaylist(item)}
+              disabled={deleteBusy}
+              accessibilityLabel="Delete playlist"
+            >
+              {deleteBusy ? (
+                <ActivityIndicator size="small" color={COLORS.textSecondary} />
+              ) : (
+                <Ionicons name="trash-outline" size={16} color={COLORS.textSecondary} />
+              )}
+            </TouchableOpacity>
+          </View>
+          <Text style={styles.playlistName} numberOfLines={1}>{item.name || item.title || 'Untitled'}</Text>
+          <Text style={styles.playlistMeta}>
+            {item.track_count ?? item.track_ids?.length ?? 0} tracks · Tap to manage
+          </Text>
+        </LinearGradient>
+      </TouchableOpacity>
+    );
+  };
 
   const renderEarnings = () => (
     <ScrollView style={styles.earningsContainer}>
@@ -491,7 +988,7 @@ export default function MusicScreen({ navigation }: any) {
         <View style={styles.center}>
           <Ionicons name="cloud-download-outline" size={56} color={COLORS.textMuted} />
           <Text style={styles.emptyText}>No offline tracks</Text>
-          <Text style={styles.emptySubText}>Saved tracks will appear here for offline playback</Text>
+          <Text style={styles.emptySubText}>Saved tracks are encrypted on this device for offline playback.</Text>
         </View>
       }
     />
@@ -523,6 +1020,9 @@ export default function MusicScreen({ navigation }: any) {
             onPress={() => setIsCarMode(!isCarMode)}
           >
             <Ionicons name="car" size={18} color={isCarMode ? COLORS.gold : COLORS.textMuted} />
+          </TouchableOpacity>
+          <TouchableOpacity style={styles.uploadHeaderBtn} onPress={openArtistStudio}>
+            <Ionicons name="cloud-upload-outline" size={20} color={COLORS.gold} />
           </TouchableOpacity>
           <TouchableOpacity>
             <Ionicons name="search" size={22} color={COLORS.textSecondary} />
@@ -594,10 +1094,43 @@ export default function MusicScreen({ navigation }: any) {
           numColumns={2}
           columnWrapperStyle={{ gap: SPACING.sm }}
           contentContainerStyle={styles.list}
+          ListHeaderComponent={(
+            <View style={styles.playlistComposer}>
+              <Text style={styles.playlistComposerTitle}>Your signed music library</Text>
+              <Text style={styles.playlistComposerSubtitle}>
+                Create a playlist here, then add tracks from the Tracks tab. Every write is signed by Wallet V1.
+              </Text>
+              <View style={styles.playlistCreateRow}>
+                <TextInput
+                  style={[styles.uploadInput, styles.playlistTitleInput]}
+                  value={playlistTitle}
+                  onChangeText={setPlaylistTitle}
+                  placeholder="Playlist name"
+                  placeholderTextColor={COLORS.textMuted}
+                  editable={musicAction === null}
+                  returnKeyType="done"
+                  onSubmitEditing={() => { void createPlaylist(); }}
+                />
+                <TouchableOpacity
+                  style={[styles.playlistCreateBtn, musicAction === 'playlist:create' && styles.uploadSubmitBtnDisabled]}
+                  onPress={() => { void createPlaylist(); }}
+                  disabled={musicAction !== null}
+                >
+                  {musicAction === 'playlist:create' ? (
+                    <ActivityIndicator size="small" color={COLORS.background} />
+                  ) : (
+                    <Ionicons name="add" size={20} color={COLORS.background} />
+                  )}
+                  <Text style={styles.playlistCreateBtnText}>Create</Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+          )}
           ListEmptyComponent={
             <View style={styles.center}>
               <Ionicons name="list-outline" size={56} color={COLORS.textMuted} />
               <Text style={styles.emptyText}>No playlists yet</Text>
+              <Text style={styles.emptySubText}>Create one above to organise your music.</Text>
             </View>
           }
         />
@@ -645,6 +1178,262 @@ export default function MusicScreen({ navigation }: any) {
           </Animated.View>
         </View>
       )}
+
+      {/* Artist upload modal.  Uploads are signed locally and begin as drafts. */}
+      <Modal
+        visible={artistStudioVisible}
+        transparent
+        animationType="slide"
+        onRequestClose={() => { if (!uploading) setArtistStudioVisible(false); }}
+      >
+        <View style={styles.modalOverlay}>
+          <View style={styles.artistModal}>
+            <ScrollView contentContainerStyle={styles.artistForm} keyboardShouldPersistTaps="handled">
+              <View style={styles.artistModalHeader}>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.artistModalTitle}>Artist Studio</Text>
+                  <Text style={styles.artistModalSubtitle}>Signed locally • no private key leaves the device</Text>
+                </View>
+                <TouchableOpacity
+                  disabled={uploading}
+                  onPress={() => setArtistStudioVisible(false)}
+                  style={styles.modalCloseBtn}
+                >
+                  <Ionicons name="close" size={22} color={COLORS.textSecondary} />
+                </TouchableOpacity>
+              </View>
+
+              <Text style={styles.uploadLabel}>Artist / project name</Text>
+              <TextInput
+                style={styles.uploadInput}
+                value={artistFormName}
+                onChangeText={setArtistFormName}
+                placeholder="Your artist name"
+                placeholderTextColor={COLORS.textMuted}
+                editable={!uploading}
+              />
+
+              <Text style={styles.uploadLabel}>Bio (optional)</Text>
+              <TextInput
+                style={[styles.uploadInput, styles.uploadMultiline]}
+                value={artistBio}
+                onChangeText={setArtistBio}
+                placeholder="A short artist bio"
+                placeholderTextColor={COLORS.textMuted}
+                multiline
+                editable={!uploading}
+              />
+
+              <Text style={styles.uploadLabel}>Track title</Text>
+              <TextInput
+                style={styles.uploadInput}
+                value={uploadTitle}
+                onChangeText={setUploadTitle}
+                placeholder="Track title"
+                placeholderTextColor={COLORS.textMuted}
+                editable={!uploading}
+              />
+
+              <View style={styles.uploadTwoColumns}>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.uploadLabel}>Genre</Text>
+                  <TextInput
+                    style={styles.uploadInput}
+                    value={uploadGenre}
+                    onChangeText={setUploadGenre}
+                    placeholder="Genre"
+                    placeholderTextColor={COLORS.textMuted}
+                    editable={!uploading}
+                  />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.uploadLabel}>Visibility</Text>
+                  <View style={styles.statusRow}>
+                    {(['draft', 'published'] as const).map((status) => (
+                      <TouchableOpacity
+                        key={status}
+                        disabled={uploading}
+                        style={[styles.statusBtn, uploadStatus === status && styles.statusBtnActive]}
+                        onPress={() => setUploadStatus(status)}
+                      >
+                        <Text style={[styles.statusBtnText, uploadStatus === status && styles.statusBtnTextActive]}>
+                          {status === 'draft' ? 'Draft' : 'Live'}
+                        </Text>
+                      </TouchableOpacity>
+                    ))}
+                  </View>
+                </View>
+              </View>
+
+              <Text style={styles.uploadLabel}>Description (optional)</Text>
+              <TextInput
+                style={[styles.uploadInput, styles.uploadMultiline]}
+                value={uploadDescription}
+                onChangeText={setUploadDescription}
+                placeholder="Description or release notes"
+                placeholderTextColor={COLORS.textMuted}
+                multiline
+                editable={!uploading}
+              />
+
+              <TouchableOpacity
+                disabled={uploading}
+                style={styles.filePicker}
+                onPress={() => pickMusicAsset('audio')}
+              >
+                <Ionicons name="musical-note" size={20} color={COLORS.gold} />
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.filePickerText}>Choose audio</Text>
+                  <Text style={styles.fileName} numberOfLines={1}>
+                    {audioAsset?.name || 'MP3, WAV, OGG, FLAC or M4A'}
+                  </Text>
+                </View>
+                <Ionicons name="chevron-forward" size={18} color={COLORS.textMuted} />
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                disabled={uploading}
+                style={styles.filePicker}
+                onPress={() => pickMusicAsset('cover')}
+              >
+                <Ionicons name="image-outline" size={20} color={COLORS.primaryLight} />
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.filePickerText}>Choose cover (optional)</Text>
+                  <Text style={styles.fileName} numberOfLines={1}>
+                    {coverAsset?.name || 'JPG, PNG or WEBP'}
+                  </Text>
+                </View>
+                <Ionicons name="chevron-forward" size={18} color={COLORS.textMuted} />
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                disabled={uploading}
+                style={[styles.uploadSubmitBtn, uploading && styles.uploadSubmitBtnDisabled]}
+                onPress={submitArtistUpload}
+              >
+                {uploading ? <ActivityIndicator color={COLORS.background} /> : <Ionicons name="cloud-upload" size={18} color={COLORS.background} />}
+                <Text style={styles.uploadSubmitText}>{uploading ? 'Signing and uploading…' : 'Sign & upload track'}</Text>
+              </TouchableOpacity>
+
+              <Text style={styles.uploadFootnote}>
+                The server validates ownership, media type, size and replay protection. No reward or ledger transaction is created by this upload.
+              </Text>
+            </ScrollView>
+          </View>
+        </View>
+      </Modal>
+
+      {/* Playlist picker */}
+      <Modal
+        visible={playlistPickerVisible}
+        transparent
+        animationType="slide"
+        onRequestClose={() => {
+          setPlaylistPickerVisible(false);
+          setPlaylistTargetTrack(null);
+        }}
+      >
+        <View style={styles.modalOverlay}>
+          <View style={styles.musicActionModal}>
+            <View style={styles.artistModalHeader}>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.artistModalTitle}>Add to playlist</Text>
+                <Text style={styles.artistModalSubtitle} numberOfLines={1}>
+                  {playlistTargetTrack?.title || 'Selected track'}
+                </Text>
+              </View>
+              <TouchableOpacity
+                onPress={() => {
+                  setPlaylistPickerVisible(false);
+                  setPlaylistTargetTrack(null);
+                }}
+                style={styles.modalCloseBtn}
+              >
+                <Ionicons name="close" size={22} color={COLORS.textSecondary} />
+              </TouchableOpacity>
+            </View>
+            <ScrollView contentContainerStyle={styles.musicActionList}>
+              {playlists.map((playlist) => {
+                const actionKey = `playlist:add:${playlist.id}:${playlistTargetTrack?.id}`;
+                const alreadyAdded = Boolean(
+                  playlistTargetTrack?.id && playlist.track_ids?.includes(playlistTargetTrack.id),
+                );
+                return (
+                  <TouchableOpacity
+                    key={playlist.id}
+                    style={[styles.musicActionRow, alreadyAdded && styles.musicActionRowDisabled]}
+                    onPress={() => { if (!alreadyAdded) void addTrackToPlaylist(playlist); }}
+                    disabled={alreadyAdded || musicAction !== null}
+                  >
+                    <Ionicons name={alreadyAdded ? 'checkmark-circle' : 'list'} size={20} color={alreadyAdded ? COLORS.success : COLORS.primaryLight} />
+                    <Text style={styles.musicActionRowText} numberOfLines={1}>
+                      {playlist.name || playlist.title || 'Untitled playlist'}
+                    </Text>
+                    {musicAction === actionKey ? (
+                      <ActivityIndicator size="small" color={COLORS.gold} />
+                    ) : (
+                      <Text style={styles.musicActionRowMeta}>{alreadyAdded ? 'Added' : 'Add'}</Text>
+                    )}
+                  </TouchableOpacity>
+                );
+              })}
+            </ScrollView>
+          </View>
+        </View>
+      </Modal>
+
+      {/* Playlist details / remove-track view */}
+      <Modal
+        visible={playlistDetailsVisible}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setPlaylistDetailsVisible(false)}
+      >
+        <View style={styles.modalOverlay}>
+          <View style={styles.musicActionModal}>
+            <View style={styles.artistModalHeader}>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.artistModalTitle}>{playlistDetails?.name || playlistDetails?.title || 'Playlist'}</Text>
+                <Text style={styles.artistModalSubtitle}>Manage tracks in this playlist</Text>
+              </View>
+              <TouchableOpacity onPress={() => setPlaylistDetailsVisible(false)} style={styles.modalCloseBtn}>
+                <Ionicons name="close" size={22} color={COLORS.textSecondary} />
+              </TouchableOpacity>
+            </View>
+            <ScrollView contentContainerStyle={styles.musicActionList}>
+              {playlistDetails?.track_ids?.length ? playlistDetails.track_ids.map((trackId) => {
+                const track = tracks.find((candidate) => candidate.id === trackId);
+                const actionKey = `playlist:remove:${playlistDetails.id}:${trackId}`;
+                return (
+                  <View key={trackId} style={styles.musicActionRow}>
+                    <Ionicons name="musical-note" size={20} color={COLORS.gold} />
+                    <Text style={styles.musicActionRowText} numberOfLines={1}>
+                      {track?.title || trackId}
+                    </Text>
+                    <TouchableOpacity
+                      style={styles.removeTrackBtn}
+                      onPress={() => { void removeTrackFromPlaylist(playlistDetails, trackId); }}
+                      disabled={musicAction !== null}
+                      accessibilityLabel="Remove track from playlist"
+                    >
+                      {musicAction === actionKey ? (
+                        <ActivityIndicator size="small" color={COLORS.textSecondary} />
+                      ) : (
+                        <Ionicons name="remove-circle-outline" size={20} color={COLORS.textSecondary} />
+                      )}
+                    </TouchableOpacity>
+                  </View>
+                );
+              }) : (
+                <View style={styles.modalEmptyState}>
+                  <Ionicons name="musical-notes-outline" size={36} color={COLORS.textMuted} />
+                  <Text style={styles.emptySubText}>No tracks in this playlist yet.</Text>
+                </View>
+              )}
+            </ScrollView>
+          </View>
+        </View>
+      </Modal>
 
       {/* Tip Modal */}
       <Modal visible={tipModalVisible} transparent animationType="fade">
@@ -697,6 +1486,10 @@ const styles = StyleSheet.create({
   headerRight: { flexDirection: 'row', alignItems: 'center', gap: SPACING.sm },
   carModeBtn: { padding: 6, borderRadius: BORDER_RADIUS.sm },
   carModeBtnActive: { backgroundColor: COLORS.gold + '20' },
+  uploadHeaderBtn: {
+    padding: 6, borderRadius: BORDER_RADIUS.sm, backgroundColor: COLORS.gold + '12',
+    borderWidth: 1, borderColor: COLORS.gold + '35',
+  },
   carBanner: {
     flexDirection: 'row', alignItems: 'center', gap: SPACING.xs,
     marginHorizontal: SPACING.lg, marginBottom: SPACING.sm,
@@ -742,6 +1535,13 @@ const styles = StyleSheet.create({
   trackDuration: { fontSize: FONT_SIZES.xs, color: COLORS.textMuted, fontFamily: 'monospace' },
   trackStats: { flexDirection: 'row', alignItems: 'center', gap: 3, marginTop: 2 },
   trackPlays: { fontSize: FONT_SIZES.xs, color: COLORS.textMuted },
+  trackActions: { flexDirection: 'row', alignItems: 'center', gap: 4, marginTop: 5 },
+  trackActionBtn: {
+    width: 25, height: 25, borderRadius: BORDER_RADIUS.full,
+    alignItems: 'center', justifyContent: 'center', backgroundColor: COLORS.background,
+    borderWidth: 1, borderColor: COLORS.border,
+  },
+  trackActionBtnActive: { borderColor: COLORS.success + '70', backgroundColor: COLORS.success + '12' },
   tipBtn: {
     flexDirection: 'row', alignItems: 'center', gap: 4,
     backgroundColor: COLORS.gold + '15', paddingHorizontal: SPACING.sm, paddingVertical: 4,
@@ -755,8 +1555,43 @@ const styles = StyleSheet.create({
     padding: SPACING.lg, borderRadius: BORDER_RADIUS.lg, minHeight: 130,
     justifyContent: 'flex-end', gap: SPACING.xs,
   },
+  playlistIconRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: SPACING.sm },
+  playlistDeleteBtn: { padding: 6, borderRadius: BORDER_RADIUS.full, backgroundColor: COLORS.background + '55' },
   playlistName: { fontSize: FONT_SIZES.lg, fontWeight: '700', color: COLORS.text },
   playlistMeta: { fontSize: FONT_SIZES.xs, color: COLORS.textSecondary },
+  playlistComposer: {
+    backgroundColor: COLORS.surface, borderRadius: BORDER_RADIUS.lg, padding: SPACING.md,
+    marginBottom: SPACING.md, borderWidth: 1, borderColor: COLORS.border,
+  },
+  playlistComposerTitle: { fontSize: FONT_SIZES.lg, fontWeight: '700', color: COLORS.text },
+  playlistComposerSubtitle: { fontSize: FONT_SIZES.xs, color: COLORS.textSecondary, lineHeight: 17, marginTop: 4 },
+  playlistCreateRow: { flexDirection: 'row', alignItems: 'center', gap: SPACING.sm, marginTop: SPACING.sm },
+  playlistTitleInput: { flex: 1 },
+  playlistCreateBtn: {
+    flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 3,
+    backgroundColor: COLORS.gold, borderRadius: BORDER_RADIUS.md, paddingHorizontal: SPACING.md,
+    paddingVertical: SPACING.sm, minHeight: 42,
+  },
+  playlistCreateBtnText: { color: COLORS.background, fontSize: FONT_SIZES.sm, fontWeight: '800' },
+
+  // Playlist/offline action modals
+  musicActionModal: {
+    width: SCREEN_W - 24, maxHeight: '78%', backgroundColor: COLORS.backgroundCard,
+    borderRadius: BORDER_RADIUS.xl, borderWidth: 1, borderColor: COLORS.border,
+    padding: SPACING.lg,
+  },
+  musicActionList: { gap: SPACING.sm, paddingBottom: SPACING.sm },
+  musicActionRow: {
+    flexDirection: 'row', alignItems: 'center', gap: SPACING.sm,
+    backgroundColor: COLORS.surface, borderRadius: BORDER_RADIUS.md,
+    paddingHorizontal: SPACING.md, paddingVertical: SPACING.md,
+    borderWidth: 1, borderColor: COLORS.border,
+  },
+  musicActionRowDisabled: { opacity: 0.62 },
+  musicActionRowText: { flex: 1, color: COLORS.text, fontSize: FONT_SIZES.md, fontWeight: '600' },
+  musicActionRowMeta: { color: COLORS.textSecondary, fontSize: FONT_SIZES.xs, fontWeight: '600' },
+  removeTrackBtn: { padding: 3 },
+  modalEmptyState: { alignItems: 'center', gap: SPACING.sm, paddingVertical: SPACING.xl },
 
   // Earnings
   earningsContainer: { flex: 1, paddingHorizontal: SPACING.lg },
@@ -837,4 +1672,46 @@ const styles = StyleSheet.create({
     backgroundColor: COLORS.gold, alignItems: 'center', justifyContent: 'center',
   },
   tipSendText: { fontSize: FONT_SIZES.md, color: COLORS.background, fontWeight: '700' },
+
+  // Artist upload
+  artistModal: {
+    width: SCREEN_W - 24, maxHeight: '92%', backgroundColor: COLORS.backgroundCard,
+    borderRadius: BORDER_RADIUS.xl, borderWidth: 1, borderColor: COLORS.border,
+  },
+  artistForm: { padding: SPACING.lg, paddingBottom: SPACING.xl },
+  artistModalHeader: { flexDirection: 'row', alignItems: 'flex-start', marginBottom: SPACING.md },
+  artistModalTitle: { fontSize: FONT_SIZES.xl, fontWeight: '800', color: COLORS.text },
+  artistModalSubtitle: { fontSize: FONT_SIZES.xs, color: COLORS.textMuted, marginTop: 4 },
+  modalCloseBtn: { padding: SPACING.xs },
+  uploadLabel: { fontSize: FONT_SIZES.sm, color: COLORS.textSecondary, fontWeight: '600', marginTop: SPACING.sm, marginBottom: SPACING.xs },
+  uploadInput: {
+    backgroundColor: COLORS.surface, borderWidth: 1, borderColor: COLORS.border,
+    borderRadius: BORDER_RADIUS.md, color: COLORS.text, paddingHorizontal: SPACING.md,
+    paddingVertical: SPACING.sm, fontSize: FONT_SIZES.md,
+  },
+  uploadMultiline: { minHeight: 72, textAlignVertical: 'top' },
+  uploadTwoColumns: { flexDirection: 'row', gap: SPACING.sm },
+  statusRow: { flexDirection: 'row', gap: SPACING.xs, minHeight: 40, alignItems: 'center' },
+  statusBtn: {
+    flex: 1, paddingVertical: SPACING.sm, alignItems: 'center', borderRadius: BORDER_RADIUS.md,
+    backgroundColor: COLORS.surface, borderWidth: 1, borderColor: COLORS.border,
+  },
+  statusBtnActive: { backgroundColor: COLORS.gold + '18', borderColor: COLORS.gold },
+  statusBtnText: { color: COLORS.textMuted, fontSize: FONT_SIZES.xs, fontWeight: '600' },
+  statusBtnTextActive: { color: COLORS.gold },
+  filePicker: {
+    flexDirection: 'row', alignItems: 'center', gap: SPACING.sm,
+    backgroundColor: COLORS.surface, borderWidth: 1, borderColor: COLORS.border,
+    borderRadius: BORDER_RADIUS.md, padding: SPACING.md, marginTop: SPACING.sm,
+  },
+  filePickerText: { color: COLORS.text, fontSize: FONT_SIZES.md, fontWeight: '600' },
+  fileName: { color: COLORS.textMuted, fontSize: FONT_SIZES.xs, marginTop: 3 },
+  uploadSubmitBtn: {
+    flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: SPACING.sm,
+    backgroundColor: COLORS.gold, borderRadius: BORDER_RADIUS.lg,
+    paddingVertical: SPACING.md, marginTop: SPACING.lg,
+  },
+  uploadSubmitBtnDisabled: { opacity: 0.7 },
+  uploadSubmitText: { color: COLORS.background, fontSize: FONT_SIZES.md, fontWeight: '800' },
+  uploadFootnote: { color: COLORS.textMuted, fontSize: FONT_SIZES.xs, lineHeight: 16, textAlign: 'center', marginTop: SPACING.md },
 });

@@ -1,0 +1,47 @@
+"""Static contract checks for the Wallet PWA Artist Studio."""
+
+from pathlib import Path
+
+
+def _app() -> str:
+    return (Path(__file__).parents[1] / "public" / "wallet-pwa" / "app.js").read_text()
+
+
+def _studio_code() -> str:
+    app = _app()
+    start = app.index("function _showArtistStudio")
+    end = app.index("\nfunction _showTipModal", start)
+    return app[start:end]
+
+
+def test_wallet_pwa_exposes_artist_studio():
+    app = _app()
+    studio = _studio_code()
+
+    assert 'id="artistStudioBtn"' in app
+    assert "function _showArtistStudio()" in studio
+    assert "Artist Studio" in studio
+    assert "audio" in studio
+    assert "cover" in studio
+
+
+def test_artist_studio_uses_signed_profile_and_multipart_upload():
+    studio = _studio_code()
+
+    assert "_buildMusicSignedRequest('music_artist_profile'" in studio
+    assert "/api/v1/music/register_artist" in studio
+    assert "_buildMusicSignedRequest('music_upload'" in studio
+    assert "const formData = new FormData()" in studio
+    assert "/api/v1/music/upload" in studio
+    assert "formData.append('audio', audio, audio.name)" in studio
+    assert "formData.append('cover', cover, cover.name)" in studio
+
+
+def test_artist_studio_upload_is_replay_safe_and_bounded():
+    studio = _studio_code()
+
+    assert "uploadIdempotencyKey" in studio
+    assert "['idempotency_key', uploadIdempotencyKey]" in studio
+    assert "50 * 1024 * 1024" in studio
+    assert "8 * 1024 * 1024" in studio
+    assert "status === 'draft'" in studio

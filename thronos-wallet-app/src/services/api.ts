@@ -28,6 +28,33 @@ async function request<T = any>(endpoint: string, options?: RequestInit): Promis
   throw new Error('All nodes unreachable');
 }
 
+async function requestMultipart<T = any>(endpoint: string, body: FormData): Promise<T> {
+  // Multipart upload is a master-only write. Never retry it against the
+  // replica, otherwise a primary timeout could turn into an ambiguous write.
+  const res = await fetch(`${BASE}${endpoint}`, {
+    method: 'POST',
+    // Do not set Content-Type here: fetch must add the multipart boundary.
+    body,
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ error: 'Request failed' }));
+    throw new Error(err.error || `HTTP ${res.status}`);
+  }
+  return res.json();
+}
+
+async function requestPrimary<T = any>(endpoint: string, options?: RequestInit): Promise<T> {
+  const res = await fetch(`${BASE}${endpoint}`, {
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+    ...options,
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ error: 'Request failed' }));
+    throw new Error(err.error || `HTTP ${res.status}`);
+  }
+  return res.json();
+}
+
 // NOTE: Wallet creation is now purely client-side.
 // No server-side wallet creation or secret transmission.
 
@@ -165,7 +192,80 @@ export async function getT2EHistory(address: string, limit = 20): Promise<{ earn
 }
 
 export interface MusicTrack { id: string; title: string; artist_name?: string; artist_address?: string; genre?: string; description?: string; audio_url?: string; cover_url?: string; play_count?: number; tips_total?: number; uploaded_at?: string; published?: boolean; }
-export interface MusicPlaylist { id: string; name: string; track_count: number; total_duration: number; created_at: string; }
+export interface MusicPlaylist {
+  id: string;
+  name: string;
+  title?: string;
+  owner_address?: string;
+  track_ids?: string[];
+  track_count: number;
+  total_duration?: number;
+  created_at: string;
+  updated_at?: string;
+}
+export type MusicWalletAction =
+  | 'tip'
+  | 'music_artist_profile'
+  | 'music_upload'
+  | 'music_playlist_create'
+  | 'music_playlist_delete'
+  | 'music_playlist_add'
+  | 'music_playlist_remove'
+  | 'music_offline_save'
+  | 'music_offline_remove'
+  | 'music_session_start'
+  | 'music_session_end'
+  | 'music_gps_telemetry';
+export interface MusicArtistSignedRequest {
+  canonical_v1_address: string;
+  public_key: string;
+  bound_key_address?: string | null;
+  signature: string;
+  signature_format: string;
+  action: MusicWalletAction;
+  timestamp: string;
+  nonce: string;
+}
+
+export async function registerMusicArtist(params: {
+  signed: MusicArtistSignedRequest;
+  name: string;
+  bio?: string;
+}): Promise<{ status: string; artist?: any; error?: string }> {
+  return requestPrimary('/api/v1/music/register_artist', {
+    method: 'POST',
+    body: JSON.stringify({ ...params.signed, name: params.name, bio: params.bio || '' }),
+  });
+}
+
+export async function uploadMusicTrack(params: {
+  signed: MusicArtistSignedRequest;
+  idempotencyKey: string;
+  title: string;
+  genre?: string;
+  description?: string;
+  status?: 'draft' | 'published';
+  audio: any;
+  cover?: any;
+  playlistIds?: string[];
+}): Promise<{ ok: boolean; status: string; track?: MusicTrack; error?: string }> {
+  if (!params.idempotencyKey.trim()) throw new Error('idempotencyKey is required');
+  const form = new FormData();
+  const fields: Record<string, string | null | undefined> = {
+    ...params.signed,
+    artist_address: params.signed.canonical_v1_address,
+    idempotency_key: params.idempotencyKey,
+    title: params.title,
+    genre: params.genre || 'Other',
+    description: params.description || '',
+    status: params.status || 'draft',
+  };
+  Object.entries(fields).forEach(([key, value]) => form.append(key, String(value ?? '')));
+  form.append('audio', params.audio);
+  if (params.cover) form.append('cover', params.cover);
+  (params.playlistIds || []).filter(Boolean).forEach((id) => form.append('playlist_ids', id));
+  return requestMultipart('/api/v1/music/upload', form);
+}
 
 export async function getMusicTracks(address?: string): Promise<{ tracks: MusicTrack[] }> {
   const q = address ? `?address=${address}` : '';
@@ -184,24 +284,151 @@ export async function getMusicPlaylists(address: string): Promise<{ playlists: M
   return request(`/api/music/playlists?address=${address}`);
 }
 
-export async function saveOfflineTrack(trackId: string, address: string): Promise<{ success: boolean }> {
-  return request('/api/music/offline/save', { method: 'POST', body: JSON.stringify({ track_id: trackId, address }) });
+export async function createMusicPlaylist(params: {
+  signed: MusicArtistSignedRequest;
+  title: string;
+  trackIds?: string[];
+}): Promise<{ ok: boolean; playlist?: MusicPlaylist; error?: string }> {
+  return requestPrimary('/api/music/playlists', {
+    method: 'POST',
+    body: JSON.stringify({
+      ...params.signed,
+      address: params.signed.canonical_v1_address,
+      title: params.title,
+      track_ids: params.trackIds || [],
+    }),
+  });
+}
+
+export async function deleteMusicPlaylist(params: {
+  signed: MusicArtistSignedRequest;
+  playlistId: string;
+}): Promise<{ ok: boolean; error?: string }> {
+  return requestPrimary(`/api/music/playlists/${params.signed.canonical_v1_address}/${params.playlistId}`, {
+    method: 'DELETE',
+    body: JSON.stringify({ ...params.signed, address: params.signed.canonical_v1_address }),
+  });
+}
+
+export async function addMusicTrackToPlaylist(params: {
+  signed: MusicArtistSignedRequest;
+  playlistId: string;
+  trackId: string;
+}): Promise<{ ok: boolean; error?: string }> {
+  return requestPrimary('/api/music/playlists/add_track', {
+    method: 'POST',
+    body: JSON.stringify({
+      ...params.signed,
+      address: params.signed.canonical_v1_address,
+      playlist_id: params.playlistId,
+      track_id: params.trackId,
+    }),
+  });
+}
+
+export async function removeMusicTrackFromPlaylist(params: {
+  signed: MusicArtistSignedRequest;
+  playlistId: string;
+  trackId: string;
+}): Promise<{ ok: boolean; error?: string }> {
+  return requestPrimary(`/api/music/playlists/${params.signed.canonical_v1_address}/${params.playlistId}/remove`, {
+    method: 'POST',
+    body: JSON.stringify({
+      ...params.signed,
+      address: params.signed.canonical_v1_address,
+      track_id: params.trackId,
+    }),
+  });
+}
+
+export async function saveOfflineTrack(params: {
+  signed: MusicArtistSignedRequest;
+  trackId: string;
+}): Promise<{ ok: boolean; saved_offline?: boolean; error?: string }> {
+  return requestPrimary('/api/music/offline/save', {
+    method: 'POST',
+    body: JSON.stringify({
+      ...params.signed,
+      address: params.signed.canonical_v1_address,
+      track_id: params.trackId,
+    }),
+  });
+}
+
+export async function removeOfflineTrack(params: {
+  signed: MusicArtistSignedRequest;
+  trackId: string;
+}): Promise<{ ok: boolean; error?: string }> {
+  return requestPrimary(`/api/music/offline/${params.signed.canonical_v1_address}/${params.trackId}`, {
+    method: 'DELETE',
+    body: JSON.stringify({ ...params.signed, address: params.signed.canonical_v1_address }),
+  });
 }
 
 export async function getOfflineTracks(address: string): Promise<{ tracks: MusicTrack[] }> {
   return request(`/api/music/offline/${address}`);
 }
 
-export async function startMusicSession(params: { address: string; latitude?: number; longitude?: number; carplay?: boolean; android_auto?: boolean }): Promise<{ session_id: string; success: boolean }> {
-  return request('/api/music/session/start', { method: 'POST', body: JSON.stringify(params) });
+
+export async function startMusicSession(params: {
+  signed: MusicArtistSignedRequest;
+  address: string;
+  tenant_id: string;
+  app_id: string;
+  device_id: string;
+  source: string;
+  idempotency_key: string;
+  track_id?: string;
+  artist_address?: string;
+  latitude?: number;
+  longitude?: number;
+  carplay?: boolean;
+  android_auto?: boolean;
+}): Promise<{ session_id: string; success: boolean; ok?: boolean }> {
+  return request('/api/music/session/start', {
+    method: 'POST',
+    body: JSON.stringify({ ...params.signed, ...params }),
+  });
 }
 
-export async function endMusicSession(sessionId: string, address: string): Promise<{ success: boolean; plays: number; rewards?: number }> {
-  return request('/api/music/session/end', { method: 'POST', body: JSON.stringify({ session_id: sessionId, address }) });
+export async function endMusicSession(params: {
+  signed: MusicArtistSignedRequest;
+  address: string;
+  tenant_id: string;
+  app_id: string;
+  device_id: string;
+  source: string;
+  session_id: string;
+  idempotency_key: string;
+  reason?: string;
+  tip_amount?: number;
+}): Promise<{ success: boolean; session_id?: string; ok?: boolean }> {
+  return request('/api/music/session/end', {
+    method: 'POST',
+    body: JSON.stringify({ ...params.signed, ...params }),
+  });
 }
 
-export async function submitMusicGpsTelemetry(params: { address: string; session_id: string; latitude: number; longitude: number; speed?: number }): Promise<{ success: boolean }> {
-  return request('/api/music/gps_telemetry', { method: 'POST', body: JSON.stringify(params) });
+export async function submitMusicGpsTelemetry(params: {
+  signed: MusicArtistSignedRequest;
+  address: string;
+  tenant_id: string;
+  app_id: string;
+  device_id: string;
+  source: string;
+  session_id: string;
+  event_id: string;
+  latitude: number;
+  longitude: number;
+  altitude?: number;
+  speed?: number;
+  heading?: number;
+  timestamp?: string;
+}): Promise<{ success: boolean; ok?: boolean }> {
+  return request('/api/music/gps_telemetry', {
+    method: 'POST',
+    body: JSON.stringify({ ...params.signed, ...params }),
+  });
 }
 
 export async function getMusicEarnings(address: string): Promise<{ stats: { total_tracks: number; total_plays: number; total_earnings_thr: number }; artist?: { name: string; bio?: string }; tracks?: any[] }> {

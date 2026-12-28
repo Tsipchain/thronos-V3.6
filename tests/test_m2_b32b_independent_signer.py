@@ -239,8 +239,13 @@ def provision_tls(folder):
         return (x509.CertificateBuilder().subject_name(subject).issuer_name(ca_name)
                 .public_key(public).serial_number(x509.random_serial_number())
                 .not_valid_before(now-timedelta(days=1)).not_valid_after(now+timedelta(days=1)))
-    ca = builder(ca_name, ca_key.public_key()).add_extension(
-        x509.BasicConstraints(ca=True, path_length=0), critical=True).sign(ca_key, hashes.SHA256())
+    ca_ski = x509.SubjectKeyIdentifier.from_public_key(ca_key.public_key())
+    ca = (builder(ca_name, ca_key.public_key())
+          .add_extension(x509.BasicConstraints(ca=True, path_length=0), critical=True)
+          .add_extension(x509.KeyUsage(False, False, False, False, False, True, True, False, False), critical=True)
+          .add_extension(ca_ski, critical=False)
+          .add_extension(x509.AuthorityKeyIdentifier.from_issuer_subject_key_identifier(ca_ski), critical=False)
+          .sign(ca_key, hashes.SHA256()))
     ca_file = folder / "ca.pem"
     ca_file.write_bytes(ca.public_bytes(serialization.Encoding.PEM))
     result = {"ca_file": str(ca_file), "ca_sha256": _sha256(ca_file.read_bytes())}
@@ -249,6 +254,9 @@ def provision_tls(folder):
         key = ec.generate_private_key(ec.SECP256R1())
         b = builder(name(cn), key.public_key()).add_extension(
             x509.BasicConstraints(ca=False, path_length=None), critical=True)
+        b = (b.add_extension(x509.SubjectKeyIdentifier.from_public_key(key.public_key()), critical=False)
+             .add_extension(x509.AuthorityKeyIdentifier.from_issuer_subject_key_identifier(ca_ski), critical=False)
+             .add_extension(x509.KeyUsage(True, False, False, False, False, False, False, False, False), critical=True))
         b = b.add_extension(x509.ExtendedKeyUsage([
             ExtendedKeyUsageOID.SERVER_AUTH if label == "server" else ExtendedKeyUsageOID.CLIENT_AUTH
         ]), critical=False)

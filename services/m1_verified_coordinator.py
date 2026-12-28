@@ -7,6 +7,9 @@ import hashlib
 import hmac
 import http.client
 import json
+import sqlite3
+import ssl
+import time
 
 from urllib.request import HTTPSHandler, ProxyHandler, build_opener
 
@@ -22,12 +25,60 @@ from services.settlement_intent_m1 import (
     _require_hash,
 )
 
-from services.m1_s1_witness import M1HttpsWitnessClient
+from services.m1_s1_witness import M1HttpsWitnessClient, M1WitnessError
 
 from services.m1_independent_verification_client import (
     M1IndependentVerificationClient,
     _NoRedirect,
 )
+
+_RECOVERY_PHASES = frozenset({
+    "snapshot", "remote_read", "outbox_validation", "commit", "confirm", "acknowledge",
+})
+_WITNESS_CODES = frozenset({
+    "m1_witness_unavailable", "m1_witness_rejected", "m1_witness_cas_conflict",
+    "m1_witness_server_pin_mismatch", "m1_witness_tls_unavailable",
+    "m1_witness_response_invalid", "m1_witness_response_too_large",
+    "m1_witness_endpoint_forbidden",
+})
+
+
+def recovery_diagnostic(phase, exc):
+    """Return fixed labels only. Never include exception messages or request data."""
+    phase = phase if phase in _RECOVERY_PHASES else "unknown"
+    code = "unexpected"
+    if isinstance(exc, M1WitnessError) and str(exc) in _WITNESS_CODES:
+        code = str(exc)
+    elif isinstance(exc, sqlite3.Error):
+        primary = getattr(exc, "sqlite_errorcode", 0) & 255
+        code = {sqlite3.SQLITE_BUSY: "sqlite_busy", sqlite3.SQLITE_LOCKED: "sqlite_locked",
+                sqlite3.SQLITE_CORRUPT: "sqlite_corrupt", sqlite3.SQLITE_READONLY: "sqlite_readonly",
+                sqlite3.SQLITE_CANTOPEN: "sqlite_cannot_open"}.get(primary, "sqlite_error")
+    elif isinstance(exc, (ValueError, KeyError, TypeError)):
+        code = "invalid_state"
+    elif isinstance(exc, OSError):
+        code = "os_error"
+    cause = exc
+    transport = "none"
+    for _ in range(5):
+        if isinstance(cause, ssl.SSLCertVerificationError):
+            transport = "certificate_verification"; break
+        if isinstance(cause, ssl.SSLError):
+            transport = "tls"; break
+        if isinstance(cause, TimeoutError):
+            transport = "timeout"; break
+        if isinstance(cause, OSError):
+            transport = "socket"; break
+        if cause.__cause__ is None:
+            break
+        cause = cause.__cause__
+    return {"phase": phase, "reason": code, "transport": transport}
+
+
+class M1RecoveryError(M1Error):
+    def __init__(self, phase, cause):
+        super().__init__("M1_V3_RECOVERY_REQUIRED")
+        self.diagnostic = recovery_diagnostic(phase, cause)
 
 
 class _PinnedHTTPSConnection(http.client.HTTPSConnection):
@@ -137,7 +188,18 @@ class M1V3WitnessClient(
 
     def read_all_checkpoints(self):
 
-        response = self._request("GET", "/m1/v1/evidence")
+        # A peer can close a keepalive/handshake connection before a read
+        # completes. Reconnect once for a reset only; never retry certificate,
+        # pin, policy, response or write failures.
+        try:
+            response = self._request("GET", "/m1/v1/evidence")
+        except M1WitnessError as exc:
+            if (str(exc) != "m1_witness_unavailable"
+                    or not isinstance(exc.__cause__, (ConnectionResetError,
+                        ConnectionAbortedError, BrokenPipeError, http.client.RemoteDisconnected))):
+                raise
+            time.sleep(0.05)
+            response = self._request("GET", "/m1/v1/evidence")
 
         if set(response) != {"ok", "checkpoints"}:
             raise M1Error("M1_V3_CHECKPOINT_RESPONSE_INVALID")
@@ -248,9 +310,11 @@ class VerifiedSettlementCoordinator(SettlementIntentMonitor):
 
     def _synchronize_witness(self):
 
+        phase = "snapshot"
         try:
 
             local, pending = self.store.m1_v3_snapshot()
+            phase = "remote_read"
             remote = self.witness.read_all_checkpoints()
 
             if pending is None:
@@ -260,6 +324,7 @@ class VerifiedSettlementCoordinator(SettlementIntentMonitor):
 
                 return
 
+            phase = "outbox_validation"
             request = json.loads(pending["request_json"])
 
             if (
@@ -310,13 +375,16 @@ class VerifiedSettlementCoordinator(SettlementIntentMonitor):
             ):
                 raise M1Error("M1_V3_WITNESS_HEAD_CONFLICT")
 
+            phase = "commit"
             receipt = self.witness.submit_commit_request(request)
 
+            phase = "confirm"
             confirmed = self.witness.read_all_checkpoints()
 
             if _canonical(confirmed) != _canonical(local):
                 raise M1Error("M1_V3_WITNESS_ACK_HEAD_CONFLICT")
 
+            phase = "acknowledge"
             self.store.m1_v3_acknowledge(
                 pending["proposal_hash"],
                 receipt,
@@ -326,7 +394,7 @@ class VerifiedSettlementCoordinator(SettlementIntentMonitor):
             raise
 
         except Exception as exc:
-            raise M1Error("M1_V3_RECOVERY_REQUIRED") from exc
+            raise M1RecoveryError(phase, exc) from exc
 
     def durable_receipt(self, proposal_hash):
 

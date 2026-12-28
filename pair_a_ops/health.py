@@ -57,6 +57,9 @@ def checkpoint_valid(cp, cfg, registry):
 
 
 def check_chain(cfg):
+    if "ops1b" in cfg:
+        from .tip import current_anchor
+        current_anchor(cfg)
     rpc = CoreRpc(cfg["bitcoin_rpc_url"], cfg["bitcoin_cookie_file"],
                   allowed_methods=frozenset({"getblockchaininfo", "getblockhash"}), timeout=5)
     info = rpc.call("getblockchaininfo")
@@ -136,7 +139,11 @@ def inspect(cfg, role):
         checkpoint_valid(cp, cfg, registry)
         require(schema_digest(cfg["witness_database"]) == WITNESS_SCHEMA_SHA256, "WITNESS_SCHEMA_MISMATCH")
         from .peer import JournalPeerClient
-        require(JournalPeerClient(**cfg["journal_peer"]).read() == cp, "PEER_CHECKPOINT_MISMATCH")
+        peer = JournalPeerClient(**cfg["journal_peer"])
+        require(peer.read() == cp, "PEER_CHECKPOINT_MISMATCH")
+        if "ops1b" in cfg:
+            from .tip import current_anchor
+            require(peer.read_tip() == current_anchor(cfg), "INDEPENDENT_ANCHOR_MISMATCH")
         return {"role": role, "sequence": cp["sequence"], **chain}
     validate_signer_wallet_identity(cfg)
     require(schema_digest(cfg["journal_file"]) == JOURNAL_SCHEMA_SHA256, "JOURNAL_SCHEMA_MISMATCH")
@@ -162,5 +169,35 @@ def witness_preflight(cfg):
     require(schema_digest(cfg["witness_database"]) == WITNESS_SCHEMA_SHA256, "WITNESS_SCHEMA_MISMATCH")
     check_chain(cfg)
     from .peer import JournalPeerClient
-    require(JournalPeerClient(**cfg["journal_peer"]).read() == cp, "PEER_CHECKPOINT_MISMATCH")
+    peer = JournalPeerClient(**cfg["journal_peer"])
+    require(peer.read() == cp, "PEER_CHECKPOINT_MISMATCH")
+    if "ops1b" in cfg:
+        from .tip import current_anchor
+        require(peer.read_tip() == current_anchor(cfg), "INDEPENDENT_ANCHOR_MISMATCH")
     return cp
+
+
+def redacted_status(cfg, role):
+    """Locally retainable evidence; excludes wallet, credential and transaction data."""
+    result = inspect(cfg, role)
+    if role == "witness":
+        cp = read_checkpoint_readonly(cfg["witness_database"])
+    else:
+        from .peer import local_checkpoint
+        cp = local_checkpoint(cfg)
+    from .tip import current_anchor
+    require(result["sequence"] == cp["sequence"], "CHECKPOINT_CHANGED_DURING_READ")
+    return dict(ok=True, role=role, network="regtest", epoch=cp["epoch"],
+                sequence=cp["sequence"], checkpoint_hash=cp["checkpoint_hash"],
+                anchor_hash=current_anchor(cfg)["hash"], height=result["height"],
+                pending=result.get("pending"))
+
+
+def verify_reboot(before, after):
+    fields = {"ok", "role", "network", "epoch", "sequence", "checkpoint_hash",
+              "anchor_hash", "height", "pending"}
+    require(type(before) is dict and type(after) is dict and set(before) == set(after) == fields
+            and before["ok"] is True and before["network"] == "regtest"
+            and before["role"] in ("signer", "witness") and before == after,
+            "REBOOT_STATE_CHANGED")
+    return {"ok": True, "state": "unchanged"}

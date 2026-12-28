@@ -17,9 +17,18 @@ at least 1.005 THR.
 The sponsored wallet pledge is a separate 10,025 THC obligation, funded by the
 Pythia/Earn treasury only when rank 1 has no linked wallet. Together with the
 10,000 THC for ranks 2 and 3, the THC reserve requirement is 20,025 THC in that
-case; it is 10,000 THC when rank 1 already has a verified wallet. Reserve and
-attest the THR and THC amounts separately. They do not convert into one another
-and this runbook defines no THR/THC price peg. Both asset checks must pass before
+case; it is 10,000 THC when rank 1 already has a verified wallet. Reserve and attest the final THR and THC amounts separately. Pythia may
+use its own THR reserve as input to an approved, operator-controlled swap or
+pool route to acquire THC. A quote, reserved THR, or expected pool output is
+not available THC: only the net THC actually received, confirmed, and credited
+to the dedicated treasury Earn account through a verified receipt path can
+satisfy the THC threshold. This release has no swap executor, no swap-receipt
+credit path, and no automatic THC mint, so a THR reserve by itself cannot make
+the current Earn review pass. Direct THC issuance is a separate tokenomics
+operation and requires its own authorized mint rule, cap, and reserve
+accounting; do not treat it as a completed swap. No fixed THR/THC price peg is
+defined here. Preserve the 1.005 THR award-and-fee reserve and other
+encumbrances while sizing any swap. Both final asset checks must pass before
 settlement. The winner creates and controls their own wallet; the server never
 creates or receives wallet private keys.
 

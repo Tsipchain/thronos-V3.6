@@ -146,12 +146,16 @@ def _link(con, uid):
     return dict(row) if row and row["wallet_address"] and row["public_key"] else None
 
 
-def _active_account(con, uid):
-    row = con.execute("SELECT email_verified FROM earn_accounts WHERE earn_user_id=?",
-                      (uid,)).fetchone()
+def _active_account(con, uid, *, allow_service=False):
+    row = con.execute(
+        "SELECT email_verified, account_kind FROM earn_accounts WHERE earn_user_id=?",
+        (uid,),
+    ).fetchone()
     dormant = con.execute("SELECT is_dormant FROM earn_dormancy_status WHERE earn_user_id=?",
                           (uid,)).fetchone()
-    return bool(row and row["email_verified"] and not (dormant and dormant["is_dormant"]))
+    verified = bool(row and row["email_verified"])
+    service = bool(allow_service and row and row["account_kind"] == "service")
+    return bool((verified or service) and not (dormant and dormant["is_dormant"]))
 
 
 def _funding(con, treasury_id, treasury_wallet):
@@ -164,7 +168,7 @@ def _funding(con, treasury_id, treasury_wallet):
     link = _link(con, treasury_id)
     if not treasury_id or not treasury_wallet or not link or link["wallet_address"] != treasury_wallet:
         raise ValueError("treasury_identity_unverified")
-    if not _active_account(con, treasury_id):
+    if not _active_account(con, treasury_id, allow_service=True):
         raise ValueError("treasury_account_ineligible")
     rows = con.execute(f"""SELECT l.amount FROM thc_ledger l
         WHERE l.earn_user_id=? AND l.state IN ('confirmed','payable')

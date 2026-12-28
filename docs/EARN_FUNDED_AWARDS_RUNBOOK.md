@@ -24,10 +24,10 @@ not available THC: only the net THC actually received, confirmed, and credited
 to the dedicated treasury Earn account through a verified receipt path can
 satisfy the THC threshold. The wallet/Pythia application has general swap functionality, but this Earn
 settlement tool does not execute a swap or credit/reconcile its receipt into
-the Earn treasury ledger; it also does not auto-mint THC. A THR reserve by
-itself therefore cannot make the current Earn review pass. Direct THC issuance is a separate tokenomics
-operation and requires its own authorized mint rule, cap, and reserve
-accounting; do not treat it as a completed swap. No fixed THR/THC price peg is
+the Earn treasury ledger. It also does not auto-mint THC, so a THR reserve by
+itself cannot make the current Earn review pass. Direct THC issuance is a
+separate tokenomics operation and requires its own authorized mint rule, cap,
+and reserve accounting; do not treat it as a completed swap. No fixed THR/THC price peg is
 defined here. Preserve the 1.005 THR award-and-fee reserve and other
 encumbrances while sizing any swap. Both final asset checks must pass before
 settlement. The winner creates and controls their own wallet; the server never

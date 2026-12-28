@@ -5,6 +5,24 @@ Rank 1 receives 1 THR and, if not already linked, a sponsored 10,025 THC
 wallet pledge. Ranks 2 and 3 receive 5,000 THC each. The pledge uses the
 existing 50% locked / 50% burn-eligible policy; no winner balance is charged.
 
+## Reserve both award assets independently
+
+The rank-1 prize is exactly 1 THR from the configured Pythia treasury. Keep that
+1 THR earmarked for the winner until the winner has linked a verified,
+user-controlled wallet and any sponsored unlock is complete. Do not deduct the
+unlock cost from the prize or from the winner. The operator handoff also needs
+the existing 0.005 THR transfer fee, so the independently reserved THR amount is
+at least 1.005 THR.
+
+The sponsored wallet pledge is a separate 10,025 THC obligation, funded by the
+Pythia/Earn treasury only when rank 1 has no linked wallet. Together with the
+10,000 THC for ranks 2 and 3, the THC reserve requirement is 20,025 THC in that
+case; it is 10,000 THC when rank 1 already has a verified wallet. Reserve and
+attest the THR and THC amounts separately. They do not convert into one another
+and this runbook defines no THR/THC price peg. Both asset checks must pass before
+settlement. The winner creates and controls their own wallet; the server never
+creates or receives wallet private keys.
+
 ## Trust and prerequisites
 
 Work on an authorized, protected master-node operator console. Back up the Earn

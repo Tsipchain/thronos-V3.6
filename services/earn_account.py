@@ -266,6 +266,7 @@ class EarnAccountStore:
                     password_hash   TEXT NOT NULL,
                     email_verified  INTEGER NOT NULL DEFAULT 0,
                     email_verified_at TEXT,
+                    account_kind    TEXT NOT NULL DEFAULT 'human',
                     cpx_ext_user_id TEXT NOT NULL UNIQUE,
                     created_at      INTEGER NOT NULL,
                     updated_at      INTEGER NOT NULL
@@ -922,6 +923,13 @@ class EarnAccountStore:
                     updated_at     INTEGER NOT NULL
                 );
             """)
+            account_columns = {
+                row[1] for row in con.execute("PRAGMA table_info(earn_accounts)")
+            }
+            if "account_kind" not in account_columns:
+                con.execute(
+                    "ALTER TABLE earn_accounts ADD COLUMN account_kind TEXT NOT NULL DEFAULT 'human'"
+                )
             # Existing production Earn databases predate the provider
             # clearance and separate internal hold fields. SQLite lacks ADD COLUMN IF NOT
             # EXISTS, so use a narrow, fixed migration list rather than any
@@ -1275,11 +1283,16 @@ class EarnAccountStore:
         self, *, purpose: str, wallet_address: str, earn_user_id: str | None,
     ) -> dict[str, str]:
         wallet_address = self._wallet_address(wallet_address)
-        if purpose not in ("link", "login"):
+        actions = {
+            "link": "earn_wallet_link",
+            "login": "earn_wallet_login",
+            "service_enroll": "earn_pythia_service_account_enroll",
+        }
+        if purpose not in actions:
             raise EarnError("invalid_wallet_challenge")
         now = int(time.time())
         challenge = {
-            "action": "earn_wallet_link" if purpose == "link" else "earn_wallet_login",
+            "action": actions[purpose],
             "challenge_id": "ewc_" + secrets.token_urlsafe(18),
             "wallet_address": wallet_address,
             "nonce": secrets.token_urlsafe(24),
@@ -1317,6 +1330,24 @@ class EarnAccountStore:
             purpose="login", wallet_address=wallet_address, earn_user_id=None,
         )
 
+    def pythia_system_wallet_address(self) -> str:
+        raw = os.getenv("PYTHIA_SYSTEM_THR_ADDRESS", "").strip()
+        if not raw:
+            raw = os.getenv("THR_AI_AGENT_WALLET", "").strip()
+        if len(raw) >= 2 and raw[0] == raw[-1] and raw[0] in "\"'":
+            raw = raw[1:-1]
+        try:
+            return self._wallet_address(raw)
+        except EarnError:
+            raise EarnError("pythia_wallet_not_configured") from None
+
+    def pythia_service_account_challenge(self) -> dict[str, str]:
+        return self._create_wallet_challenge(
+            purpose="service_enroll",
+            wallet_address=self.pythia_system_wallet_address(),
+            earn_user_id=None,
+        )
+
     def wallet_challenge_for_proof(
         self, *, challenge_id: str, purpose: str, wallet_address: str,
         earn_user_id: str | None = None,
@@ -1333,8 +1364,15 @@ class EarnAccountStore:
             ).fetchone()
             if not row or (earn_user_id is not None and row["earn_user_id"] != earn_user_id):
                 raise EarnError("invalid_or_expired_wallet_challenge")
+            actions = {
+                "link": "earn_wallet_link",
+                "login": "earn_wallet_login",
+                "service_enroll": "earn_pythia_service_account_enroll",
+            }
+            if purpose not in actions:
+                raise EarnError("invalid_wallet_challenge")
             proof = {
-                "action": "earn_wallet_link" if purpose == "link" else "earn_wallet_login",
+                "action": actions[purpose],
                 "challenge_id": row["challenge_id"],
                 "wallet_address": row["wallet_address"],
                 "nonce": row["nonce"],
@@ -1343,6 +1381,107 @@ class EarnAccountStore:
             if purpose == "link":
                 proof["approval"] = "biometric_passkey"
             return proof
+
+    def provision_pythia_service_account(
+        self, *, challenge_id: str, public_key: str, signature: str,
+    ) -> dict[str, Any]:
+        """Create or return the single Pythia Earn service identity from a wallet proof."""
+        wallet_address = self.pythia_system_wallet_address()
+        proof = self.wallet_challenge_for_proof(
+            challenge_id=challenge_id,
+            purpose="service_enroll",
+            wallet_address=wallet_address,
+        )
+        if not verify_earn_wallet_proof(
+            proof, wallet_address=wallet_address, public_key=public_key, signature=signature,
+        ):
+            raise EarnError("invalid_wallet_proof")
+
+        wallet_digest = hashlib.sha256(wallet_address.encode("ascii")).hexdigest()
+        earn_user_id = "earn_service_pythia_" + wallet_digest[:24]
+        email = "pythia+" + wallet_digest[:24] + "@service.thronoschain.invalid"
+        public_key = str(public_key).strip().lower()
+        now = int(time.time())
+        password_hash = _hash_password(secrets.token_urlsafe(48))
+        cpx_id = self._cpx_id(earn_user_id)
+
+        with self._tx() as con:
+            challenge = con.execute(
+                """SELECT 1 FROM earn_wallet_challenges
+                   WHERE challenge_id=? AND purpose='service_enroll'
+                     AND earn_user_id IS NULL AND wallet_address=?
+                     AND consumed_at IS NULL AND expires_at>=?""",
+                (challenge_id, wallet_address, now),
+            ).fetchone()
+            if not challenge:
+                raise EarnError("invalid_or_expired_wallet_challenge")
+
+            link = con.execute(
+                "SELECT earn_user_id FROM earn_wallet_links WHERE wallet_address=?",
+                (wallet_address,),
+            ).fetchone()
+            if link:
+                account = con.execute(
+                    "SELECT account_kind FROM earn_accounts WHERE earn_user_id=?",
+                    (link["earn_user_id"],),
+                ).fetchone()
+                if not account or account["account_kind"] != "service":
+                    raise EarnError("wallet_already_linked")
+                con.execute(
+                    "UPDATE earn_wallet_challenges SET consumed_at=? WHERE challenge_id=?",
+                    (now, challenge_id),
+                )
+                return {
+                    "earn_user_id": link["earn_user_id"],
+                    "wallet_address": wallet_address,
+                    "account_kind": "service",
+                    "created": False,
+                }
+
+            existing = con.execute(
+                "SELECT email, account_kind FROM earn_accounts WHERE earn_user_id=?",
+                (earn_user_id,),
+            ).fetchone()
+            if existing:
+                if existing["email"] != email or existing["account_kind"] != "service":
+                    raise EarnError("service_identity_conflict")
+                existing_link = con.execute(
+                    "SELECT wallet_address FROM earn_wallet_links WHERE earn_user_id=?",
+                    (earn_user_id,),
+                ).fetchone()
+                if existing_link and existing_link["wallet_address"] != wallet_address:
+                    raise EarnError("service_identity_conflict")
+            else:
+                email_owner = con.execute(
+                    "SELECT earn_user_id FROM earn_accounts WHERE email=?",
+                    (email,),
+                ).fetchone()
+                if email_owner:
+                    raise EarnError("service_identity_conflict")
+                con.execute(
+                    """INSERT INTO earn_accounts
+                       (earn_user_id,email,password_hash,email_verified,account_kind,
+                        cpx_ext_user_id,created_at,updated_at)
+                       VALUES (?,?,?,0,'service',?,?,?)""",
+                    (earn_user_id, email, password_hash, cpx_id, now, now),
+                )
+
+            con.execute(
+                """INSERT INTO earn_wallet_links
+                   (wallet_address,earn_user_id,public_key,linked_at)
+                   VALUES (?,?,?,?)""",
+                (wallet_address, earn_user_id, public_key, now),
+            )
+            con.execute(
+                "UPDATE earn_wallet_challenges SET consumed_at=? WHERE challenge_id=?",
+                (now, challenge_id),
+            )
+            return {
+                "earn_user_id": earn_user_id,
+                "wallet_address": wallet_address,
+                "account_kind": "service",
+                "created": True,
+            }
 
     def complete_wallet_link(
         self, *, challenge_id: str, earn_user_id: str, wallet_address: str,
@@ -6691,6 +6830,48 @@ def register_earn_account_routes(
         except EarnError as exc:
             return jsonify(ok=False, error=str(exc)), 400
         return jsonify(ok=True, **pledge)
+
+    @app.post("/api/earn/service-account/pythia/challenge")
+    def earn_pythia_service_account_challenge():
+        try:
+            challenge = store.pythia_service_account_challenge()
+        except EarnError as exc:
+            return jsonify(ok=False, error=str(exc)), 503
+        response = jsonify(ok=True, **challenge)
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
+    @app.post("/api/earn/service-account/pythia/complete")
+    def earn_pythia_service_account_complete():
+        data = request.get_json(silent=True) or {}
+        challenge_id = str(data.get("challenge_id", ""))
+        public_key = str(data.get("public_key", ""))
+        signature = str(data.get("signature", ""))
+        mobile_approval_id = str(data.get("mobile_approval_id", ""))
+        try:
+            wallet_address = store.pythia_system_wallet_address()
+            challenge = store.wallet_challenge_for_proof(
+                challenge_id=challenge_id,
+                purpose="service_enroll",
+                wallet_address=wallet_address,
+            )
+            if not verify_earn_wallet_proof(
+                challenge, wallet_address=wallet_address,
+                public_key=public_key, signature=signature,
+            ):
+                return jsonify(ok=False, error="invalid_wallet_proof"), 403
+            if _wallet_link_requires_mobile_approval(wallet_address) and not _verified_mobile_wallet_approval(
+                mobile_approval_id, wallet_address,
+            ):
+                return jsonify(ok=False, error="mobile_wallet_approval_required"), 403
+            service_account = store.provision_pythia_service_account(
+                challenge_id=challenge_id, public_key=public_key, signature=signature,
+            )
+        except EarnError as exc:
+            return jsonify(ok=False, error=str(exc)), 400
+        response = jsonify(ok=True, **service_account)
+        response.headers["Cache-Control"] = "no-store"
+        return response
 
     @app.post("/api/earn/wallet-link/challenge")
     def earn_wallet_link_challenge():

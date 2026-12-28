@@ -90,6 +90,43 @@ the allocation ID and evidence hash. Do not treat the tool's gross THR balance
 check as proof that funds are unencumbered. Operator approval explicitly
 acknowledges the independent reconciliation.
 
+## Pythia Earn service account enrollment
+
+Pythia is a system identity and does not need a mailbox or Earn password. Do
+not create it through the human Earn registration form. The master must have
+the intended Pythia wallet address configured as `PYTHIA_SYSTEM_THR_ADDRESS`
+(or the existing `THR_AI_AGENT_WALLET` fallback).
+
+Request a one-time challenge:
+
+```bash
+curl -sS -X POST https://api.thronoschain.org/api/earn/service-account/pythia/challenge
+```
+
+The Pythia wallet signer signs the exact challenge payload returned by the
+server. The signature is compact secp256k1 `r || s` hex over SHA256 of the
+canonical JSON object (keys sorted, separators `,` and `:`), using the
+returned `action`, `challenge_id`, `expires_at`, `nonce`, and
+`wallet_address`. The challenge expires after five minutes and is single-use.
+Never export or submit the wallet private key.
+
+Complete enrollment with the signed proof:
+
+```bash
+curl -sS -X POST https://api.thronoschain.org/api/earn/service-account/pythia/complete \
+  -H 'Content-Type: application/json' \
+  -d '{"challenge_id":"CHALLENGE_ID","public_key":"PUBLIC_KEY_HEX","signature":"COMPACT_SIGNATURE_HEX"}'
+```
+
+The server checks that the public key derives the configured Pythia wallet,
+then creates or returns its one-to-one Earn service identity and wallet link.
+The response contains the `earn_user_id`; set that exact value as
+`EARN_PYTHIA_TREASURY_EARN_ID` in protected master configuration. The service
+account has no usable password and is not email-verified. Funded settlement
+accepts it only as the treasury after the signed wallet proof and configured
+wallet match; it remains ineligible as a leaderboard recipient. The existing
+human account email-verification policy is unchanged.
+
 ## Dry run and approval
 
 Replace paths with existing protected locations. Commands below use a shell

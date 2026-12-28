@@ -1376,6 +1376,14 @@ class EarnAccountStore:
                 # A pledge unlock creates a first wallet for an Earn account;
                 # it is never a discounted settlement for an already-linked one.
                 raise EarnError("earn_wallet_already_linked")
+            sponsored = con.execute(
+                """SELECT pledge_id FROM earn_wallet_unlock_pledges
+                   WHERE earn_user_id=? AND pledge_kind='sponsored' AND status='reserved'""",
+                (earn_user_id,),
+            ).fetchall()
+            if sponsored and (len(sponsored) != 1 or
+                              sponsored[0]["pledge_id"] != wallet_unlock_pledge_id):
+                raise EarnError("sponsored_pledge_required")
             con.execute(
                 """INSERT OR REPLACE INTO earn_wallet_links
                    (wallet_address, earn_user_id, public_key, linked_at)
@@ -1401,11 +1409,16 @@ class EarnAccountStore:
                             or pledge["wallet_creation_ref"] != creation_ref):
                         raise EarnError("wallet_unlock_pledge_idempotency_conflict")
                 elif pledge["status"] == "reserved":
+                    if pledge["pledge_kind"] == "sponsored":
+                        from services.earn_funded_awards import sponsored_reservation
+                        owner = sponsored_reservation(con, pledge, earn_user_id)
+                    else:
+                        owner = earn_user_id
                     settled = con.execute(
                         """UPDATE earn_thc_reservations SET state='settled', updated_at=?
                            WHERE reservation_id=? AND earn_user_id=?
                              AND reservation_type='wallet_settlement' AND state='reserved'""",
-                        (now, pledge["reservation_id"], earn_user_id),
+                        (now, pledge["reservation_id"], owner),
                     )
                     if settled.rowcount != 1:
                         raise EarnError("wallet_unlock_reservation_not_settleable")
@@ -2084,6 +2097,12 @@ class EarnAccountStore:
             ).fetchone()
             if not row:
                 raise EarnError("thc_reservation_not_found")
+            if con.execute(
+                """SELECT 1 FROM earn_wallet_unlock_pledges
+                   WHERE reservation_id=? AND pledge_kind='sponsored'""",
+                (reservation_id,),
+            ).fetchone():
+                raise EarnError("sponsored_pledge_requires_wallet_proof")
             current = row["state"]
             if current == state:
                 return dict(row)
@@ -2468,6 +2487,8 @@ class EarnAccountStore:
             ).fetchone()
             if not pledge:
                 raise EarnError("wallet_unlock_pledge_not_found")
+            if pledge["pledge_kind"] == "sponsored":
+                raise EarnError("sponsored_pledge_requires_wallet_proof")
             if pledge["status"] == "settled":
                 if (pledge["wallet_address"] != wallet_address
                         or pledge["wallet_creation_ref"] != wallet_creation_ref):
@@ -2507,6 +2528,8 @@ class EarnAccountStore:
             ).fetchone()
             if not pledge:
                 raise EarnError("wallet_unlock_pledge_not_found")
+            if pledge["pledge_kind"] == "sponsored":
+                raise EarnError("sponsored_pledge_requires_wallet_proof")
             if pledge["status"] == "released":
                 return dict(pledge)
             if pledge["status"] != "reserved":

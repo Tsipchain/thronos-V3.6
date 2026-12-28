@@ -727,18 +727,6 @@ def _replica_sync_pending() -> bool:
     return not bool(chain)
 
 
-@app.before_request
-def replica_sync_guard():
-    if NODE_ROLE != "replica":
-        return None
-    if not request.path.startswith("/api/"):
-        return None
-    if request.method.upper() != "GET":
-        return None
-    if not _replica_sync_pending():
-        return None
-    return jsonify({"status": "syncing", "progress": 99}), 200
-
 # ─── API ERROR HANDLERS ────────────────────────────────────────────────
 def _api_error_response(status_code: int, message: str):
     # Return JSON for API paths and for any request that sent/expects JSON
@@ -8678,7 +8666,8 @@ def forward_reads_to_leader():
 
     # Never proxy static assets, health, bootstrap
     skip_prefixes = ("/static", "/health", "/bootstrap.json", "/favicon")
-    if request.path.startswith(skip_prefixes):
+    local_api_paths = {"/api/replica_health"}
+    if request.path in local_api_paths or request.path.startswith(skip_prefixes):
         return None
 
     guarded_prefixes = (
@@ -12770,7 +12759,8 @@ def api_replica_health():
         "read_only": READ_ONLY,
         "scheduler_enabled": SCHEDULER_ENABLED,
         "heartbeat_enabled": HEARTBEAT_ENABLED,
-        "master_url": MASTER_INTERNAL_URL,
+        "chain_ready": _chain_ready(),
+        "sync_pending": _replica_sync_pending(),
     }), 200
 
 

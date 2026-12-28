@@ -41,6 +41,14 @@ wallets, provider receipts, or private credentials to CI. The tool opens existin
 databases only. It does not sign, send THR, create wallet keys, clear provider
 receipts or enable flags.
 
+The account-first service opens `earn_accounts.db` under `DATA_DIR`. The server
+derives `DATA_DIR` from `MUSIC_VOLUME`, then `DATA_DIR`, then `BASE_DIR/data`.
+Use the exact runtime directory for both `--db <DATA_DIR>/earn_accounts.db`
+and `--data-dir <DATA_DIR>`. On Railway, when the master volume is mounted at
+`/app/data`, the expected paths are `/app/data/earn_accounts.db` and
+`/app/data`; verify the live mount before running. Do not use the legacy
+`earn_center.db` path.
+
 The treasury custodian must independently reconcile actual received funding,
 outstanding user claims, other reservations, fees and pool obligations, then
 allocate unencumbered Pythia funds to this campaign. Provider postbacks and
@@ -87,7 +95,7 @@ acknowledges the independent reconciliation.
 Replace paths with existing protected locations. Commands below use a shell
 variable only for paths; no credentials belong in arguments or shell history.
 
-    python scripts/settle_earn_funded_awards.py --db /protected/earn_center.db --data-dir /protected/data --funding-attestation /protected/allocation.json review
+    python scripts/settle_earn_funded_awards.py --db /protected/earn_accounts.db --data-dir /protected/data --funding-attestation /protected/allocation.json review
 
 Review the blockers, exact ranking, funding and recipient mapping. Use
 `--show-plan` before `review` only on a private terminal to inspect identities.
@@ -98,7 +106,7 @@ by hand. A changed review or funding proof requires a new approval.
 
 After independent operator review, use the exact returned SHA256:
 
-    python scripts/settle_earn_funded_awards.py --db /protected/earn_center.db --data-dir /protected/data --funding-attestation /protected/allocation.json settle-thc --expected-sha256 REVIEW_SHA256 --operator OPERATOR_LABEL --confirm-unencumbered-thr
+    python scripts/settle_earn_funded_awards.py --db /protected/earn_accounts.db --data-dir /protected/data --funding-attestation /protected/allocation.json settle-thc --expected-sha256 REVIEW_SHA256 --operator OPERATOR_LABEL --confirm-unencumbered-thr
 
 This atomically debits the dedicated treasury's cleared THC ledger, promotes
 the two contest credits, reserves any sponsored pledge and records receipts.
@@ -117,8 +125,8 @@ in the existing biometric approval. The beneficiary never supplies a private key
 THR and Earn use separate stores. The tool does not send THR. After the wallet
 is verified and any sponsorship completed, inspect the exact recipient:
 
-    python scripts/settle_earn_funded_awards.py --db /protected/earn_center.db --data-dir /protected/data --show-plan prepare-thr
-    python scripts/settle_earn_funded_awards.py --db /protected/earn_center.db --data-dir /protected/data --funding-attestation /protected/allocation.json claim-thr --expected-sha256 CLAIM_SHA256 --operator OPERATOR_LABEL --confirm-unencumbered-thr
+    python scripts/settle_earn_funded_awards.py --db /protected/earn_accounts.db --data-dir /protected/data --show-plan prepare-thr
+    python scripts/settle_earn_funded_awards.py --db /protected/earn_accounts.db --data-dir /protected/data --funding-attestation /protected/allocation.json claim-thr --expected-sha256 CLAIM_SHA256 --operator OPERATOR_LABEL --confirm-unencumbered-thr
 
 Only a new durable claim authorizes the operator to arrange **one** transfer
 through the existing authorized wallet workflow. Check the recipient, fee and
@@ -129,9 +137,9 @@ be established, stop for independent adjudication; there is no automatic reset.
 
 After the existing workflow confirms the transfer, inspect and record its ID:
 
-    python scripts/settle_earn_funded_awards.py --db /protected/earn_center.db --data-dir /protected/data inspect-thr --tx-id TX_ID
-    python scripts/settle_earn_funded_awards.py --db /protected/earn_center.db --data-dir /protected/data record-thr --tx-id TX_ID --expected-sha256 RECEIPT_SHA256 --operator OPERATOR_LABEL
-    python scripts/settle_earn_funded_awards.py --db /protected/earn_center.db --data-dir /protected/data status
+    python scripts/settle_earn_funded_awards.py --db /protected/earn_accounts.db --data-dir /protected/data inspect-thr --tx-id TX_ID
+    python scripts/settle_earn_funded_awards.py --db /protected/earn_accounts.db --data-dir /protected/data record-thr --tx-id TX_ID --expected-sha256 RECEIPT_SHA256 --operator OPERATOR_LABEL
+    python scripts/settle_earn_funded_awards.py --db /protected/earn_accounts.db --data-dir /protected/data status
 
 The receipt checks the master chain's unique confirmed transfer, sender,
 recipient, amount and claim time. Repeated recording is idempotent. Verify

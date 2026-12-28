@@ -22,15 +22,16 @@ use its own THR reserve as input to an approved, operator-controlled swap or
 pool route to acquire THC. A quote, reserved THR, or expected pool output is
 not available THC: only the net THC actually received, confirmed, and credited
 to the dedicated treasury Earn account through a verified receipt path can
-satisfy the THC threshold. This release has no swap executor, no swap-receipt
-credit path, and no automatic THC mint, so a THR reserve by itself cannot make
-the current Earn review pass. Direct THC issuance is a separate tokenomics
-operation and requires its own authorized mint rule, cap, and reserve
-accounting; do not treat it as a completed swap. No fixed THR/THC price peg is
-defined here. Preserve the 1.005 THR award-and-fee reserve and other
-encumbrances while sizing any swap. Both final asset checks must pass before
-settlement. The winner creates and controls their own wallet; the server never
-creates or receives wallet private keys.
+satisfy the THC threshold. The wallet/Pythia application has general swap functionality. The Earn
+settlement tool does not perform swaps or ingest/reconcile receipts
+into the Earn treasury ledger. It also does not auto-mint THC, so a THR reserve
+by itself cannot make the current Earn review pass. Direct THC issuance is a
+separate tokenomics operation and requires its own authorized mint rule, cap,
+and reserve accounting; do not treat it as a completed swap. This runbook
+defines no fixed THR/THC price peg. Preserve the 1.005 THR award-and-fee
+reserve and other encumbrances while sizing any swap. Both final asset checks
+must pass before settlement. The winner creates and controls their own wallet;
+the server never creates or receives wallet private keys.
 
 ## Trust and prerequisites
 

@@ -99,7 +99,7 @@ def main():
                 if not args.show_plan:
                     result["plan"] = {"campaign_id": result["plan"]["campaign_id"],
                                       "required_thc": result["plan"]["required_thc"],
-                                      "sponsor_unlock": result["plan"]["sponsor_unlock"]}
+                                      "thr_transfer_cost": result["plan"]["thr_transfer_cost"]}
             else:
                 result = settle_thc(con, now, treasury, wallet, gross, funding,
                                     args.expected_sha256, args.operator,

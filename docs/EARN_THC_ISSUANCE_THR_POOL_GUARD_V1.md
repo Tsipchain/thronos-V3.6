@@ -156,7 +156,12 @@ Implementation still needs:
 - A transactional, idempotent internal credit/reservation executor that binds
   the finalized cycle and winner records and cannot issue twice on retry.
 - A production Pythia Earn identity and wallet binding that match protected
-  service configuration.
+  service configuration. The public THR address holding the treasury balance
+  is the intended reserve address, but balance alone does not prove that the
+  configured signer controls it. The current Pythia wallet record reports
+  different stored and public-key-derived THR addresses and `needs_creation`;
+  require a successful one-time wallet challenge signed by the funded address
+  before changing production wallet configuration.
 - Exact current-cycle winner eligibility and funding/participation evidence.
 - A live quote and independent THR reserve, transfer, pool and lock receipt
   path for Wallet Unlock v2.

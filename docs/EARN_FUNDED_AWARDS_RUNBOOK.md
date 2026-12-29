@@ -27,11 +27,18 @@ the user's credit toward the pool target. The v2 path is currently only a
 read-only preflight, so this entitlement cannot yet be marked fulfilled.
 
 THC is an internal Earn reward unit; it is not acquired by swapping THR.
-The contest can use only the Pythia Earn account's spendable internal balance.
-If that balance is short, an approved internal-credit executor must create only
-the exact verified unpaid cycle obligation, idempotently and in the Earn
-ledger. This PR does not implement that executor. No THR quote, THR transfer,
-or pool position is evidence of an internal THC credit.
+The contest can use only the Pythia Earn service account's spendable
+internal THC. The one-time first-cycle bootstrap is exactly 100,000 THC; it is
+an owner-authorized internal allocation, not a THR-to-THC conversion or a fixed
+peg. Record it only with scripts/credit_pythia_earn_bootstrap.py after an
+independent treasury attestor verifies the manual transfer of at least 100 THR
+from the configured system wallet to the verified Pythia service wallet and
+the operator separately confirms the internal credit. The executor is
+idempotent and writes only the service account's internal THC ledger. It does
+not transfer or lock THR, credit human accounts, alter staking, or replenish
+automatically. Later replenishment from ads must use confirmed provider-receipt
+evidence. A THR quote or pool position is never evidence of an internal THC
+credit.
 
 Keep THR accounting separate: reserve the 1 THR rank-1 award and fee, and
 separately calculate the Wallet Unlock v2 user credit and pool target from a

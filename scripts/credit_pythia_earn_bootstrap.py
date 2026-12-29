@@ -26,9 +26,10 @@ def _config():
         os.getenv("THR_AI_AGENT_WALLET", ""),
     ).strip().strip("\"'")
     service_wallet = os.getenv("EARN_PYTHIA_SERVICE_WALLET_THR_ADDRESS", "").strip().strip("\"'")
-    if not treasury_id or not treasury_wallet or not service_wallet:
+    reserve_wallet = os.getenv("PYTHIA_EARN_THR_RESERVE_ADDRESS", "").strip().strip("\"'")
+    if not treasury_id or not treasury_wallet or not service_wallet or not reserve_wallet:
         raise ValueError("pythia_bootstrap_identity_config_required")
-    return treasury_id, treasury_wallet.upper(), service_wallet.upper()
+    return treasury_id, treasury_wallet.upper(), service_wallet.upper(), reserve_wallet.upper()
 
 
 def main():
@@ -56,7 +57,7 @@ def main():
             raise ValueError("invalid_storage")
         auth_path = args.authorization.resolve(strict=True)
         authorization = _json(auth_path)
-        treasury_id, treasury_wallet, service_wallet = _config()
+        treasury_id, treasury_wallet, service_wallet, reserve_wallet = _config()
         write = args.action == "credit"
         con = sqlite3.connect(
             db.as_uri() + ("?mode=rw" if write else "?mode=ro"),
@@ -70,6 +71,7 @@ def main():
             result = apply_bootstrap_credit(
                 con, now=now, earn_user_id=treasury_id,
                 treasury_wallet=treasury_wallet, service_wallet=service_wallet,
+                reserve_wallet=reserve_wallet,
                 authorization=authorization, expected_sha256=args.expected_sha256,
                 operator=args.operator,
                 confirm_internal_credit=args.confirm_internal_credit,
@@ -78,6 +80,7 @@ def main():
             result = preview_bootstrap_credit(
                 con, now=now, earn_user_id=treasury_id,
                 treasury_wallet=treasury_wallet, service_wallet=service_wallet,
+                reserve_wallet=reserve_wallet,
                 authorization=authorization,
             )
         con.execute("COMMIT")

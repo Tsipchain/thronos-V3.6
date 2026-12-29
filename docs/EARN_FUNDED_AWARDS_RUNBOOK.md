@@ -15,7 +15,12 @@ independently reserved THR amount is at least 1.005 THR.
 
 The THC reserve for this leaderboard settlement is exactly 10,000 THC for the
 two 5,000 THC prizes. A sponsored unlock for rank 1 is separate and is not
-included in that amount. Under v2 reference amounts it needs 10,025 THC, a
+included in that amount. Winner eligibility uses verified provider-receipt
+participation in the closed cycle and an active, non-dormant Earn account;
+email verification is not an extra requirement. A linked THR wallet is a
+cryptographic ownership proof and is required before the 1 THR transfer. Rank
+1 without a wallet can receive the separate sponsorship entitlement from the
+verified participation record, but v2 settlement is still pending. Under v2 reference amounts it needs 10,025 THC, a
 0.5 THR user credit, and a separate 0.5 THR pool target, plus executable-quote
 and network fees. Size the actual THR reserve from the live route; never count
 the user's credit toward the pool target. The v2 path is currently only a

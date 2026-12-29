@@ -104,6 +104,15 @@ A 33-year pool lock needs a chain-enforced maturity/withdrawal rule and a
 confirmed receipt. A database row or Pythia statement by itself is not proof
 that THR is locked.
 
+## Repository audit note
+
+The existing mining schedule and tokenomics files describe THR block issuance
+and a proposed 21,000,001 THR ceiling. They do not establish an authoritative
+network-wide THC mint counter, THC contract/chain identity, THC cap, or
+THC-to-THR collateral ratio for Earn. The Earn reward database tracks internal
+THC credits and cannot fill that gap. These THR documents must not be used as
+THC supply evidence or as an automatic mint authorization.
+
 ## Required invariants
 
 Before any settlement or issuance:

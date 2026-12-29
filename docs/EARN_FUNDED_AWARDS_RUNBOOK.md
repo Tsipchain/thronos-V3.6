@@ -82,6 +82,9 @@ Configure these values through protected operator configuration:
   used only for the Earn service identity. It must match the public key derived
   from the encrypted Pythia key record. This variable does not move treasury
   balances or change the funding address.
+- `PYTHIA_EARN_THR_RESERVE_ADDRESS`: dedicated destination for a manually
+  funded Earn THR reserve. Keep it separate from both the system treasury and
+  the service identity signer; the internal THC bootstrap does not move THR.
 - `PYTHIA_EVM_KEY_SECRET`: the existing 32+ character Railway secret used to
   encrypt the Pythia key record. Never expose it or put a private key in env.
 - `EARN_TREASURY_ATTESTOR_ED25519_PUBKEY`: independently pinned custodian

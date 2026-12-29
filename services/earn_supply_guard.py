@@ -13,6 +13,7 @@ from typing import Any
 
 THC_UNIT = Decimal("0.000001")
 THR_UNIT = Decimal("0.000001")
+RATE_UNIT = Decimal("0.000000000001")
 MAX_SUPPLY_SNAPSHOT_AGE_SECONDS = 900
 MAX_POOL_QUOTE_TTL_SECONDS = 300
 _DIGEST_RE = re.compile(r"^[0-9a-f]{64}$")
@@ -93,7 +94,6 @@ def plan_issuance_and_pool_lock(
     *,
     verified_demand_thc: Decimal | str,
     snapshot: VerifiedSupplySnapshot | None,
-    cycle_minted_thc: Decimal | str,
     pool_backed_thc: Decimal | str,
     pool_quote: VerifiedPoolQuote | None,
     confirmed_unencumbered_pool_thr: Decimal | str,
@@ -111,7 +111,7 @@ def plan_issuance_and_pool_lock(
     route, freshness, and price source before constructing VerifiedPoolQuote.
     """
     demand = _amount(verified_demand_thc, THC_UNIT)
-    cycle_issued = _amount(cycle_minted_thc, THC_UNIT)
+    cycle_issued = Decimal(0)
     backed = _amount(pool_backed_thc, THC_UNIT)
     existing_pool = _amount(confirmed_unencumbered_pool_thr, THR_UNIT)
     user_credit = _amount(user_thr_credit, THR_UNIT)
@@ -121,6 +121,10 @@ def plan_issuance_and_pool_lock(
 
     if snapshot is None:
         blockers.append("supply_snapshot_missing")
+        minted = burned = locked = treasury_thc = pending = Decimal(0)
+        net_cap = cycle_cap = None
+    elif not isinstance(snapshot, VerifiedSupplySnapshot):
+        blockers.append("supply_snapshot_unverified")
         minted = burned = locked = treasury_thc = pending = Decimal(0)
         net_cap = cycle_cap = None
     else:
@@ -137,8 +141,7 @@ def plan_issuance_and_pool_lock(
         net_supply = minted - burned
         if locked > net_supply:
             blockers.append("locked_thc_exceeds_net_supply")
-        if cycle_issued != _amount(snapshot.cycle_minted_thc, THC_UNIT):
-            blockers.append("cycle_mint_counter_mismatch")
+        cycle_issued = _amount(snapshot.cycle_minted_thc, THC_UNIT)
 
     net_supply = minted - burned
     shortfall = max(Decimal(0), demand - treasury_thc)
@@ -164,8 +167,13 @@ def plan_issuance_and_pool_lock(
         if (pool_quote.expires_at <= now
                 or pool_quote.expires_at > now + MAX_POOL_QUOTE_TTL_SECONDS):
             blockers.append("pool_quote_stale_or_unbounded")
-        rate = _amount(pool_quote.thr_per_backed_thc, THR_UNIT)
-        ratio = Decimal(str(pool_quote.collateral_ratio))
+        rate = _amount(
+            pool_quote.thr_per_backed_thc, RATE_UNIT, allow_zero=not bool(backed)
+        )
+        try:
+            ratio = Decimal(str(pool_quote.collateral_ratio))
+        except (InvalidOperation, TypeError, ValueError):
+            ratio = Decimal(0)
         if not ratio.is_finite() or ratio <= 0:
             blockers.append("collateral_ratio_invalid")
         elif backed:

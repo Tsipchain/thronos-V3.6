@@ -5,7 +5,7 @@
 This is a one-time bootstrap for the Pythia Earn service account:
 
 - Manually transfer and reserve at least 100 THR from the configured Pythia
-  system wallet to the verified Pythia service wallet.
+  system wallet at the separately configured Earn reserve address.
 - After that THR movement is independently confirmed, record exactly
   100,000.000000 internal THC in the Pythia Earn service account.
 - The THC credit is an internal treasury allocation. It is not a THR-to-THC
@@ -28,26 +28,28 @@ Protected configuration must identify:
 
 - EARN_PYTHIA_TREASURY_EARN_ID: the Pythia Earn service account.
 - PYTHIA_SYSTEM_THR_ADDRESS: the approved source treasury wallet.
-- EARN_PYTHIA_SERVICE_WALLET_THR_ADDRESS: the service wallet that receives
-  the manual THR transfer.
+- EARN_PYTHIA_SERVICE_WALLET_THR_ADDRESS: the service identity signer address.
+- PYTHIA_EARN_THR_RESERVE_ADDRESS: the separate destination holding the THR
+  reserve; it must not be inferred from the identity signer.
 - EARN_TREASURY_ATTESTOR_ED25519_PUBKEY: the pinned public key of the
   independent treasury attestor.
 - NODE_ROLE=master.
 
 The Earn service account must have account_kind='service' and a wallet link
-whose address and public key match the configured service wallet. Complete and
-verify the one-time wallet challenge before this step. If identity or address
-does not match, stop; do not change production wallet configuration to fit a
+whose address and public key match the configured service identity address.
+Complete and verify the one-time wallet challenge before this step. Keep that
+identity wallet separate from the reserve address. If identity or address does
+not match, stop; do not change production wallet configuration to fit a
 balance.
 
 ## Manual THR operation
 
 The authorized operator transfers at least 100.000000 THR from the configured
-system wallet to the verified service wallet and records the reserve
-separately. Verify the confirmed transfer and the reserve evidence from the
+system wallet to the configured reserve address and records the reserve
+separately. Verify the confirmed transfer and reserve evidence from the
 authoritative node or custodian record. Keep the transaction ID and a SHA-256
-digest of the evidence. The internal THC script cannot verify or execute this
-movement.
+digest of the evidence. The service identity signer wallet does not receive
+these funds. The internal THC script cannot verify or execute this movement.
 
 Do not infer a 1:1000 exchange rate from the 100 THR reserve and 100,000 THC
 bootstrap. They are separate policy allocations.
@@ -65,10 +67,11 @@ Unix seconds, with a lifetime of at most 900 seconds.
         "credit_id": "pythia-earn-bootstrap-first-cycle-v1",
         "earn_user_id": "<configured pythia earn service id>",
         "treasury_wallet": "<configured system thr address>",
-        "service_wallet": "<verified service thr address>",
+        "service_wallet": "<verified service identity thr address>",
+        "reserve_wallet": "<configured reserve thr address>",
         "amount_thc": "100000.000000",
-        "service_thr_amount": "100.000000",
-        "service_thr_tx_id": "<confirmed transfer id>",
+        "reserved_thr_amount": "100.000000",
+        "reserve_tx_id": "<confirmed transfer id>",
         "reserve_evidence_sha256": "<64 lowercase hex characters>",
         "issued_at": 0,
         "expires_at": 0

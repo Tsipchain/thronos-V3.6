@@ -29,8 +29,8 @@ Protected configuration must identify:
 - EARN_PYTHIA_TREASURY_EARN_ID: the Pythia Earn service account.
 - PYTHIA_SYSTEM_THR_ADDRESS: the approved source treasury wallet.
 - EARN_PYTHIA_SERVICE_WALLET_THR_ADDRESS: the service identity signer address.
-- PYTHIA_EARN_THR_RESERVE_ADDRESS: the separate destination holding the THR
-  reserve; it must not be inferred from the identity signer.
+- PYTHIA_EARN_THR_RESERVE_ADDRESS: the dedicated destination holding the THR
+  reserve; it must differ from both the system treasury and identity signer.
 - EARN_TREASURY_ATTESTOR_ED25519_PUBKEY: the pinned public key of the
   independent treasury attestor.
 - NODE_ROLE=master.

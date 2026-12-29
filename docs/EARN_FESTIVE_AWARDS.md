@@ -93,8 +93,11 @@ enabled by the season scheduler.
 
 Wallet Unlock v2 is separate from ordinary leaderboard prizes. General
 eligibility requires participation in the finalized immediately preceding
-monthly cycle; a top rank is not required. The first-place winner has an
-additional sponsored entitlement if no verified wallet is linked. The target
+monthly cycle; a top rank is not required. Verified provider-receipt
+participation is the Earn-cycle proof and email verification is not a separate
+requirement. A cryptographically verified THR wallet link proves wallet
+ownership for THR transfers. The first-place winner has an additional
+sponsored entitlement if no verified wallet is linked. The target
 economics are 10,025 THC total: 5,012.5 THC allocated to Pythia and 5,012.5
 THC permanently locked for the user, plus an immediate 0.5 THR user credit
 from a verified, unencumbered Pythia allocation. BTC and USDT pledges require

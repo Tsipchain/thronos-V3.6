@@ -1,174 +1,169 @@
-# Earn THC issuance and THR pool reserve guard v1
+# Earn internal THC accounting and THR pool reserve guard v1
 
-Status: design specification for PR #1022. This document does not authorize or
-perform a mint, transfer, pool deposit, or lock. Production remains disabled
-until the authoritative supply source, issuance authority, cap, and pool
-collateral ratio are verified and configured.
+Status: read-only design and preflight for PR #1022. It does not create Earn
+credits, transfer THR, deposit to a pool, or lock assets.
+
+## Asset model
+
+THC is Thronos Labs' internal Earn reward/accounting unit. It is not a
+cryptocurrency or a chain asset. Its authoritative record is the Earn
+`thc_ledger`; there is no THC contract, THC chain mint receipt, or network-wide
+THC supply query required by this design.
+
+THR is a separate ThronosChain asset and remains subject to its own wallet,
+treasury, quote, transfer, pool, and receipt checks. A local Earn row must not
+be represented as a confirmed THR transfer or a chain-enforced lock.
 
 ## Purpose
 
-Pay only verified monthly-cycle obligations. Do not mint THC to pre-fill a
-treasury, pool, or user account. Do not lock more THR than the remaining,
-quote-derived pool requirement. Keep Earn's internal reward credits distinct
-from on-chain THC issuance.
+Credit only finalized, verified Earn obligations. Reuse an existing available
+Pythia Earn balance before creating additional internal reward credits. Count
+pending credits and existing locks so retries cannot allocate the same
+obligation twice. Calculate only the additional THR pool amount required after
+confirmed existing pool positions.
 
-## Current code status
+The planner in `services/earn_supply_guard.py` is read-only. Its outputs are
+planning values, never settlement authorization or receipts.
 
-`services/earn_supply_guard.py` now implements the side-effect-free arithmetic
-planner for exact THC shortfall, supply-cap checks, quote-derived target pool
-THR, and the remaining additional lock. It returns a review plan only and
-always reports `mint_authorized: false`.
+## Internal Earn ledger accounting
 
-The planner is not wired into the award settlement command. No trusted,
-signature-verifying network-wide THC supply adapter, executable pool quote
-adapter, mint adapter, or consensus-enforced 33-year lock adapter exists in
-this change. The code therefore cannot mint, pay, or lock assets until those
-adapters and the release blockers below are completed.
+The consistent Earn ledger snapshot must report:
 
-## Supply accounting
+- `total_created_thc`: cumulative internal THC units created through approved
+  issuance events. Do not count transfers between Earn accounts as new units.
+- `total_reversed_thc`: issued units whose original ledger credit was
+  reversed.
+- `net_created_thc = total_created_thc - total_reversed_thc`.
+- `locked_thc`: active internal locks, including applicable wallet pledges and
+  staking. This is a subset of net created units, not an additional issuance.
+- `pythia_available_thc`: the Pythia Earn account's currently spendable
+  balance after stakes, reservations, debits and other encumbrances.
+- `cycle_pending_thc`: credits already queued for this exact cycle but not
+  yet spendable.
+- A digest of the consistent read snapshot and its observation/expiry times.
 
-Read supply from the authoritative THR/THC chain state and reconcile it to
-confirmed mint and burn receipts. The Earn SQLite ledger alone is not a
-network-wide supply source.
+The ledger's states have distinct meanings. Pending credits are not spendable.
+Reversed credits do not contribute to net created units. An internal transfer
+must be paired with its debit and must not inflate cumulative created units.
+For example, the current `pythia_contest_advance` path moves an existing
+treasury allocation to a winner; it is a transfer, not a new issuance.
 
-Use these non-overlapping values:
+The source classifier used to calculate `total_created_thc` must be explicit
+and versioned. It must include only genuine internal issuance sources and
+exclude transfer sources. Unknown sources, mismatched debits, negative
+reconciliations, duplicate cycle references, stale snapshots, or a locked total
+greater than net created units block the plan.
 
-- `minted_total`: cumulative THC successfully minted on-chain.
-- `burned_total`: cumulative THC burns confirmed on-chain.
-- `net_supply = minted_total - burned_total`.
-- `locked_total`: THC already included in `net_supply` that cannot currently
-  be spent. It is a subset, never an extra subtraction from supply.
-- `treasury_available`: confirmed, spendable THC in the approved treasury,
-  after all reservations, pending transfers, and other encumbrances.
-- `pending_mint`: authorized but not yet confirmed issuance. Count it against
-  the cap to prevent concurrent requests from exceeding the limit.
+## Exact cycle demand
 
-A supply snapshot is valid only when its block height/hash, chain identity,
-asset identity, and signed source receipt are present and fresh. Missing,
-stale, inconsistent, or unreconciled data blocks issuance.
+For the finalized leaderboard cycle, pass only verified, unpaid THC
+obligations. The current two THC prizes total 10,000 THC (5,000 each for ranks
+2 and 3). Rank 1's THR prize and any sponsored Wallet Unlock v2 remain separate
+obligations.
 
-## Exact-demand mint rule
-
-For a finalized cycle, calculate the obligations from the verified award plan.
-For the current contest, ranks 2 and 3 require 5,000 THC each (10,000 THC
-total). A first-place Wallet Unlock v2 entitlement is separate and is included
-only if its independent eligibility proof says it is due. Pending or
-unverified awards are not mint demand.
+Calculate:
 
 ```text
-demand = sum(verified, unpaid obligations)
-shortfall = max(0, demand - treasury_available)
-mint_needed = shortfall
+unfunded_cycle_thc = max(0, verified_unpaid_demand_thc - pythia_available_thc)
+additional_internal_credit_thc =
+    max(0, unfunded_cycle_thc - cycle_pending_thc)
 ```
 
-If `shortfall == 0`, mint zero. If the shortfall is positive, the mint planner
-must check both the configured net-supply ceiling and any explicitly approved
-per-cycle issuance ceiling, counting `pending_mint`. If either ceiling would
-be exceeded, reject the complete settlement; do not partially pay or silently
-raise a cap. One idempotency key binds the cycle, recipients, amounts, supply
-snapshot, and mint request. Only a confirmed chain mint receipt can increase
-the available treasury amount.
+If existing Pythia Earn balance covers the demand, create zero new units. A
+pending cycle credit prevents duplicate creation but cannot be spent until it
+reaches the spendable ledger state. A credit plan must bind the cycle,
+recipient, amount, current ledger snapshot, and idempotency key. A transfer or
+credit is recorded once in the Earn SQLite transaction. This planner does not
+perform that transaction or authorize issuance.
 
-An internal Earn ledger credit is not an on-chain mint receipt. It cannot be
-counted as chain supply or as spendable THC in a wallet. No component may
-invent a mint receipt or infer one from a successful API response.
+No blockchain supply cap, chain mint, or crypto funding attestation is implied
+for internal THC. Any product limit on internal Earn credits must be an
+explicit Earn policy and checked in the internal ledger transaction.
 
-## Wallet Unlock THC accounting
+## Sponsored Wallet Unlock v2
 
-The approved reference unlock remains separate from ordinary prizes:
+The reference unlock allocation is separate from leaderboard prizes:
 
-- 10,025 THC total obligation when the sponsored unlock is actually due.
-- 5,012.5 THC for Pythia's allocation and 5,012.5 THC permanently locked for
-  the user, subject to the approved pledge terms.
-- The user's locked THC remains part of `net_supply`; it is unavailable for
-  awards and cannot be counted again as treasury liquidity.
-- The rank-1 award, user THR credit, and Pythia pool position are separate
-  obligations and cannot satisfy one another.
+- 10,025 internal THC units total when the sponsorship is actually due.
+- 5,012.5 THC allocated to Pythia and 5,012.5 THC recorded as the user's
+  permanent internal lock, under the approved pledge terms.
+- The user's locked THC remains in internal accounting but is unavailable for
+  spending or a second pledge.
+- The immediate 0.5 THR user credit is separate from the 0.5 THR pool target.
+  Neither one may satisfy the other.
 
-Do not mint this unlock allocation merely because a user requested a wallet.
-Require the finalized prior-cycle participation proof, a one-time entitlement,
-the exact user-controlled wallet creation/link proof, and a complete funding
-plan. The service must not generate or retain the user's private key.
+The unlock must require finalized participation in the immediately preceding
+monthly cycle, a one-time entitlement, and a user-controlled wallet link when
+a THR credit is due. It does not require the user to verify an email as a
+substitute for the cycle proof. The service must not generate or retain the
+user's private key.
 
-## THR pool-lock rule
+## THR pool reserve
 
-The pool target is derived from the verified THC amount that the approved
-policy says must be backed, the configured collateral ratio, and a fresh,
-signed executable Pythia quote. Do not use a fixed stale exchange rate, an
-Earn display balance, or a proposed quote as evidence of available THR.
+Calculate the pool target from the exact policy-defined backed THC amount, an
+approved collateral ratio, and a fresh executable Pythia quote. Do not infer a
+fixed THC/THR peg from the internal reward ledger.
 
 ```text
 target_pool_thr =
-    quote_required_thr(verified_backed_thc, approved_collateral_ratio, fees)
+    quote_required_thr(verified_backed_thc, approved_ratio, live_route_fees)
 
 additional_thr_lock =
-    max(0, target_pool_thr - confirmed_unencumbered_33y_pool_thr)
+    max(0, target_pool_thr - confirmed_unencumbered_existing_pool_thr)
 ```
 
-Only `additional_thr_lock` may be considered for a new pool lock. If the
-confirmed pool already meets the target, add no THR. If the quote, ratio,
-minimum spend, route, pool availability, fees, or existing-lock reconciliation
-is unavailable, stale, or contradictory, stop before any transfer. The
-separate 0.5 THR user credit is not pool collateral, and the 0.5 THR pool
-target is not a user credit. Transaction fees and minimum spend are added from
-the live route quote, not deducted from either obligation.
+The planner also checks the separate user THR credit and route/network fees
+against unencumbered THR. If the route quote, minimum spend, pool availability,
+fees, or reconciliation is missing, stale, or contradictory, stop before a
+transfer.
 
-A 33-year pool lock needs a chain-enforced maturity/withdrawal rule and a
-confirmed receipt. A database row or Pythia statement by itself is not proof
-that THR is locked.
-
-## Repository audit note
-
-The existing mining schedule and tokenomics files describe THR block issuance
-and a proposed 21,000,001 THR ceiling. They do not establish an authoritative
-network-wide THC mint counter, THC contract/chain identity, THC cap, or
-THC-to-THR collateral ratio for Earn. The Earn reward database tracks internal
-THC credits and cannot fill that gap. The current token registry
-(`data/tokens_registry.json`) does not define THC, and Earn's `thc_ledger`
-records app credits rather than network-wide mint/burn events. The repository's
-THR ledger adapter also writes its local JSON ledger and transaction log; that
-is not by itself proof of a consensus-enforced 33-year lock. These records must
-not be used as global THC supply evidence, mint authorization, or pool-lock
-receipt.
+A 33-year lock requires an enforceable THR lock mechanism and independently
+verifiable settlement evidence. The repository's current `thr_ledger.py`
+writes local JSON balances and pool records; those records alone do not prove
+a consensus-enforced 33-year lock.
 
 ## Required invariants
 
-Before any settlement or issuance:
+Before enabling an automated award or unlock settlement:
 
-1. Verify the finalized cycle, provider receipts, winner identity, and
-   idempotency key.
-2. Reconcile total minted, burned, net supply, locked supply, treasury
-   availability, encumbrances, and pending mint requests to chain evidence.
-3. Enforce the approved supply ceiling and per-cycle ceiling with an atomic
-   reservation so concurrent cycles cannot overshoot.
-4. Calculate exact award and unlock demand; mint only the positive, permitted
-   shortfall.
-5. Obtain a fresh executable quote and compute only the remaining THR pool
-   lock after subtracting confirmed, unencumbered existing pool locks.
-6. Reserve all assets atomically or perform no settlement. Do not start the
-   next cycle until each award, user THR credit, and pool position has its own
-   reconciled receipt.
+1. Verify the finalized cycle, provider participation evidence, winner identity,
+   exact unpaid obligations, and idempotency key.
+2. Read a consistent Earn ledger snapshot and reconcile genuine issuance,
+   reversals, transfers, active locks, reservations, and Pythia's spendable
+   balance.
+3. Create no additional internal THC units when available balance already
+   covers the exact obligation; do not double count pending cycle credits.
+4. Calculate only the remaining THR pool target after existing confirmed,
+   unencumbered positions.
+5. Settle internal credits atomically and idempotently. Keep THR transfers,
+   pool deposits, and lock receipts as separate operations with their own
+   reconciliation.
+6. Do not mark the cycle complete or open the next cycle until every prize and
+   any due sponsored unlock has its own reconciled receipt.
 
-Any failed check leaves assets untouched and records a blocked review with a
-reason. No manual override may alter supply counters, cap, quote, or receipt
-state.
+Any failed check leaves balances untouched and returns a blocked review.
 
-## Release blockers
+## Remaining release blockers
 
-This rule cannot be enabled until all of the following are evidenced:
+The previous draft's requirement for a canonical THC chain, contract, on-chain
+mint counter, or THC blockchain receipt is removed because THC is an internal
+Earn reward unit.
 
-- The canonical THC contract/chain and authoritative network-wide
-  `minted_total`, `burned_total`, and locked-balance sources.
-- The authorized minting principal and a chain-enforced hard supply cap.
-- The approved maximum net supply and per-cycle mint ceiling. No values are
-  inferred or defaulted by this document.
-- The approved THR collateral ratio and authoritative, signed price/route
-  quote source.
-- A chain-enforced 33-year pool lock and independently verifiable receipts.
-- A production treasury reconciliation, including confirmed unencumbered
-  balances and every existing reservation.
-- An atomic, idempotent settlement executor and independent review of its
-  authorization boundary.
+Implementation still needs:
 
-Until those blockers are closed, PR #1022 remains a draft and production mint,
-THR transfer, THC lock, and pool deposit remain unavailable.
+- A versioned Earn source classifier that distinguishes new internal issuance
+  from account transfers, and a consistent ledger snapshot builder.
+- A transactional, idempotent internal credit/reservation executor that binds
+  the finalized cycle and winner records and cannot issue twice on retry.
+- A production Pythia Earn identity and wallet binding that match protected
+  service configuration.
+- Exact current-cycle winner eligibility and funding/participation evidence.
+- A live quote and independent THR reserve, transfer, pool and lock receipt
+  path for Wallet Unlock v2.
+- A verified, enforceable 33-year THR lock before the service reports that
+  legacy pool position as locked.
+- Pair A's remaining local Windows/Debian and mTLS acceptance evidence for
+  offline BTC settlement. That BTC path is separate from internal THC credits.
+
+Until the release blockers are closed, PR #1022 remains a draft. No production
+award credit, THR transfer, pool deposit, or lock was performed by this change.

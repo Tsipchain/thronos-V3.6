@@ -61,7 +61,10 @@ settlement path. Do not treat ranking or internal clearance as provider payment.
 If rank 1 has no wallet, separately fund the sponsored v2 unlock: 10,025 THC,
 a 0.5 THR user credit, and the 0.5 THR pool target at a live executable quote
 plus fees. Its settlement and pool proof are not implemented yet, so the
-first-place unlock cannot be reported as paid. No prize is paid by this tool.
+first-place unlock cannot be reported as paid. The current production
+`sponsor_unlock` branch only records an internal THC reservation and sponsored
+pledge, with half marked burn-eligible; it does not credit THR or fund/enforce
+the separate pool position. No prize is paid by this tool.
 
 ## Schedule a new season
 

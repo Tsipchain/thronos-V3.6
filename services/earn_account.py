@@ -6887,12 +6887,15 @@ def register_earn_account_routes(
         if denied:
             return denied
 
-        wallet_address = os.getenv("EARN_PYTHIA_SERVICE_WALLET_THR_ADDRESS", "").strip()
-        if not wallet_address:
+        if not os.getenv("EARN_PYTHIA_SERVICE_WALLET_THR_ADDRESS", "").strip():
             return jsonify(
                 ok=False,
                 error="pythia_service_wallet_address_not_configured",
             ), 503
+        try:
+            wallet_address = store.pythia_system_wallet_address()
+        except EarnError as exc:
+            return jsonify(ok=False, error=str(exc)), 503
 
         data = request.get_json(silent=True) or {}
         mobile_approval_id = str(data.get("mobile_approval_id", "")).strip()

@@ -60,8 +60,15 @@ account exists, stop. The current repository does not establish either one.
 Configure these values through protected operator configuration:
 
 - `EARN_PYTHIA_TREASURY_EARN_ID`: the dedicated platform Earn account,
-  linked by verified wallet proof to the configured Pythia system wallet.
-- `PYTHIA_SYSTEM_THR_ADDRESS`: same wallet used by the master server.
+  linked to the Pythia Earn service identity by verified wallet proof.
+- `PYTHIA_SYSTEM_THR_ADDRESS`: the existing Pythia treasury/system wallet.
+  Keep this address unchanged when separating Earn identity from treasury.
+- `EARN_PYTHIA_SERVICE_WALLET_THR_ADDRESS`: optional dedicated signer address
+  used only for the Earn service identity. It must match the public key derived
+  from the encrypted Pythia key record. This variable does not move treasury
+  balances or change the funding address.
+- `PYTHIA_EVM_KEY_SECRET`: the existing 32+ character Railway secret used to
+  encrypt the Pythia key record. Never expose it or put a private key in env.
 - `EARN_TREASURY_ATTESTOR_ED25519_PUBKEY`: independently pinned custodian
   public key, 32 bytes encoded as hex. Protect configuration from application
   users. Never put a private key or passphrase in the tool.
@@ -92,40 +99,37 @@ acknowledges the independent reconciliation.
 
 ## Pythia Earn service account enrollment
 
-Pythia is a system identity and does not need a mailbox or Earn password. Do
-not create it through the human Earn registration form. The master must have
-the intended Pythia wallet address configured as `PYTHIA_SYSTEM_THR_ADDRESS`
-(or the existing `THR_AI_AGENT_WALLET` fallback).
+Pythia is a system identity and does not need a mailbox or Earn password.
+Do not create it through the human Earn registration form. If the Pythia
+wallet record contains only an encrypted signer key for a new address, keep
+`PYTHIA_SYSTEM_THR_ADDRESS` as the existing treasury and set
+`EARN_PYTHIA_SERVICE_WALLET_THR_ADDRESS` to the address derived from that
+key. The admin-only provisioning endpoint verifies that the address, stored
+public key and encrypted key all match before it signs anything.
 
-Request a one-time challenge:
-
-```bash
-curl -sS -X POST https://api.thronoschain.org/api/earn/service-account/pythia/challenge
-```
-
-The Pythia wallet signer signs the exact challenge payload returned by the
-server. The signature is compact secp256k1 `r || s` hex over SHA256 of the
-canonical JSON object (keys sorted, separators `,` and `:`), using the
-returned `action`, `challenge_id`, `expires_at`, `nonce`, and
-`wallet_address`. The challenge expires after five minutes and is single-use.
-Never export or submit the wallet private key.
-
-Complete enrollment with the signed proof:
+Provision the identity through the existing server admin gate:
 
 ```bash
-curl -sS -X POST https://api.thronoschain.org/api/earn/service-account/pythia/complete \
+curl -sS -X POST https://api.thronoschain.org/api/admin/earn/service-account/pythia/provision \
   -H 'Content-Type: application/json' \
-  -d '{"challenge_id":"CHALLENGE_ID","public_key":"PUBLIC_KEY_HEX","signature":"COMPACT_SIGNATURE_HEX"}'
+  -d '{}'
 ```
 
-The server checks that the public key derives the configured Pythia wallet,
-then creates or returns its one-to-one Earn service identity and wallet link.
-The response contains the `earn_user_id`; set that exact value as
-`EARN_PYTHIA_TREASURY_EARN_ID` in protected master configuration. The service
-account has no usable password and is not email-verified. Funded settlement
-accepts it only as the treasury after the signed wallet proof and configured
-wallet match; it remains ineligible as a leaderboard recipient. The existing
-human account email-verification policy is unchanged.
+The server issues a five-minute, single-use challenge, decrypts the key only
+in process using `PYTHIA_EVM_KEY_SECRET`, signs the exact challenge and calls
+the existing verified enrollment path. The endpoint returns the
+`earn_user_id`; set that exact value as `EARN_PYTHIA_TREASURY_EARN_ID` in
+protected master configuration. The private key and signature are not returned.
+No THR balance is moved. The service account has no usable password and is not
+email-verified. Funded settlement accepts it only as the treasury identity;
+it remains ineligible as a leaderboard recipient. The existing human
+account email-verification policy is unchanged.
+
+If using an external signer instead, the existing
+`/api/earn/service-account/pythia/challenge` and `/complete` endpoints remain
+available. Sign the exact challenge using compact secp256k1 `r || s` hex over
+SHA256 of canonical JSON (sorted keys, separators `,` and `:`). Never export
+or submit the wallet private key.
 
 ## Dry run and approval
 

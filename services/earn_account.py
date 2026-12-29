@@ -1905,10 +1905,10 @@ class EarnAccountStore:
     ) -> dict[str, Any]:
         """Read-only membership check for the latest closed 30-day cycle.
 
-        Uses the same durable, verified-receipt predicate as leaderboard().
-        It deliberately does not read THC amounts, rank, balances, prizes,
-        wallet links, or pledge state. This is a preflight signal only; it
-        does not create a durable entitlement or authorize a transfer.
+        Mirrors leaderboard()'s window, receipt predicate, eligible ledger
+        states, and positive-finite amount rule. It deliberately does not
+        return or use score, rank, balances, prizes, wallet links, or pledge
+        state. This is a preflight signal only; it authorizes no transfer.
         """
         uid = str(earn_user_id or "").strip()
         if not uid:
@@ -1941,19 +1941,28 @@ class EarnAccountStore:
             campaign_id, starts_at, ends_at = max(
                 closed, key=lambda window: (window[2], window[1]),
             )
-            participant = con.execute(
-                f"""SELECT 1
+            rows = con.execute(
+                f"""SELECT l.amount
                     FROM thc_ledger l
                     WHERE l.earn_user_id = ?
                       AND l.state IN ('pending', 'confirmed', 'payable', 'paid')
                       AND COALESCE(l.received_at, l.created_at) >= ?
                       AND COALESCE(l.received_at, l.created_at) < ?
-                      AND {_VERIFIED_PROVIDER_RECEIPT_SQL}
-                    LIMIT 1""",
-                (uid, starts_at, ends_at),
-            ).fetchone()
+                      AND COALESCE(l.received_at, l.created_at) <= ?
+                      AND {_VERIFIED_PROVIDER_RECEIPT_SQL}""",
+                (uid, starts_at, ends_at, now),
+            ).fetchall()
+            participated = False
+            for row in rows:
+                try:
+                    amount = Decimal(str(row["amount"]))
+                except (ArithmeticError, TypeError, ValueError):
+                    continue
+                if amount.is_finite() and amount > 0:
+                    participated = True
+                    break
         return {
-            "participated": participant is not None,
+            "participated": participated,
             "campaign_id": campaign_id,
             "starts_at": starts_at,
             "ends_at": ends_at,

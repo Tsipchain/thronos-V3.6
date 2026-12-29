@@ -32,8 +32,10 @@ internal THC. The one-time first-cycle bootstrap is exactly 100,000 THC; it is
 an owner-authorized internal allocation, not a THR-to-THC conversion or a fixed
 peg. Record it only with scripts/credit_pythia_earn_bootstrap.py after an
 independent treasury attestor verifies the manual transfer of at least 100 THR
-from the configured system wallet to the verified Pythia service wallet and
-the operator separately confirms the internal credit. The executor is
+from the configured system wallet to the separately configured
+`PYTHIA_EARN_THR_RESERVE_ADDRESS` and the operator separately confirms the
+internal credit. Keep `EARN_PYTHIA_SERVICE_WALLET_THR_ADDRESS` as the identity
+signer address; it does not receive or hold the reserve. The executor is
 idempotent and writes only the service account's internal THC ledger. It does
 not transfer or lock THR, credit human accounts, alter staking, or replenish
 automatically. Later replenishment from ads must use confirmed provider-receipt

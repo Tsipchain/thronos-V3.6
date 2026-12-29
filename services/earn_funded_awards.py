@@ -158,15 +158,25 @@ def _active_account(con, uid, *, allow_service=False):
     return bool((verified or service) and not (dormant and dormant["is_dormant"]))
 
 
+def _service_identity_wallet(treasury_wallet):
+    """Wallet proving the Earn service identity; defaults to the treasury."""
+    wallet = os.getenv("EARN_PYTHIA_SERVICE_WALLET_THR_ADDRESS", "").strip()
+    if len(wallet) >= 2 and wallet[0] == wallet[-1] and wallet[0] in "\"'":
+        wallet = wallet[1:-1]
+    return wallet or treasury_wallet
+
+
 def _funding(con, treasury_id, treasury_wallet):
     """Conservative spendable balance backed only by verified provider credits.
 
-    Never count pending, synthetic, contest or other unverified credits.
-    Subtract all existing locks, fees and debits through the shared balance
-    calculation, including settled wallet pledges.
+    The Earn identity may use a dedicated signer wallet. Funding remains
+    bound to the configured treasury address, and unverified credits never
+    count. Subtract all existing locks, fees and debits through the shared
+    balance calculation, including settled wallet pledges.
     """
     link = _link(con, treasury_id)
-    if not treasury_id or not treasury_wallet or not link or link["wallet_address"] != treasury_wallet:
+    identity_wallet = _service_identity_wallet(treasury_wallet)
+    if not treasury_id or not treasury_wallet or not link or link["wallet_address"] != identity_wallet:
         raise ValueError("treasury_identity_unverified")
     if not _active_account(con, treasury_id, allow_service=True):
         raise ValueError("treasury_account_ineligible")

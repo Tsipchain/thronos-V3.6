@@ -1331,7 +1331,11 @@ class EarnAccountStore:
         )
 
     def pythia_system_wallet_address(self) -> str:
-        raw = os.getenv("PYTHIA_SYSTEM_THR_ADDRESS", "").strip()
+        # The Earn service identity may use a dedicated signer wallet while
+        # PYTHIA_SYSTEM_THR_ADDRESS remains the funded treasury address.
+        raw = os.getenv("EARN_PYTHIA_SERVICE_WALLET_THR_ADDRESS", "").strip()
+        if not raw:
+            raw = os.getenv("PYTHIA_SYSTEM_THR_ADDRESS", "").strip()
         if not raw:
             raw = os.getenv("THR_AI_AGENT_WALLET", "").strip()
         if len(raw) >= 2 and raw[0] == raw[-1] and raw[0] in "\"'":
@@ -6869,6 +6873,60 @@ def register_earn_account_routes(
             )
         except EarnError as exc:
             return jsonify(ok=False, error=str(exc)), 400
+        response = jsonify(ok=True, **service_account)
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
+    @app.post("/api/admin/earn/service-account/pythia/provision")
+    def earn_pythia_service_account_provision():
+        # Operator-only enrollment: the key stays encrypted at rest and is
+        # used only in process to sign this one-time challenge.
+        from server import PYTHIA_V1_WALLET_FILE, require_admin
+
+        denied = require_admin()
+        if denied:
+            return denied
+
+        wallet_address = os.getenv("EARN_PYTHIA_SERVICE_WALLET_THR_ADDRESS", "").strip()
+        if not wallet_address:
+            return jsonify(
+                ok=False,
+                error="pythia_service_wallet_address_not_configured",
+            ), 503
+
+        data = request.get_json(silent=True) or {}
+        mobile_approval_id = str(data.get("mobile_approval_id", "")).strip()
+        if _wallet_link_requires_mobile_approval(wallet_address) and not _verified_mobile_wallet_approval(
+            mobile_approval_id, wallet_address,
+        ):
+            return jsonify(ok=False, error="mobile_wallet_approval_required"), 403
+
+        try:
+            from services.pythia_earn_signer import (
+                PythiaEarnSignerError,
+                sign_service_account_challenge,
+            )
+        except ImportError:
+            return jsonify(ok=False, error="pythia_signer_unavailable"), 503
+
+        try:
+            challenge = store.pythia_service_account_challenge()
+            public_key, signature = sign_service_account_challenge(
+                wallet_path=PYTHIA_V1_WALLET_FILE,
+                expected_wallet_address=wallet_address,
+                challenge=challenge,
+                key_secret=os.getenv("PYTHIA_EVM_KEY_SECRET", ""),
+            )
+            service_account = store.provision_pythia_service_account(
+                challenge_id=challenge["challenge_id"],
+                public_key=public_key,
+                signature=signature,
+            )
+        except EarnError as exc:
+            return jsonify(ok=False, error=str(exc)), 400
+        except PythiaEarnSignerError as exc:
+            return jsonify(ok=False, error=str(exc)), 503
+
         response = jsonify(ok=True, **service_account)
         response.headers["Cache-Control"] = "no-store"
         return response

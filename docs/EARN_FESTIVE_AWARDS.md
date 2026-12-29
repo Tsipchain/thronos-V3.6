@@ -7,9 +7,9 @@ advance commands below remain nonpaying tools; they cannot release awards.
 ## Approved first-cycle review
 
 The requested prizes are 1 THR for rank 1 and 5,000 THC each for ranks 2
-and 3. Rank 1 also receives a sponsored wallet unlock if no wallet is linked.
-This is an entitlement for review, not a transfer or permission to create
-private keys on the server. A wallet must be created and controlled by its user.
+and 3. Wallet Unlock is not part of the leaderboard prize package. Rank 1 must
+link a user-controlled wallet to receive the THR award; wallet creation and
+key custody remain with the user.
 
 The review tool uses the existing verified-provider receipt predicate and the
 original cycle boundaries. Pending receipts, tied prize ranks, dormant winners,
@@ -43,8 +43,9 @@ The second command requires a protected database and explicit approval. It
 allows only the pending-receipts blocker; ties, dormant winners, an unfinished
 cycle, or changed evidence stop it. It records the exact review and ledger
 credits atomically and is idempotent. Credits are pending and cannot be spent,
-staked or cashed out. The rank 1 THR and sponsored unlock remain obligations
-awaiting their separate funded settlement. No provider receipt is marked paid.
+staked or cashed out. The rank 1 THR prize and ranks 2 and 3 THC prizes remain
+obligations awaiting their separate funded settlement. Wallet Unlock is a
+separate service and does not arise from winning the leaderboard.
 
 These are commitments, not verified treasury transfers. Before making any credit
 spendable, independently establish unencumbered Pythia funding, reserve it and
@@ -53,12 +54,12 @@ user balances. Reversals or changed rankings require manual review; do not
 silently overwrite the recorded commitment.
 
 Before payment, verify provider settlement and actual available treasury funds,
-fund the separate contest budget (including 1 THR and any sponsored pledge),
-verify the recipient's wallet ownership, and implement or approve the existing
-ledger's atomic, idempotent settlement path. Do not treat a ranking score or
-internal clearance as provider payment. A winner without a wallet must complete
-the existing user-controlled wallet creation/link flow. Sponsorship must be
-funded separately and must not debit the winner. No prize is paid by this tool.
+fund the separate contest budget (10,000 THC for ranks 2 and 3 plus 1.005 THR
+for the rank 1 award and transfer fee), verify the recipient's wallet ownership,
+and use the existing atomic, idempotent settlement path. Do not treat a ranking
+score or internal clearance as provider payment. A winner without a wallet must
+complete the existing user-controlled wallet creation/link flow. The contest
+settlement does not fund or debit a Wallet Unlock pledge. No prize is paid by this tool.
 
 ## Schedule a new season
 
@@ -85,12 +86,17 @@ enabled by the season scheduler.
 
 ## Wallet and staking
 
-The existing wallet unlock flow reserves 10,025 THC and applies the existing
-50% locked / 50% burn-eligible pledge policy. Its device-owned signed link is
-required; the EARN_WALLET_UNLOCK_ENABLED gate remains controlled by the operator.
-Do not enable it until the device flow and funding/pledge settlement are approved.
-A free sponsored unlock needs a separate funded sponsor path; it cannot be
-implemented by silently charging the winner.
+Wallet Unlock v2 is separate from leaderboard awards. Eligibility requires
+participation in the finalized immediately preceding monthly cycle; a top rank
+or prize is not required. The approved target economics are 10,025 THC total:
+5,012.5 THC allocated to Pythia and 5,012.5 THC permanently locked for the
+user, plus an immediate 0.5 THR credit from a verified, unencumbered Pythia
+allocation. BTC and USDT pledges require a live executable quote and separate
+route, network, pool and minimum-spend checks. Pythia's 33-year pool position
+must be separately funded and enforced. The current wallet-unlock PR provides
+only a read-only eligibility preflight; it does not yet execute the pledge,
+THC lock, THR credit or pool position. Do not count this policy in Earn prize
+budgets.
 
 Existing THC staking supports an optional one_year term with explicit fee
 acceptance. Users choose their own amount and term. The current fee is 0.09%

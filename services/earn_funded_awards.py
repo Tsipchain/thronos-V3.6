@@ -101,7 +101,7 @@ def _schema(con):
         campaign_id TEXT NOT NULL, kind TEXT NOT NULL, reference TEXT NOT NULL,
         receipt_json TEXT NOT NULL, sha256 TEXT NOT NULL, created_at INTEGER NOT NULL,
         PRIMARY KEY(campaign_id,kind), UNIQUE(kind,reference))""")
-# Kept to validate already-created v1 sponsored pledges. The v2 award settlement never inserts rows.
+    # Compatibility only: v2 award settlement never creates sponsored pledge rows.
     con.execute("""CREATE TABLE IF NOT EXISTS earn_contest_sponsorships (
         pledge_id TEXT PRIMARY KEY REFERENCES earn_wallet_unlock_pledges(pledge_id),
         treasury_user_id TEXT NOT NULL REFERENCES earn_accounts(earn_user_id),

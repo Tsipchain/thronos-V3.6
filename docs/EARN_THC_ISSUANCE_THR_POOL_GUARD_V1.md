@@ -110,8 +110,13 @@ The existing mining schedule and tokenomics files describe THR block issuance
 and a proposed 21,000,001 THR ceiling. They do not establish an authoritative
 network-wide THC mint counter, THC contract/chain identity, THC cap, or
 THC-to-THR collateral ratio for Earn. The Earn reward database tracks internal
-THC credits and cannot fill that gap. These THR documents must not be used as
-THC supply evidence or as an automatic mint authorization.
+THC credits and cannot fill that gap. The current token registry
+(`data/tokens_registry.json`) does not define THC, and Earn's `thc_ledger`
+records app credits rather than network-wide mint/burn events. The repository's
+THR ledger adapter also writes its local JSON ledger and transaction log; that
+is not by itself proof of a consensus-enforced 33-year lock. These records must
+not be used as global THC supply evidence, mint authorization, or pool-lock
+receipt.
 
 ## Required invariants
 

@@ -131,7 +131,8 @@ def plan_internal_rewards_and_pool_lock(
     pool_target = Decimal(0)
     additional_pool_lock = Decimal(0)
     if pool_quote is None:
-        blockers.append("pool_quote_missing")
+        if backed:
+            blockers.append("pool_quote_missing")
     elif not isinstance(pool_quote, VerifiedPoolQuote):
         blockers.append("pool_quote_unverified")
     else:
@@ -161,8 +162,10 @@ def plan_internal_rewards_and_pool_lock(
     blockers = sorted(set(blockers))
     if blockers:
         status = "blocked"
-    elif spendable_gap:
+    elif new_internal_credit:
         status = "internal_thc_credit_required"
+    elif spendable_gap and pending_covered:
+        status = "cycle_credit_pending"
     else:
         status = "ready_for_independent_review"
 

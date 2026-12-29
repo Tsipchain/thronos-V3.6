@@ -311,3 +311,80 @@ def test_no_immediate_paid_campaign_repeat_when_alternative_exists(store, monkey
     assert {first["ad"]["campaign_id"], second_served["ad"]["campaign_id"]} == {
         first_id, second["campaign_id"],
     }
+
+
+def test_completed_paid_campaign_can_start_a_funded_repeat_run(store, monkeypatch):
+    monkeypatch.setenv("EARN_DELIVERY_SECRET", "delivery-secret")
+    account = store.register("repeat-ads@example.com", "SecurePass123!")
+    user_id = account["earn_user_id"]
+    _, token = store.login("repeat-ads@example.com", "SecurePass123!")
+    _credit(store, user_id, "5.000000")
+    publisher_id = _publisher(store, user_id)
+
+    original = store.create_campaign(
+        user_id, "Repeatable campaign", campaign_type="cpc",
+        bid_amount="1.000000", total_budget="1.000000",
+        placement="basketball_sidebar",
+    )
+    creative = store.add_creative(
+        original["campaign_id"], user_id, "Repeat offer",
+        "https://cdn.example.com/repeat.png",
+        "https://shop.example.com/repeat",
+    )
+    assert creative["status"] == "approved"
+    funded = _fund_walletless(
+        store, user_id, token, original["campaign_id"], "1.000000",
+    )
+    assert funded["campaign_status"] == "active"
+
+    served = store.verified_serve(
+        "basketball_sidebar", publisher_id,
+        "repeat_test_viewer_hash_12345", "GR", "publisher-secret",
+    )
+    event = store.verified_record_event(
+        served["proof"]["proof_id"], "click", served["proof"]["proof_token"],
+    )
+    assert event["charged_amount"] == "1.000000"
+    assert store.get_campaign(original["campaign_id"])["status"] == "exhausted"
+
+    before_repeat = store.thc_balance(user_id)
+    repeated = store.repeat_campaign(
+        original["campaign_id"], user_id, "repeat-run-request-key-0001",
+    )
+    assert repeated["campaign_id"] != original["campaign_id"]
+    assert repeated["run_number"] == 2
+    assert repeated["status"] == "funding_required"
+    assert store.thc_balance(user_id) == before_repeat
+
+    repeated_id = repeated["campaign_id"]
+    quote = store.campaign_funding_quote(repeated_id, user_id)
+    assert quote["fundable"] is True
+    assert quote["funding_due"] == "1.000000"
+    assert len(store.list_creatives(repeated_id, user_id)) == 1
+
+    retry = store.repeat_campaign(
+        original["campaign_id"], user_id, "repeat-run-request-key-0001",
+    )
+    assert retry["campaign_id"] == repeated_id
+    assert retry["idempotent"] is True
+    with pytest.raises(EarnError, match="campaign_repeat_already_pending"):
+        store.repeat_campaign(
+            original["campaign_id"], user_id, "repeat-run-request-key-0002",
+        )
+
+    next_funding = _fund_walletless(
+        store, user_id, token, repeated_id, quote["funding_due"],
+    )
+    assert next_funding["campaign_status"] == "active"
+    next_ad = store.verified_serve(
+        "basketball_sidebar", publisher_id,
+        "repeat_test_viewer_hash_67890", "GR", "publisher-secret",
+    )
+    assert next_ad["ad"]["campaign_id"] == repeated_id
+    next_event = store.verified_record_event(
+        next_ad["proof"]["proof_id"], "click", next_ad["proof"]["proof_token"],
+    )
+    assert next_event["charged_amount"] == "1.000000"
+    assert store.get_campaign(repeated_id)["status"] == "exhausted"
+    assert store.campaign_report(original["campaign_id"], user_id)["spent"] == "1.000000"
+    assert store.campaign_report(repeated_id, user_id)["spent"] == "1.000000"

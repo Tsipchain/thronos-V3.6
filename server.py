@@ -1834,7 +1834,7 @@ def call_claude(model: str, messages: list[dict], max_tokens: int = 2048, temper
     }
 
 
-def call_openai_chat(model: str, messages: list[dict], max_tokens: int = 2048, temperature: float = 0.6) -> dict:
+def call_openai_chat(model: str, messages: list[dict], max_tokens: int = 2048, temperature: float = 0.6, *, timeout: int = 2) -> dict:
     api_key = (os.getenv("OPENAI_API_KEY") or "").strip()
     if not api_key:
         app.logger.error("OpenAI call blocked: missing OPENAI_API_KEY")
@@ -1855,7 +1855,7 @@ def call_openai_chat(model: str, messages: list[dict], max_tokens: int = 2048, t
             "https://api.openai.com/v1/chat/completions",
             headers=headers,
             json=payload,
-            timeout=2,
+            timeout=timeout,
         )
     except requests.Timeout:
         app.logger.error("OpenAI timeout", extra={"model": model})
@@ -49560,6 +49560,12 @@ try:
         logger.info("Earn Center routes disabled: requires master role, EARN_CENTER_ENABLED=1 and EARN_IDENTITY_KEY")
 except Exception as _earn_init_error:
     logger.error("Earn Center initialization failed: %s", _earn_init_error)
+
+# Botany vision: isolated opt-in service boundary on the live Flask app.
+if is_master() and os.getenv("THRONOS_BOTANY_VISION_ENABLED", "0") == "1":
+    from botany_vision_api import register_botany_vision
+    register_botany_vision(app, call_openai_chat)
+
 
 if __name__ == "__main__":
     host = os.getenv("HOST", "0.0.0.0")

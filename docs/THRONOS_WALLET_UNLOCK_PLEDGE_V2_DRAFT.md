@@ -58,7 +58,7 @@ The following repository paths were checked before implementation:
 
 | Area | Verified in current source | Consequence |
 |---|---|---|
-| Participation proof | The only implemented monthly leaderboard located is `/api/earn/leaderboard`. It is a 30-day window over verified provider receipts, returns at most 50 ranked entries, and has no prior-window snapshot/export endpoint. | A live leaderboard response cannot prove membership for every participant in a completed prior month. Persist a complete finalized participant snapshot and stable ID mapping; use membership only, not rank, prizes or balances. |
+| Participation proof | The only implemented monthly leaderboard located is `/api/earn/leaderboard`. It is a 30-day window over verified provider receipts, returns at most 50 ranked entries, and has no prior-window snapshot/export endpoint. A new `/api/wallet/unlock-pledge-v2/preflight` read-only route checks the authenticated user's membership in the latest closed window. | The preflight uses membership only and returns no rank, prize or balance. It does not persist a finalized snapshot or authorize payment; a later settlement must re-check and atomically consume a durable entitlement. |
 | Pythia service identity | `services/pythia_earn_signer.py` accepts only the `earn_pythia_service_account_enroll` challenge. The admin provisioning route documented in `docs/EARN_FUNDED_AWARDS_RUNBOOK.md` creates an Earn service identity; it does not authorize pledge settlement or THR transfers. | Keep that enrollment separate. A password or email is not needed for a service identity, but the currently documented signer must not be repurposed as this policy's proof or payment authority. |
 | THC source | The documented Earn `thc_ledger` is an internal Earn account ledger. No independent wallet-chain THC ledger/source suitable for this pledge was identified. | The 5,012.5 + 5,012.5 THC split cannot be debited or locked until the owner-approved non-Earn THC source and its confirmation/reversal rules are identified. |
 | THR transfer | `services/thr_ledger.py` writes the app's THR ledger and transaction files. Its staking helper records an `earn_staking` lock without a maturity/term argument. | Do not treat that helper as proof of mining reserve, a confirmed external chain transfer, or a 33-year lock. Use it only after the authoritative settlement and lock mechanism is specified. |
@@ -68,7 +68,7 @@ Railway was also inspected read-only: production has no staged changes; the mast
 
 ## Safe implementation order
 
-1. Pin the finalized previous-month leaderboard snapshot and stable participant mapping. Verify snapshot integrity and reject duplicate cycle claims. Do not use Earn balances or awards for pledge accounting.
+1. Keep the new preflight read-only. Add an immutable, complete participant snapshot for the closed cycle, stable participant-to-wallet mapping, integrity proof and one-time entitlement journal. Reject duplicate cycle claims; do not use Earn balances or awards for pledge accounting.
 2. Add a read-only preflight that reports verified leaderboard membership, non-Earn THC availability, Pythia free THR, route quote/minimums, and pool-lock capability without writing balances.
 3. Add a sandbox settlement journal and reconciliation path with idempotency, exact amount/fee checks, and failure/reversal cases.
 4. Only after those pass, connect the signed device intent to separate THC pledge entries, the 0.5 THR user credit, and the separately funded 33-year pool position.

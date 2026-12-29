@@ -111,6 +111,7 @@ Provision the identity through the existing server admin gate:
 
 ```bash
 curl -sS -X POST https://api.thronoschain.org/api/admin/earn/service-account/pythia/provision \
+  -H "X-Admin-Secret: ${ADMIN_SECRET}" \
   -H 'Content-Type: application/json' \
   -d '{}'
 ```

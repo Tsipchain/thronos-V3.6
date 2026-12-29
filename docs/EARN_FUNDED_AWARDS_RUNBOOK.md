@@ -26,12 +26,16 @@ and network fees. Size the actual THR reserve from the live route; never count
 the user's credit toward the pool target. The v2 path is currently only a
 read-only preflight, so this entitlement cannot yet be marked fulfilled.
 
-Pythia may use its own THR reserve as input to an approved, operator-controlled
-swap or pool route to acquire THC. A quote, reserved THR, or expected pool
-output is not available THC: only net THC actually received, confirmed, and
-credited to the dedicated treasury Earn account through a verified receipt
-path satisfies the THC threshold. This tool does not perform swaps, ingest
-receipts, or auto-mint THC. This runbook defines no fixed THR/THC price peg.
+THC is an internal Earn reward unit; it is not acquired by swapping THR.
+The contest can use only the Pythia Earn account's spendable internal balance.
+If that balance is short, an approved internal-credit executor must create only
+the exact verified unpaid cycle obligation, idempotently and in the Earn
+ledger. This PR does not implement that executor. No THR quote, THR transfer,
+or pool position is evidence of an internal THC credit.
+
+Keep THR accounting separate: reserve the 1 THR rank-1 award and fee, and
+separately calculate the Wallet Unlock v2 user credit and pool target from a
+live executable route quote. This runbook defines no fixed THC/THR price peg.
 Both final asset checks must pass before settlement. The server never creates
 or receives wallet private keys.
 

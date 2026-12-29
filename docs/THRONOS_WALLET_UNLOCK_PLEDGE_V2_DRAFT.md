@@ -50,3 +50,26 @@ The current Earn unlock implementation has its own 10,025 THC 50% locked / 50% b
 - Verify whether the existing wallet/chain has a permitted, capped THR issuance path. The current native-supply policy must be checked against the running consensus implementation.
 - Specify recovery, errors, reorgs, duplicate receipts, user support, and accounting for a permanent pledge.
 - Complete the independent Pair A physical/R6 gates before claiming offline BTC transaction readiness. This wallet policy does not close or substitute for Pair A acceptance.
+
+
+## Integration audit — 2026-12-29
+
+The following repository paths were checked before implementation:
+
+| Area | Verified in current source | Consequence |
+|---|---|---|
+| Participation proof | The only matching competition records located are Earn/TimeWall and the Goblins Wood draft. No independent monthly-cycle receipt issuer or reusable signed participation proof was found. | Do not accept Earn leaderboard/provider data as this policy's eligibility proof. The actual competition service must define and sign the receipt. |
+| Pythia service identity | `services/pythia_earn_signer.py` accepts only the `earn_pythia_service_account_enroll` challenge. The admin provisioning route documented in `docs/EARN_FUNDED_AWARDS_RUNBOOK.md` creates an Earn service identity; it does not authorize pledge settlement or THR transfers. | Keep that enrollment separate. A password or email is not needed for a service identity, but the currently documented signer must not be repurposed as this policy's proof or payment authority. |
+| THC source | The documented Earn `thc_ledger` is an internal Earn account ledger. No independent wallet-chain THC ledger/source suitable for this pledge was identified. | The 5,012.5 + 5,012.5 THC split cannot be debited or locked until the owner-approved non-Earn THC source and its confirmation/reversal rules are identified. |
+| THR transfer | `services/thr_ledger.py` writes the app's THR ledger and transaction files. Its staking helper records an `earn_staking` lock without a maturity/term argument. | Do not treat that helper as proof of mining reserve, a confirmed external chain transfer, or a 33-year lock. Use it only after the authoritative settlement and lock mechanism is specified. |
+| Pythia pool | The Pythia pool helper updates pool reserve and position files; it documents that the caller must debit THR separately. | Pool accounting alone cannot prove funding, execute the THC-to-THR route, or enforce a 33-year maturity. |
+
+Railway was also inspected read-only: production has no staged changes; the master, replica and BTC API adapter report successful deployments. This confirms service presence/health metadata only. It does not prove Pythia's unencumbered THR reserve, a competition receipt, a confirmed BTC anchor, or settlement readiness.
+
+## Safe implementation order
+
+1. Add and independently pin the monthly competition receipt verifier. Reject Earn-only receipts and replayed cycles.
+2. Add a read-only preflight that reports verified receipt, non-Earn THC availability, Pythia free THR, route quote/minimums, and pool-lock capability without writing balances.
+3. Add a sandbox settlement journal and reconciliation path with idempotency, exact amount/fee checks, and failure/reversal cases.
+4. Only after those pass, connect the signed device intent to separate THC pledge entries, the 0.5 THR user credit, and the separately funded 33-year pool position.
+5. Keep all production issuance, transfers, pledge debits, and feature flags disabled until Pair A's independent BTC/R6 acceptance and the required reserve/consensus evidence are complete.

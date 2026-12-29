@@ -122,9 +122,10 @@ the existing verified enrollment path. The endpoint returns the
 `earn_user_id`; set that exact value as `EARN_PYTHIA_TREASURY_EARN_ID` in
 protected master configuration. The private key and signature are not returned.
 No THR balance is moved. The service account has no usable password and is not
-email-verified. Funded settlement accepts it only as the treasury identity;
-it remains ineligible as a leaderboard recipient. The existing human
-account email-verification policy is unchanged.
+email-verified. Funded settlement accepts it only as the treasury Earn
+identity; the THR balance and custodian attestation remain bound to
+`PYTHIA_SYSTEM_THR_ADDRESS`. It remains ineligible as a leaderboard recipient.
+The existing human account email-verification policy is unchanged.
 
 If using an external signer instead, the existing
 `/api/earn/service-account/pythia/challenge` and `/complete` endpoints remain

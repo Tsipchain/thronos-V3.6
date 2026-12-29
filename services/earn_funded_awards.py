@@ -148,16 +148,18 @@ def _link(con, uid):
     return dict(row) if row and row["wallet_address"] and row["public_key"] else None
 
 
-def _active_account(con, uid, *, allow_service=False):
+def _active_account(con, uid, *, allow_service=False, allow_provider_participation=False):
     row = con.execute(
         "SELECT email_verified, account_kind FROM earn_accounts WHERE earn_user_id=?",
         (uid,),
     ).fetchone()
     dormant = con.execute("SELECT is_dormant FROM earn_dormancy_status WHERE earn_user_id=?",
                           (uid,)).fetchone()
-    verified = bool(row and row["email_verified"])
+    wallet_linked = _link(con, uid) is not None
+    verified = bool(row and (row["email_verified"] or wallet_linked))
     service = bool(allow_service and row and row["account_kind"] == "service")
-    return bool((verified or service) and not (dormant and dormant["is_dormant"]))
+    participated = bool(row and allow_provider_participation)
+    return bool((verified or service or participated) and not (dormant and dormant["is_dormant"]))
 
 
 def _service_identity_wallet(treasury_wallet):
@@ -214,8 +216,11 @@ def preview(con, now, treasury_id, treasury_wallet, thr_balance, funding):
         blockers.append("three_winners_required")
     if any(w["earn_user_id"] == treasury_id for w in winners):
         blockers.append("treasury_is_recipient")
+    # review() derives these winners only from verified provider receipts
+    # in the closed leaderboard cycle. That participation is the award proof;
+    # email verification is not an additional prerequisite.
     for w in winners:
-        if not _active_account(con, w["earn_user_id"]):
+        if not _active_account(con, w["earn_user_id"], allow_provider_participation=True):
             blockers.append("recipient_ineligible")
     # Rank 2 and rank 3 receive 5,000 THC each. Wallet Unlock is not part
     # of this award budget and is handled by its own entitlement flow.

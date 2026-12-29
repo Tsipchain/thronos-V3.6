@@ -1900,6 +1900,65 @@ class EarnAccountStore:
             if not row:
                 raise EarnError("unknown_provider_user")
 
+    def previous_closed_leaderboard_participation(
+        self, earn_user_id: str, *, at_time: int | None = None,
+    ) -> dict[str, Any]:
+        """Read-only membership check for the latest closed 30-day cycle.
+
+        Uses the same durable, verified-receipt predicate as leaderboard().
+        It deliberately does not read THC amounts, rank, balances, prizes,
+        wallet links, or pledge state. This is a preflight signal only; it
+        does not create a durable entitlement or authorize a transfer.
+        """
+        uid = str(earn_user_id or "").strip()
+        if not uid:
+            raise EarnError("earn_auth_required")
+        now = int(time.time()) if at_time is None else int(at_time)
+        windows = [(_LEADERBOARD_CAMPAIGN, _LEADERBOARD_START, _LEADERBOARD_END)]
+        with self._tx() as con:
+            has_seasons = con.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='earn_leaderboard_seasons'"
+            ).fetchone()
+            if has_seasons:
+                rows = con.execute(
+                    """SELECT campaign_id, starts_at, ends_at
+                       FROM earn_leaderboard_seasons
+                       WHERE ends_at <= ?""",
+                    (now,),
+                ).fetchall()
+                windows.extend(
+                    (str(row["campaign_id"]), int(row["starts_at"]), int(row["ends_at"]))
+                    for row in rows
+                )
+            closed = [window for window in windows if window[2] <= now]
+            if not closed:
+                return {
+                    "participated": False,
+                    "campaign_id": None,
+                    "starts_at": None,
+                    "ends_at": None,
+                }
+            campaign_id, starts_at, ends_at = max(
+                closed, key=lambda window: (window[2], window[1]),
+            )
+            participant = con.execute(
+                f"""SELECT 1
+                    FROM thc_ledger l
+                    WHERE l.earn_user_id = ?
+                      AND l.state IN ('pending', 'confirmed', 'payable', 'paid')
+                      AND COALESCE(l.received_at, l.created_at) >= ?
+                      AND COALESCE(l.received_at, l.created_at) < ?
+                      AND {_VERIFIED_PROVIDER_RECEIPT_SQL}
+                    LIMIT 1""",
+                (uid, starts_at, ends_at),
+            ).fetchone()
+        return {
+            "participated": participant is not None,
+            "campaign_id": campaign_id,
+            "starts_at": starts_at,
+            "ends_at": ends_at,
+        }
+
     _VALID_LEADERBOARD_PERIODS = ("weekly", "monthly", "all_time")
 
     def leaderboard(
@@ -7067,6 +7126,31 @@ def register_earn_account_routes(
             period=period,
         )
         response = jsonify(ok=True, **data)
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
+    @app.get("/api/wallet/unlock-pledge-v2/preflight")
+    def wallet_unlock_pledge_v2_preflight():
+        """Read-only prior-cycle membership check; never authorizes payment."""
+        user, _ = _current_user()
+        if not user:
+            return jsonify(ok=False, error="earn_auth_required"), 401
+        try:
+            result = store.previous_closed_leaderboard_participation(
+                user["earn_user_id"],
+            )
+        except EarnError as exc:
+            return jsonify(ok=False, error=str(exc)), 503
+        response = jsonify(
+            ok=True,
+            preflight_only=True,
+            pledge_authorized=False,
+            participated_in_previous_closed_cycle=result["participated"],
+            campaign_id=result["campaign_id"],
+            starts_at=result["starts_at"],
+            ends_at=result["ends_at"],
+            proof_kind="verified_leaderboard_receipt_membership",
+        )
         response.headers["Cache-Control"] = "no-store"
         return response
 

@@ -1,7 +1,9 @@
 # Earn internal THC accounting and THR pool reserve guard v1
 
-Status: read-only design and preflight for PR #1022. It does not create Earn
-credits, transfer THR, deposit to a pool, or lock assets.
+Status: read-only supply planner plus a manual, one-time Earn bootstrap executor
+in PR #1022. The executor can write 100,000 internal THC to the verified Pythia
+service account after a signed operator attestation; it does not transfer THR,
+deposit to a pool, or lock assets.
 
 ## Asset model
 
@@ -24,6 +26,17 @@ confirmed existing pool positions.
 
 The planner in `services/earn_supply_guard.py` is read-only. Its outputs are
 planning values, never settlement authorization or receipts.
+
+The first-cycle bootstrap is a separate, one-time owner-authorized allocation
+of 100,000 internal THC to the Pythia service account. It is not a conversion
+rate from THR and does not use a human or staked balance. The operator must
+manually transfer and reserve at least 100 THR from the configured system
+wallet to the verified service wallet, then provide an independent signed
+attestation binding the confirmed transfer, reserve evidence, service account,
+and exact THC amount. `scripts/credit_pythia_earn_bootstrap.py` records only the
+internal THC ledger credit after a read-only review and explicit operator
+confirmation. It does not move or lock THR. Ad-revenue replenishment remains a
+separate verified-receipt flow and is not automatic.
 
 ## Internal Earn ledger accounting
 
@@ -48,11 +61,11 @@ must be paired with its debit and must not inflate cumulative created units.
 For example, the current `pythia_contest_advance` path moves an existing
 treasury allocation to a winner; it is a transfer, not a new issuance.
 
-The source classifier used to calculate `total_created_thc` must be explicit
-and versioned. It must include only genuine internal issuance sources and
-exclude transfer sources. Unknown sources, mismatched debits, negative
-reconciliations, duplicate cycle references, stale snapshots, or a locked total
-greater than net created units block the plan.
+The full-snapshot source classifier for `total_created_thc` still needs a
+consistent ledger adapter. The funded-award balance classifier is versioned
+separately: it accepts verified provider receipts and only the signed
+`pythia_internal_bootstrap` event; account transfers and unknown sources do not
+count as funding. Invalid bootstrap evidence blocks award review.
 
 ## Exact cycle demand
 
@@ -149,12 +162,13 @@ The previous draft's requirement for a canonical THC chain, contract, on-chain
 mint counter, or THC blockchain receipt is removed because THC is an internal
 Earn reward unit.
 
-Implementation still needs:
+Remaining implementation and production gates:
 
-- A versioned Earn source classifier that distinguishes new internal issuance
-  from account transfers, and a consistent ledger snapshot builder.
-- A transactional, idempotent internal credit/reservation executor that binds
-  the finalized cycle and winner records and cannot issue twice on retry.
+- A consistent ledger snapshot builder for total issuance, reversals, active
+  locks, and cycle-pending credits.
+- A generic cycle-bound internal credit/reservation executor. The current
+  executor is deliberately limited to one signed 100,000 THC bootstrap and
+  cannot issue repeat credits.
 - A production Pythia Earn identity and wallet binding that match protected
   service configuration. The public THR address holding the treasury balance
   is the intended reserve address, but balance alone does not prove that the
@@ -163,6 +177,8 @@ Implementation still needs:
   require a successful one-time wallet challenge signed by the funded address
   before changing production wallet configuration.
 - Exact current-cycle winner eligibility and funding/participation evidence.
+- Manual transfer/reserve receipt for at least 100 THR before the bootstrap
+  credit can be recorded.
 - A live quote and independent THR reserve, transfer, pool and lock receipt
   path for Wallet Unlock v2.
 - A verified, enforceable 33-year THR lock before the service reports that

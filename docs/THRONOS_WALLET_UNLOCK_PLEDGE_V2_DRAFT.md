@@ -5,7 +5,7 @@
 
 ## Owner decisions recorded
 
-- Eligibility: any user with verified participation in one monthly competition cycle. A leaderboard win is not required.
+- Eligibility: the user's presence as a participant in the finalized leaderboard for the immediately preceding month. A top rank or prize is not required; leaderboard membership alone is the participation proof.
 - USD reference for the initial unlock pledge: $10.
 - Owner-specified reference values: 10,025 THC = $10 and 1 THR = $10.
 - Pledge allocation: 5,012.5 THC ($5 reference) to Pythia; the other 5,012.5 THC remains locked as the user's permanent pledge.
@@ -14,7 +14,7 @@
 
 ## Proposed ledger flow
 
-1. The competition service issues a signed, unique participation receipt for the monthly cycle. The wallet flow verifies the receipt without consulting Earn account balances, Earn leaderboard awards, provider postbacks, or the legacy/dormancy system.
+1. Verify the user's membership in the finalized leaderboard snapshot for the immediately preceding month. Bind the snapshot's cycle ID, closed-at time, stable participant ID and proof hash to the wallet intent. Do not use rank, THC balances/awards, provider revenue or legacy/dormancy state as eligibility conditions.
 2. The user reviews and signs a device-owned wallet intent that binds the cycle receipt, wallet address, exact pledge amounts, conversion quote, fees, quote expiry, nonce and policy version.
 3. The settlement layer atomically records the 5,012.5 THC Pythia allocation and 5,012.5 THC permanent lock. Pending, reversed, disputed or already pledged THC is ineligible.
 4. Pythia credits 0.5 THR to the user's wallet from confirmed, unencumbered Pythia mining/treasury funds. This credit is spendable after the on-chain transfer is confirmed.
@@ -34,7 +34,7 @@
 - The immediate 0.5 THR credit must come from an independently checked, available Pythia allocation. If an authorized consensus issuance path is used instead, it must respect the actual THR supply cap and persist a verifiable chain receipt. No application-only balance increment counts as a THR transfer.
 - The 33-year lock must be enforced by an on-chain or consensus-backed mechanism with a durable maturity record. A database timestamp alone is insufficient.
 - The Pythia THC allocation, permanent user lock, user THR transfer, legacy-pool THR lock and all fees use separate ledger entries and reconciliation IDs.
-- The competition service, THC source/ledger, Pythia wallet, pool contract, signed quote provider, actual reserves and recovery rules must be pinned before implementation can move funds.
+- The leaderboard snapshot source, THC source/ledger, Pythia wallet, pool contract, signed quote provider, actual reserves and recovery rules must be pinned before implementation can move funds.
 - The wallet remains user-controlled. The server never creates or receives a user's private key, seed or recovery material.
 - No production flag, mint, swap, pledge debit, wallet link or payout is enabled by this draft.
 
@@ -44,7 +44,7 @@ The current Earn unlock implementation has its own 10,025 THC 50% locked / 50% b
 
 ## Open integration gates
 
-- Identify the authoritative monthly competition service and its signed participation-receipt format.
+- Pin the authoritative leaderboard source, stable participant-to-wallet/account mapping, finalized prior-month snapshot format and integrity proof. The repository currently exposes an Earn monthly leaderboard as the only located candidate; confirm that is the intended membership source, used only for this eligibility check.
 - Confirm the native/non-Earn THC asset and its source. Current Earn documentation describes Earn THC as an internal reward-ledger unit; it cannot be silently treated as a wallet-chain token.
 - Verify Pythia's actual confirmed liquid THR allocation for immediate user credits and separately reconcile the 33-year pool target.
 - Verify whether the existing wallet/chain has a permitted, capped THR issuance path. The current native-supply policy must be checked against the running consensus implementation.
@@ -68,7 +68,7 @@ Railway was also inspected read-only: production has no staged changes; the mast
 
 ## Safe implementation order
 
-1. Add and independently pin the monthly competition receipt verifier. Reject Earn-only receipts and replayed cycles.
+1. Pin the finalized previous-month leaderboard snapshot and stable participant mapping. Verify snapshot integrity and reject duplicate cycle claims. Do not use Earn balances or awards for pledge accounting.
 2. Add a read-only preflight that reports verified receipt, non-Earn THC availability, Pythia free THR, route quote/minimums, and pool-lock capability without writing balances.
 3. Add a sandbox settlement journal and reconciliation path with idempotency, exact amount/fee checks, and failure/reversal cases.
 4. Only after those pass, connect the signed device intent to separate THC pledge entries, the 0.5 THR user credit, and the separately funded 33-year pool position.

@@ -156,8 +156,12 @@ again. Any error rolls back the SQLite transaction. Existing pending advances
 are reused only when their evidence and amounts match.
 
 A first-place sponsored unlock, when due, remains a separate award obligation.
-The present v2 flow has no funded settlement or verified receipt path yet.
-Completing the two THC prizes does not fulfill that entitlement.
+The v2 flow has no funded settlement or verified receipt path yet. The current
+production `sponsor_unlock` branch is legacy: it records an internal THC
+reservation and sponsored pledge with half of the 10,025 THC marked
+burn-eligible. It does not credit the 0.5 THR user allocation or fund/enforce
+the separate 33-year pool position. Do not execute it as a substitute for v2.
+Completing the two THC prizes does not fulfill the sponsored entitlement.
 
 ## THR handoff and reconciliation
 

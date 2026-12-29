@@ -77,6 +77,7 @@ def _verify_authorization(
     earn_user_id: str,
     treasury_wallet: str,
     service_wallet: str,
+    reserve_wallet: str,
     allow_expired: bool = False,
 ) -> tuple[dict[str, Any], str, str]:
     try:
@@ -92,8 +93,8 @@ def _verify_authorization(
         public_key = bytes.fromhex(public_key_hex)
         if not isinstance(payload, dict) or set(payload) != {
             "domain", "credit_id", "earn_user_id", "treasury_wallet",
-            "service_wallet", "amount_thc", "service_thr_amount",
-            "service_thr_tx_id", "reserve_evidence_sha256",
+            "service_wallet", "reserve_wallet", "amount_thc",
+            "reserved_thr_amount", "reserve_tx_id", "reserve_evidence_sha256",
             "issued_at", "expires_at",
         }:
             raise ValueError
@@ -101,17 +102,18 @@ def _verify_authorization(
             signature, _canonical(payload),
         )
         amount = _amount(payload["amount_thc"], THC_UNIT)
-        service_thr = _amount(payload["service_thr_amount"], THR_UNIT)
+        reserved_thr = _amount(payload["reserved_thr_amount"], THR_UNIT)
         if (
             payload["domain"] != AUTH_DOMAIN
             or payload["credit_id"] != BOOTSTRAP_CREDIT_ID
             or payload["earn_user_id"] != earn_user_id
             or str(payload["treasury_wallet"]).strip().upper() != treasury_wallet.upper()
             or str(payload["service_wallet"]).strip().upper() != service_wallet.upper()
+            or str(payload["reserve_wallet"]).strip().upper() != reserve_wallet.upper()
             or amount != BOOTSTRAP_AMOUNT_THC
-            or service_thr < MIN_CONFIRMED_SERVICE_THR
-            or not isinstance(payload["service_thr_tx_id"], str)
-            or not _REF_RE.fullmatch(payload["service_thr_tx_id"])
+            or reserved_thr < MIN_CONFIRMED_SERVICE_THR
+            or not isinstance(payload["reserve_tx_id"], str)
+            or not _REF_RE.fullmatch(payload["reserve_tx_id"])
             or not isinstance(payload["reserve_evidence_sha256"], str)
             or not _DIGEST_RE.fullmatch(payload["reserve_evidence_sha256"])
             or type(payload["issued_at"]) is not int
@@ -122,7 +124,8 @@ def _verify_authorization(
             raise ValueError
         if not _THR_ADDRESS_RE.fullmatch(treasury_wallet.upper()):
             raise ValueError
-        if not _THR_ADDRESS_RE.fullmatch(service_wallet.upper()):
+        if (not _THR_ADDRESS_RE.fullmatch(service_wallet.upper())
+                or not _THR_ADDRESS_RE.fullmatch(reserve_wallet.upper())):
             raise ValueError
         if not allow_expired and not payload["issued_at"] <= now < payload["expires_at"]:
             raise ValueError
@@ -180,8 +183,9 @@ def _schema(con: sqlite3.Connection) -> None:
         authorization_json TEXT NOT NULL,
         authorization_sha256 TEXT NOT NULL UNIQUE,
         attestor_key_sha256 TEXT NOT NULL,
+        reserve_wallet TEXT NOT NULL,
+        reserved_thr_amount TEXT NOT NULL,
         reserve_tx_id TEXT NOT NULL,
-        service_thr_amount TEXT NOT NULL,
         reserve_evidence_sha256 TEXT NOT NULL,
         operator_label TEXT NOT NULL,
         created_at INTEGER NOT NULL
@@ -199,6 +203,7 @@ def preview_bootstrap_credit(
     earn_user_id: str,
     treasury_wallet: str,
     service_wallet: str,
+    reserve_wallet: str,
     authorization: Any,
 ) -> dict[str, Any]:
     blockers: list[str] = []
@@ -209,6 +214,7 @@ def preview_bootstrap_credit(
         payload, authorization_sha256, attestor_key_sha256 = _verify_authorization(
             authorization, now=now, earn_user_id=earn_user_id,
             treasury_wallet=treasury_wallet, service_wallet=service_wallet,
+            reserve_wallet=reserve_wallet,
         )
         _verify_service_identity(con, earn_user_id, service_wallet)
     except InternalCreditError as exc:
@@ -247,9 +253,10 @@ def preview_bootstrap_credit(
         "earn_user_id": earn_user_id,
         "treasury_wallet": treasury_wallet.upper(),
         "service_wallet": service_wallet.upper(),
+        "reserve_wallet": reserve_wallet.upper(),
         "amount_thc": str(BOOTSTRAP_AMOUNT_THC),
-        "service_thr_amount": payload.get("service_thr_amount") if payload else None,
-        "service_thr_tx_id": payload.get("service_thr_tx_id") if payload else None,
+        "reserved_thr_amount": payload.get("reserved_thr_amount") if payload else None,
+        "reserve_tx_id": payload.get("reserve_tx_id") if payload else None,
         "reserve_evidence_sha256": payload.get("reserve_evidence_sha256") if payload else None,
         "authorization_sha256": authorization_sha256 or None,
         "attestor_key_sha256": attestor_key_sha256 or None,
@@ -278,6 +285,7 @@ def apply_bootstrap_credit(
     earn_user_id: str,
     treasury_wallet: str,
     service_wallet: str,
+    reserve_wallet: str,
     authorization: Any,
     expected_sha256: str,
     operator: str,
@@ -292,6 +300,7 @@ def apply_bootstrap_credit(
     payload, authorization_sha256, attestor_key_sha256 = _verify_authorization(
         authorization, now=now, earn_user_id=earn_user_id,
         treasury_wallet=treasury_wallet, service_wallet=service_wallet,
+            reserve_wallet=reserve_wallet,
         allow_expired=True,
     )
     existing = con.execute(
@@ -325,10 +334,12 @@ def apply_bootstrap_credit(
     payload, authorization_sha256, attestor_key_sha256 = _verify_authorization(
         authorization, now=now, earn_user_id=earn_user_id,
         treasury_wallet=treasury_wallet, service_wallet=service_wallet,
+            reserve_wallet=reserve_wallet,
     )
     plan = preview_bootstrap_credit(
         con, now=now, earn_user_id=earn_user_id,
         treasury_wallet=treasury_wallet, service_wallet=service_wallet,
+            reserve_wallet=reserve_wallet,
         authorization=authorization,
     )
     if not hmac.compare_digest(str(expected_sha256), plan["sha256"]):
@@ -349,7 +360,7 @@ def apply_bootstrap_credit(
         "policy": BOOTSTRAP_POLICY,
         "credit_id": BOOTSTRAP_CREDIT_ID,
         "reserve_evidence_sha256": payload["reserve_evidence_sha256"],
-        "service_thr_tx_id": payload["service_thr_tx_id"],
+        "reserve_tx_id": payload["reserve_tx_id"],
         "operator": operator,
     }
     con.execute("""INSERT INTO thc_ledger
@@ -360,13 +371,15 @@ def apply_bootstrap_credit(
          now, now))
     con.execute("""INSERT INTO earn_internal_credit_authorizations
         (credit_id,entry_id,earn_user_id,amount,authorization_json,
-         authorization_sha256,attestor_key_sha256,reserve_tx_id,service_thr_amount,
+         authorization_sha256,attestor_key_sha256,reserve_wallet,reserved_thr_amount,
+         reserve_tx_id,
          reserve_evidence_sha256,operator_label,created_at)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
         (BOOTSTRAP_CREDIT_ID, entry_id, earn_user_id, str(BOOTSTRAP_AMOUNT_THC),
          json.dumps(authorization, sort_keys=True, separators=(",", ":")),
-         authorization_sha256, attestor_key_sha256, payload["service_thr_tx_id"],
-         payload["service_thr_amount"], payload["reserve_evidence_sha256"],
+         authorization_sha256, attestor_key_sha256, reserve_wallet.upper(),
+         payload["reserved_thr_amount"], payload["reserve_tx_id"],
+         payload["reserve_evidence_sha256"],
          operator, now))
     con.execute("""INSERT INTO thc_ledger_audit
         (audit_id,entry_id,event_ref,event_type,state,provider_status,occurred_at,details)
@@ -390,6 +403,7 @@ def authorized_internal_credit_total(
     earn_user_id: str,
     treasury_wallet: str,
     service_wallet: str,
+    reserve_wallet: str,
     now: int,
 ) -> Decimal:
     """Versioned classifier: count only signed Pythia bootstrap issuance rows."""
@@ -398,7 +412,7 @@ def authorized_internal_credit_total(
     _verify_service_identity(con, earn_user_id, service_wallet)
     rows = con.execute("""SELECT a.credit_id,a.entry_id,a.earn_user_id,a.amount,
             a.authorization_json,a.authorization_sha256,a.attestor_key_sha256,
-            a.reserve_tx_id,a.service_thr_amount,a.reserve_evidence_sha256,
+            a.reserve_wallet,a.reserved_thr_amount,a.reserve_tx_id,a.reserve_evidence_sha256,
             l.source,l.source_ref,l.amount AS ledger_amount,l.state,l.earn_user_id AS ledger_user
         FROM earn_internal_credit_authorizations a
         JOIN thc_ledger l ON l.entry_id=a.entry_id
@@ -410,6 +424,7 @@ def authorized_internal_credit_total(
             payload, auth_sha, key_sha = _verify_authorization(
                 envelope, now=now, earn_user_id=earn_user_id,
                 treasury_wallet=treasury_wallet, service_wallet=service_wallet,
+            reserve_wallet=reserve_wallet,
                 allow_expired=True,
             )
             if (
@@ -423,8 +438,9 @@ def authorized_internal_credit_total(
                 or Decimal(row["ledger_amount"]) != BOOTSTRAP_AMOUNT_THC
                 or row["authorization_sha256"] != auth_sha
                 or row["attestor_key_sha256"] != key_sha
-                or row["reserve_tx_id"] != payload["service_thr_tx_id"]
-                or Decimal(row["service_thr_amount"]) != Decimal(payload["service_thr_amount"])
+                or row["reserve_wallet"] != reserve_wallet.upper()
+                or row["reserve_tx_id"] != payload["reserve_tx_id"]
+                or Decimal(row["reserved_thr_amount"]) != Decimal(payload["reserved_thr_amount"])
                 or row["reserve_evidence_sha256"] != payload["reserve_evidence_sha256"]
             ):
                 raise ValueError

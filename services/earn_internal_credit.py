@@ -169,7 +169,8 @@ def _verify_service_identity(
 
 def _schema(con: sqlite3.Connection) -> None:
     _transaction(con)
-    if not _table(con, "thc_ledger") or not _table(con, "earn_accounts"):
+    if (not _table(con, "thc_ledger") or not _table(con, "earn_accounts")
+            or not _table(con, "thc_ledger_audit")):
         raise InternalCreditError("earn_ledger_unavailable")
     con.execute("""CREATE TABLE IF NOT EXISTS earn_internal_credit_authorizations (
         credit_id TEXT PRIMARY KEY,
@@ -367,13 +368,12 @@ def apply_bootstrap_credit(
          authorization_sha256, attestor_key_sha256, payload["service_thr_tx_id"],
          payload["service_thr_amount"], payload["reserve_evidence_sha256"],
          operator, now))
-    if _table(con, "thc_ledger_audit"):
-        con.execute("""INSERT INTO thc_ledger_audit
-            (audit_id,entry_id,event_ref,event_type,state,provider_status,occurred_at,details)
-            VALUES (?,?,?,'internal_credit_issued','confirmed',NULL,?,?)""",
-            ("audit_" + secrets.token_urlsafe(18), entry_id,
-             "internal-credit:" + BOOTSTRAP_CREDIT_ID, now,
-             json.dumps(evidence, sort_keys=True)))
+    con.execute("""INSERT INTO thc_ledger_audit
+        (audit_id,entry_id,event_ref,event_type,state,provider_status,occurred_at,details)
+        VALUES (?,?,?,'internal_credit_issued','confirmed',NULL,?,?)""",
+        ("audit_" + secrets.token_urlsafe(18), entry_id,
+         "internal-credit:" + BOOTSTRAP_CREDIT_ID, now,
+         json.dumps(evidence, sort_keys=True)))
     return {
         "existing": False,
         "credit_id": BOOTSTRAP_CREDIT_ID,

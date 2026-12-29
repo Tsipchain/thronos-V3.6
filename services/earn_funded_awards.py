@@ -170,13 +170,12 @@ def _service_identity_wallet(treasury_wallet):
     return wallet.upper() if wallet else treasury_wallet
 
 
-def _funding(con, treasury_id, treasury_wallet):
-    """Conservative spendable balance backed only by verified provider credits.
+def _funding(con, treasury_id, treasury_wallet, now):
+    """Spendable funding from verified providers plus signed bootstrap issuance.
 
-    The Earn identity may use a dedicated signer wallet. Funding remains
-    bound to the configured treasury address, and unverified credits never
-    count. Subtract all existing locks, fees and debits through the shared
-    balance calculation, including settled wallet pledges.
+    The source classifier accepts provider receipts and the one-time,
+    operator-attested Pythia bootstrap. Transfers and unknown ledger sources
+    never count as new funding. Existing locks, fees and debits are subtracted.
     """
     link = _link(con, treasury_id)
     identity_wallet = _service_identity_wallet(treasury_wallet)
@@ -188,6 +187,16 @@ def _funding(con, treasury_id, treasury_wallet):
         WHERE l.earn_user_id=? AND l.state IN ('confirmed','payable')
         AND {_VERIFIED_PROVIDER_RECEIPT_SQL}""", (treasury_id,)).fetchall()
     verified = sum((_amount(r["amount"]) for r in rows), Decimal(0))
+    internal = Decimal(0)
+    if _table(con, "earn_internal_credit_authorizations"):
+        from services.earn_internal_credit import authorized_internal_credit_total
+        try:
+            internal = authorized_internal_credit_total(
+                con, earn_user_id=treasury_id, treasury_wallet=treasury_wallet,
+                service_wallet=identity_wallet, now=now,
+            )
+        except ValueError as exc:
+            raise ValueError("internal_credit_attestation_invalid") from exc
     all_rows = con.execute("""SELECT amount FROM thc_ledger WHERE earn_user_id=?
         AND state IN ('confirmed','payable')""", (treasury_id,)).fetchall()
     total = sum((_amount(r["amount"]) for r in all_rows), Decimal(0))
@@ -204,7 +213,7 @@ def _funding(con, treasury_id, treasury_wallet):
     deductions += sum((_amount(r[0]) for r in con.execute(
         """SELECT amount FROM earn_thc_reservations WHERE earn_user_id=?
         AND state IN ('reserved','settling','settled')""", (treasury_id,))), Decimal(0))
-    return min(total, verified) - deductions
+    return min(total, verified + internal) - deductions
 
 
 def preview(con, now, treasury_id, treasury_wallet, thr_balance, funding):
@@ -226,7 +235,7 @@ def preview(con, now, treasury_id, treasury_wallet, thr_balance, funding):
     # of this award budget and is handled by its own entitlement flow.
     required = Decimal(10000)
     try:
-        available = _funding(con, treasury_id, treasury_wallet)
+        available = _funding(con, treasury_id, treasury_wallet, now)
     except ValueError as exc:
         blockers.append(str(exc))
         available = Decimal(0)
@@ -473,7 +482,7 @@ def is_settled(con, now):
         if (not proof or digest(json.loads(proof["envelope_json"])) != plan["funding_proof_sha256"] or
             hashlib.sha256(bytes.fromhex(proof["public_key_hex"])).hexdigest() != plan["attestor_key_sha256"]):
             return False
-        if _funding(con, plan["treasury_id"], plan["treasury_wallet"]) < 0:
+        if _funding(con, plan["treasury_id"], plan["treasury_wallet"], now) < 0:
             return False
         rows = con.execute("""SELECT * FROM earn_funded_award_receipts WHERE campaign_id=?""",
                            (_LEADERBOARD_CAMPAIGN,)).fetchall()

@@ -44,7 +44,7 @@ The current Earn unlock implementation has its own 10,025 THC 50% locked / 50% b
 
 ## Open integration gates
 
-- Pin the authoritative leaderboard source, stable participant-to-wallet/account mapping, finalized prior-month snapshot format and integrity proof. The repository currently exposes an Earn monthly leaderboard as the only located candidate; confirm that is the intended membership source, used only for this eligibility check.
+- Confirm whether the intended source is the existing `/api/earn/leaderboard` or a different competition leaderboard. The existing route is Earn/provider-receipt based, uses a 30-day window and returns at most 50 entries; it does not expose a complete historical participant snapshot. Pin a complete prior-month snapshot and stable participant mapping, without using Earn balances or awards for pledge accounting.
 - Confirm the native/non-Earn THC asset and its source. Current Earn documentation describes Earn THC as an internal reward-ledger unit; it cannot be silently treated as a wallet-chain token.
 - Verify Pythia's actual confirmed liquid THR allocation for immediate user credits and separately reconcile the 33-year pool target.
 - Verify whether the existing wallet/chain has a permitted, capped THR issuance path. The current native-supply policy must be checked against the running consensus implementation.
@@ -58,7 +58,7 @@ The following repository paths were checked before implementation:
 
 | Area | Verified in current source | Consequence |
 |---|---|---|
-| Participation proof | The only implemented monthly leaderboard located is `/api/earn/leaderboard`; no separate immutable prior-month snapshot interface was found. | Use finalized prior-month leaderboard membership as the eligibility proof, without requiring rank or prize. Pin the snapshot and participant mapping; do not use Earn balances or awards for pledge accounting. |
+| Participation proof | The only implemented monthly leaderboard located is `/api/earn/leaderboard`. It is a 30-day window over verified provider receipts, returns at most 50 ranked entries, and has no prior-window snapshot/export endpoint. | A live leaderboard response cannot prove membership for every participant in a completed prior month. Persist a complete finalized participant snapshot and stable ID mapping; use membership only, not rank, prizes or balances. |
 | Pythia service identity | `services/pythia_earn_signer.py` accepts only the `earn_pythia_service_account_enroll` challenge. The admin provisioning route documented in `docs/EARN_FUNDED_AWARDS_RUNBOOK.md` creates an Earn service identity; it does not authorize pledge settlement or THR transfers. | Keep that enrollment separate. A password or email is not needed for a service identity, but the currently documented signer must not be repurposed as this policy's proof or payment authority. |
 | THC source | The documented Earn `thc_ledger` is an internal Earn account ledger. No independent wallet-chain THC ledger/source suitable for this pledge was identified. | The 5,012.5 + 5,012.5 THC split cannot be debited or locked until the owner-approved non-Earn THC source and its confirmation/reversal rules are identified. |
 | THR transfer | `services/thr_ledger.py` writes the app's THR ledger and transaction files. Its staking helper records an `earn_staking` lock without a maturity/term argument. | Do not treat that helper as proof of mining reserve, a confirmed external chain transfer, or a 33-year lock. Use it only after the authoritative settlement and lock mechanism is specified. |

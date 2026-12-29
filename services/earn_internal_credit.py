@@ -19,7 +19,7 @@ THC_UNIT = Decimal("0.000001")
 THR_UNIT = Decimal("0.000001")
 BOOTSTRAP_CREDIT_ID = "pythia-earn-bootstrap-first-cycle-v1"
 BOOTSTRAP_AMOUNT_THC = Decimal("100000.000000")
-MIN_CONFIRMED_SERVICE_THR = Decimal("100.000000")
+MIN_CONFIRMED_RESERVE_THR = Decimal("100.000000")
 BOOTSTRAP_SOURCE = "pythia_internal_bootstrap"
 BOOTSTRAP_POLICY = "pythia-internal-bootstrap-v1"
 AUTH_DOMAIN = "thronos/earn/pythia-bootstrap-credit/v1"
@@ -110,8 +110,9 @@ def _verify_authorization(
             or str(payload["treasury_wallet"]).strip().upper() != treasury_wallet.upper()
             or str(payload["service_wallet"]).strip().upper() != service_wallet.upper()
             or str(payload["reserve_wallet"]).strip().upper() != reserve_wallet.upper()
+            or reserve_wallet.upper() in {treasury_wallet.upper(), service_wallet.upper()}
             or amount != BOOTSTRAP_AMOUNT_THC
-            or reserved_thr < MIN_CONFIRMED_SERVICE_THR
+            or reserved_thr < MIN_CONFIRMED_RESERVE_THR
             or not isinstance(payload["reserve_tx_id"], str)
             or not _REF_RE.fullmatch(payload["reserve_tx_id"])
             or not isinstance(payload["reserve_evidence_sha256"], str)

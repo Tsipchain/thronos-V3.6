@@ -163,7 +163,7 @@ def _service_identity_wallet(treasury_wallet):
     wallet = os.getenv("EARN_PYTHIA_SERVICE_WALLET_THR_ADDRESS", "").strip()
     if len(wallet) >= 2 and wallet[0] == wallet[-1] and wallet[0] in "\"'":
         wallet = wallet[1:-1]
-    return wallet or treasury_wallet
+    return wallet.upper() if wallet else treasury_wallet
 
 
 def _funding(con, treasury_id, treasury_wallet):

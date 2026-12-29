@@ -12,6 +12,19 @@ treasury, pool, or user account. Do not lock more THR than the remaining,
 quote-derived pool requirement. Keep Earn's internal reward credits distinct
 from on-chain THC issuance.
 
+## Current code status
+
+`services/earn_supply_guard.py` now implements the side-effect-free arithmetic
+planner for exact THC shortfall, supply-cap checks, quote-derived target pool
+THR, and the remaining additional lock. It returns a review plan only and
+always reports `mint_authorized: false`.
+
+The planner is not wired into the award settlement command. No trusted,
+signature-verifying network-wide THC supply adapter, executable pool quote
+adapter, mint adapter, or consensus-enforced 33-year lock adapter exists in
+this change. The code therefore cannot mint, pay, or lock assets until those
+adapters and the release blockers below are completed.
+
 ## Supply accounting
 
 Read supply from the authoritative THR/THC chain state and reconcile it to

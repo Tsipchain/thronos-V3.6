@@ -170,14 +170,6 @@ def _service_identity_wallet(treasury_wallet):
     return wallet.upper() if wallet else treasury_wallet
 
 
-def _service_reserve_wallet():
-    """Separately configured THR address holding the manual Earn reserve."""
-    wallet = os.getenv("PYTHIA_EARN_THR_RESERVE_ADDRESS", "").strip()
-    if len(wallet) >= 2 and wallet[0] == wallet[-1] and wallet[0] in "\"'":
-        wallet = wallet[1:-1]
-    return wallet.upper()
-
-
 def _funding(con, treasury_id, treasury_wallet, now):
     """Spendable funding from verified providers plus signed bootstrap issuance.
 
@@ -201,7 +193,7 @@ def _funding(con, treasury_id, treasury_wallet, now):
         try:
             internal = authorized_internal_credit_total(
                 con, earn_user_id=treasury_id, treasury_wallet=treasury_wallet,
-                service_wallet=identity_wallet, reserve_wallet=_service_reserve_wallet(),
+                service_wallet=identity_wallet, reserve_wallet=identity_wallet,
                 now=now,
             )
         except ValueError as exc:

@@ -26,8 +26,9 @@ def _config():
         os.getenv("THR_AI_AGENT_WALLET", ""),
     ).strip().strip("\"'")
     service_wallet = os.getenv("EARN_PYTHIA_SERVICE_WALLET_THR_ADDRESS", "").strip().strip("\"'")
-    reserve_wallet = os.getenv("PYTHIA_EARN_THR_RESERVE_ADDRESS", "").strip().strip("\"'")
-    if not treasury_id or not treasury_wallet or not service_wallet or not reserve_wallet:
+    # The verified service wallet is also the one-time THR reserve destination.
+    reserve_wallet = service_wallet
+    if not treasury_id or not treasury_wallet or not service_wallet:
         raise ValueError("pythia_bootstrap_identity_config_required")
     return treasury_id, treasury_wallet.upper(), service_wallet.upper(), reserve_wallet.upper()
 

@@ -32,10 +32,9 @@ internal THC. The one-time first-cycle bootstrap is exactly 100,000 THC; it is
 an owner-authorized internal allocation, not a THR-to-THC conversion or a fixed
 peg. Record it only with scripts/credit_pythia_earn_bootstrap.py after an
 independent treasury attestor verifies the manual transfer of at least 100 THR
-from the configured system wallet to the separately configured
-`PYTHIA_EARN_THR_RESERVE_ADDRESS` and the operator separately confirms the
-internal credit. Keep `EARN_PYTHIA_SERVICE_WALLET_THR_ADDRESS` as the identity
-signer address; it does not receive or hold the reserve. The executor is
+from the configured system wallet to the verified
+`EARN_PYTHIA_SERVICE_WALLET_THR_ADDRESS`, where the custodian reserves it. The
+operator separately confirms the internal credit. The executor is
 idempotent and writes only the service account's internal THC ledger. It does
 not transfer or lock THR, credit human accounts, alter staking, or replenish
 automatically. Later replenishment from ads must use confirmed provider-receipt
@@ -78,13 +77,10 @@ Configure these values through protected operator configuration:
   linked to the Pythia Earn service identity by verified wallet proof.
 - `PYTHIA_SYSTEM_THR_ADDRESS`: the existing Pythia treasury/system wallet.
   Keep this address unchanged when separating Earn identity from treasury.
-- `EARN_PYTHIA_SERVICE_WALLET_THR_ADDRESS`: optional dedicated signer address
-  used only for the Earn service identity. It must match the public key derived
-  from the encrypted Pythia key record. This variable does not move treasury
-  balances or change the funding address.
-- `PYTHIA_EARN_THR_RESERVE_ADDRESS`: dedicated destination for a manually
-  funded Earn THR reserve. Keep it separate from both the system treasury and
-  the service identity signer; the internal THC bootstrap does not move THR.
+- `EARN_PYTHIA_SERVICE_WALLET_THR_ADDRESS`: dedicated signer address for the
+  Earn service identity and destination of the manually funded one-time THR
+  reserve. It must match the public key derived from the encrypted Pythia key
+  record and differ from the system treasury source address.
 - `PYTHIA_EVM_KEY_SECRET`: the existing 32+ character Railway secret used to
   encrypt the Pythia key record. Never expose it or put a private key in env.
 - `EARN_TREASURY_ATTESTOR_ED25519_PUBKEY`: independently pinned custodian

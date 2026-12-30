@@ -109,8 +109,9 @@ def _verify_authorization(
             or payload["earn_user_id"] != earn_user_id
             or str(payload["treasury_wallet"]).strip().upper() != treasury_wallet.upper()
             or str(payload["service_wallet"]).strip().upper() != service_wallet.upper()
-            or str(payload["reserve_wallet"]).strip().upper() != reserve_wallet.upper()
-            or reserve_wallet.upper() in {treasury_wallet.upper(), service_wallet.upper()}
+            or str(payload["reserve_wallet"]).strip().upper() != service_wallet.upper()
+            or reserve_wallet.upper() != service_wallet.upper()
+            or service_wallet.upper() == treasury_wallet.upper()
             or amount != BOOTSTRAP_AMOUNT_THC
             or reserved_thr < MIN_CONFIRMED_RESERVE_THR
             or not isinstance(payload["reserve_tx_id"], str)

@@ -7,7 +7,7 @@ import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
-from services.earn_account import (EarnAccountStore, EarnError, _LEADERBOARD_START,
+from services.earn_account import (EarnAccountStore, _LEADERBOARD_START,
                                   _LEADERBOARD_END, _LEADERBOARD_CAMPAIGN)
 from services.earn_contest_advance import advance
 from services.earn_funded_awards import (
@@ -66,27 +66,27 @@ def settle(store, sha=None):
                           confirm_unencumbered_thr=True)
 
 
-def test_funded_atomic_idempotent_and_sponsor(store):
+def test_funded_awards_are_separate_from_wallet_unlock(store):
     p = plan(store)
-    assert not p["blockers"] and p["plan"]["sponsor_unlock"]
+    assert not p["blockers"]
+    assert p["plan"]["required_thc"] == "10000"
+    assert "sponsor_unlock" not in p["plan"]
+    assert "rank1_wallet" not in p["plan"]
     with store._tx() as c:
         advance(c, NOW, p["plan"]["review_sha256"], "operator")
     assert not settle(store, p["sha256"])["existing"]
     assert settle(store, p["sha256"])["existing"]
     with store._tx() as c:
         assert c.execute("SELECT COUNT(*) FROM earn_thc_debits WHERE source='funded_contest'").fetchone()[0] == 2
-        assert store._available_thc_for_staking(c, "treasury") == 9975
+        assert store._available_thc_for_staking(c, "treasury") == 20000
         assert not is_settled(c, NOW)
-        pledge = c.execute("SELECT * FROM earn_wallet_unlock_pledges").fetchone()
-        pid = pledge["pledge_id"]
-    with pytest.raises(EarnError, match="sponsored_pledge_requires_wallet_proof"):
-        store.release_wallet_unlock_pledge("one", pid)
+        assert c.execute("SELECT COUNT(*) FROM earn_wallet_unlock_pledges").fetchone()[0] == 0
+        assert c.execute("SELECT COUNT(*) FROM earn_thc_reservations").fetchone()[0] == 0
+        assert c.execute("SELECT COUNT(*) FROM earn_contest_sponsorships").fetchone()[0] == 0
+        assert c.execute("SELECT COUNT(*) FROM earn_funded_award_receipts WHERE kind='rank1_sponsorship'").fetchone()[0] == 0
     challenge = store.wallet_link_challenge("one", WINNER)
-    with pytest.raises(EarnError, match="sponsored_pledge_required"):
-        store.complete_wallet_link(challenge_id=challenge["challenge_id"], earn_user_id="one",
-                                   wallet_address=WINNER, public_key="key")
     store.complete_wallet_link(challenge_id=challenge["challenge_id"], earn_user_id="one",
-                               wallet_address=WINNER, public_key="key", wallet_unlock_pledge_id=pid)
+                               wallet_address=WINNER, public_key="key")
     stamp = datetime.fromtimestamp(NOW, timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
     tx = {"type": "transfer", "status": "confirmed", "from": WALLET, "to": WINNER,
           "amount": 1, "tx_id": "tx-test", "timestamp": stamp}
@@ -102,7 +102,6 @@ def test_funded_atomic_idempotent_and_sponsor(store):
         assert is_settled(c, NOW)
         schedule(c, "festive", NOW + 10, NOW + 10 + 30*86400, "operator", NOW)
         assert current_window(c, NOW + 10)[0] == "festive"
-
 
 def test_no_funding_no_clearance_or_dormant_debit(store):
     with store._tx() as c:

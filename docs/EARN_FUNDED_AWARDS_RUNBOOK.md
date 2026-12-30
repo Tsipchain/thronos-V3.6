@@ -1,37 +1,51 @@
 # Original Earn leaderboard: funded settlement
 
 The original cycle ends on 2026-12-05 at Athens midnight (exclusive).
-Rank 1 receives 1 THR and, if not already linked, a sponsored 10,025 THC
-wallet pledge. Ranks 2 and 3 receive 5,000 THC each. The pledge uses the
-existing 50% locked / 50% burn-eligible policy; no winner balance is charged.
+Rank 1 receives 1 THR; ranks 2 and 3 receive 5,000 THC each. If rank 1 has no
+verified wallet, the first-place package also includes a sponsored Wallet
+Unlock v2 entitlement. That entitlement is funded and settled separately from
+the cash and token prizes. Wallet creation and key custody stay with the user.
 
 ## Reserve both award assets independently
 
-The rank-1 prize is exactly 1 THR from the configured Pythia treasury. Keep that
-1 THR earmarked for the winner until the winner has linked a verified,
-user-controlled wallet and any sponsored unlock is complete. Do not deduct the
-unlock cost from the prize or from the winner. The operator handoff also needs
-the existing 0.005 THR transfer fee, so the independently reserved THR amount is
-at least 1.005 THR.
+The rank-1 prize is exactly 1 THR from the configured Pythia treasury. Keep it
+reserved until the winner has linked a verified, user-controlled wallet. The
+operator handoff also needs the existing 0.005 THR transfer fee, so the
+independently reserved THR amount is at least 1.005 THR.
 
-The sponsored wallet pledge is a separate 10,025 THC obligation, funded by the
-Pythia/Earn treasury only when rank 1 has no linked wallet. Together with the
-10,000 THC for ranks 2 and 3, the THC reserve requirement is 20,025 THC in that
-case; it is 10,000 THC when rank 1 already has a verified wallet. Reserve and attest the final THR and THC amounts separately. Pythia may
-use its own THR reserve as input to an approved, operator-controlled swap or
-pool route to acquire THC. A quote, reserved THR, or expected pool output is
-not available THC: only the net THC actually received, confirmed, and credited
-to the dedicated treasury Earn account through a verified receipt path can
-satisfy the THC threshold. The wallet/Pythia application has general swap functionality. The Earn
-settlement tool does not perform swaps or ingest/reconcile receipts
-into the Earn treasury ledger. It also does not auto-mint THC, so a THR reserve
-by itself cannot make the current Earn review pass. Direct THC issuance is a
-separate tokenomics operation and requires its own authorized mint rule, cap,
-and reserve accounting; do not treat it as a completed swap. This runbook
-defines no fixed THR/THC price peg. Preserve the 1.005 THR award-and-fee
-reserve and other encumbrances while sizing any swap. Both final asset checks
-must pass before settlement. The winner creates and controls their own wallet;
-the server never creates or receives wallet private keys.
+The THC reserve for this leaderboard settlement is exactly 10,000 THC for the
+two 5,000 THC prizes. A sponsored unlock for rank 1 is separate and is not
+included in that amount. Winner eligibility uses verified provider-receipt
+participation in the closed cycle and an active, non-dormant Earn account;
+email verification is not an extra requirement. A linked THR wallet is a
+cryptographic ownership proof and is required before the 1 THR transfer. Rank
+1 without a wallet can receive the separate sponsorship entitlement from the
+verified participation record, but v2 settlement is still pending. Under v2 reference amounts it needs 10,025 THC, a
+0.5 THR user credit, and a separate 0.5 THR pool target, plus executable-quote
+and network fees. Size the actual THR reserve from the live route; never count
+the user's credit toward the pool target. The v2 path is currently only a
+read-only preflight, so this entitlement cannot yet be marked fulfilled.
+
+THC is an internal Earn reward unit; it is not acquired by swapping THR.
+The contest can use only the Pythia Earn service account's spendable
+internal THC. The one-time first-cycle bootstrap is exactly 100,000 THC; it is
+an owner-authorized internal allocation, not a THR-to-THC conversion or a fixed
+peg. Record it only with scripts/credit_pythia_earn_bootstrap.py after an
+independent treasury attestor verifies the manual transfer of at least 100 THR
+from the configured system wallet to the verified
+`EARN_PYTHIA_SERVICE_WALLET_THR_ADDRESS`, where the custodian reserves it. The
+operator separately confirms the internal credit. The executor is
+idempotent and writes only the service account's internal THC ledger. It does
+not transfer or lock THR, credit human accounts, alter staking, or replenish
+automatically. Later replenishment from ads must use confirmed provider-receipt
+evidence. A THR quote or pool position is never evidence of an internal THC
+credit.
+
+Keep THR accounting separate: reserve the 1 THR rank-1 award and fee, and
+separately calculate the Wallet Unlock v2 user credit and pool target from a
+live executable route quote. This runbook defines no fixed THC/THR price peg.
+Both final asset checks must pass before settlement. The server never creates
+or receives wallet private keys.
 
 ## Trust and prerequisites
 
@@ -63,10 +77,10 @@ Configure these values through protected operator configuration:
   linked to the Pythia Earn service identity by verified wallet proof.
 - `PYTHIA_SYSTEM_THR_ADDRESS`: the existing Pythia treasury/system wallet.
   Keep this address unchanged when separating Earn identity from treasury.
-- `EARN_PYTHIA_SERVICE_WALLET_THR_ADDRESS`: optional dedicated signer address
-  used only for the Earn service identity. It must match the public key derived
-  from the encrypted Pythia key record. This variable does not move treasury
-  balances or change the funding address.
+- `EARN_PYTHIA_SERVICE_WALLET_THR_ADDRESS`: dedicated signer address for the
+  Earn service identity and destination of the manually funded one-time THR
+  reserve. It must match the public key derived from the encrypted Pythia key
+  record and differ from the system treasury source address.
 - `PYTHIA_EVM_KEY_SECRET`: the existing 32+ character Railway secret used to
   encrypt the Pythia key record. Never expose it or put a private key in env.
 - `EARN_TREASURY_ATTESTOR_ED25519_PUBKEY`: independently pinned custodian
@@ -152,21 +166,27 @@ After independent operator review, use the exact returned SHA256:
     python scripts/settle_earn_funded_awards.py --db /protected/earn_accounts.db --data-dir /protected/data --funding-attestation /protected/allocation.json settle-thc --expected-sha256 REVIEW_SHA256 --operator OPERATOR_LABEL --confirm-unencumbered-thr
 
 This atomically debits the dedicated treasury's cleared THC ledger, promotes
-the two contest credits, reserves any sponsored pledge and records receipts.
-It never changes provider status or debits a winner. Retrying the same approval
-does not pay again. Any error rolls back the SQLite transaction. Existing
-pending advances are reused only when their evidence and amounts match.
+the two contest credits and records award receipts. It does not create,
+reserve or charge the sponsored Wallet Unlock v2 pledge. It never changes
+provider status or debits a winner. Retrying the same approval does not pay
+again. Any error rolls back the SQLite transaction. Existing pending advances
+are reused only when their evidence and amounts match.
 
-If sponsorship is needed, the winner creates their own wallet and completes
-the existing signed wallet-link challenge using the reserved sponsorship.
-The existing wallet unlock feature gate must already be approved and enabled
-by the operator; this change does not enable it. The PWA displays sponsorship
-in the existing biometric approval. The beneficiary never supplies a private key.
+A first-place sponsored unlock, when due, remains a separate award obligation.
+The v2 flow has no funded settlement or verified receipt path yet. The current
+production `sponsor_unlock` branch is legacy: it records an internal THC
+reservation and sponsored pledge with half of the 10,025 THC marked
+burn-eligible. It does not credit the 0.5 THR user allocation or fund/enforce
+the separate 33-year pool position. Do not execute it as a substitute for v2.
+Completing the two THC prizes does not fulfill the sponsored entitlement.
 
 ## THR handoff and reconciliation
 
-THR and Earn use separate stores. The tool does not send THR. After the wallet
-is verified and any sponsorship completed, inspect the exact recipient:
+THR and Earn use separate stores. The tool does not send THR. Rank 1 must link
+a verified wallet before the 1 THR claim. If a sponsored unlock is due, do not
+treat the wallet link or THR prize as proof that its v2 pledge and pool
+position were fulfilled. The v2 settlement path is not yet implemented.
+After the wallet is verified, inspect the exact recipient:
 
     python scripts/settle_earn_funded_awards.py --db /protected/earn_accounts.db --data-dir /protected/data --show-plan prepare-thr
     python scripts/settle_earn_funded_awards.py --db /protected/earn_accounts.db --data-dir /protected/data --funding-attestation /protected/allocation.json claim-thr --expected-sha256 CLAIM_SHA256 --operator OPERATOR_LABEL --confirm-unencumbered-thr
@@ -187,9 +207,10 @@ After the existing workflow confirms the transfer, inspect and record its ID:
 The receipt checks the master chain's unique confirmed transfer, sender,
 recipient, amount and claim time. Repeated recording is idempotent. Verify
 the chain independently if there is any ambiguity. Store receipts in protected
-audit storage. The new season remains blocked until all three awards and any
-sponsored wallet are verified. The existing season scheduler can then schedule
-a future 30-day window; it does not mint NFTs or initiate payouts.
+audit storage. A new season requires all three leaderboard awards and any
+first-place sponsored unlock to be separately reconciled. The current scheduler
+does not yet check a v2 sponsorship receipt, so its award-only status cannot
+prove the unlock is complete.
 
 Provider reversals, treasury insolvency, changed evidence or a conflicting
 recipient block activation. Preserve the journal and obtain independent

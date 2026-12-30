@@ -1,8 +1,9 @@
 """Local operator settlement for the original Earn contest.
 
-THC transfers and sponsorship reservations share the Earn SQLite transaction.
-THR is a separate chain: only an already confirmed, independently read chain
-transfer can complete that leg. This module never signs or sends transactions.
+THC prize credits share the Earn SQLite transaction. Wallet Unlock pledges are
+a separate flow. THR is a separate chain: only an already confirmed,
+independently read chain transfer can complete that leg. This module never
+signs or sends transactions.
 """
 from decimal import Decimal, InvalidOperation
 import hashlib
@@ -20,7 +21,7 @@ from services.earn_account import (
 from services.earn_award_review import review
 
 SOURCE = "pythia_contest_advance"
-POLICY = "earn-funded-awards-v1"
+POLICY = "earn-funded-awards-v2"
 
 
 def digest(value):
@@ -100,6 +101,7 @@ def _schema(con):
         campaign_id TEXT NOT NULL, kind TEXT NOT NULL, reference TEXT NOT NULL,
         receipt_json TEXT NOT NULL, sha256 TEXT NOT NULL, created_at INTEGER NOT NULL,
         PRIMARY KEY(campaign_id,kind), UNIQUE(kind,reference))""")
+    # Compatibility only: v2 award settlement never creates sponsored pledge rows.
     con.execute("""CREATE TABLE IF NOT EXISTS earn_contest_sponsorships (
         pledge_id TEXT PRIMARY KEY REFERENCES earn_wallet_unlock_pledges(pledge_id),
         treasury_user_id TEXT NOT NULL REFERENCES earn_accounts(earn_user_id),
@@ -146,16 +148,18 @@ def _link(con, uid):
     return dict(row) if row and row["wallet_address"] and row["public_key"] else None
 
 
-def _active_account(con, uid, *, allow_service=False):
+def _active_account(con, uid, *, allow_service=False, allow_provider_participation=False):
     row = con.execute(
         "SELECT email_verified, account_kind FROM earn_accounts WHERE earn_user_id=?",
         (uid,),
     ).fetchone()
     dormant = con.execute("SELECT is_dormant FROM earn_dormancy_status WHERE earn_user_id=?",
                           (uid,)).fetchone()
-    verified = bool(row and row["email_verified"])
+    wallet_linked = _link(con, uid) is not None
+    verified = bool(row and (row["email_verified"] or wallet_linked))
     service = bool(allow_service and row and row["account_kind"] == "service")
-    return bool((verified or service) and not (dormant and dormant["is_dormant"]))
+    participated = bool(row and allow_provider_participation)
+    return bool((verified or service or participated) and not (dormant and dormant["is_dormant"]))
 
 
 def _service_identity_wallet(treasury_wallet):
@@ -166,13 +170,12 @@ def _service_identity_wallet(treasury_wallet):
     return wallet.upper() if wallet else treasury_wallet
 
 
-def _funding(con, treasury_id, treasury_wallet):
-    """Conservative spendable balance backed only by verified provider credits.
+def _funding(con, treasury_id, treasury_wallet, now):
+    """Spendable funding from verified providers plus signed bootstrap issuance.
 
-    The Earn identity may use a dedicated signer wallet. Funding remains
-    bound to the configured treasury address, and unverified credits never
-    count. Subtract all existing locks, fees and debits through the shared
-    balance calculation, including settled wallet pledges.
+    The source classifier accepts provider receipts and the one-time,
+    operator-attested Pythia bootstrap. Transfers and unknown ledger sources
+    never count as new funding. Existing locks, fees and debits are subtracted.
     """
     link = _link(con, treasury_id)
     identity_wallet = _service_identity_wallet(treasury_wallet)
@@ -184,6 +187,17 @@ def _funding(con, treasury_id, treasury_wallet):
         WHERE l.earn_user_id=? AND l.state IN ('confirmed','payable')
         AND {_VERIFIED_PROVIDER_RECEIPT_SQL}""", (treasury_id,)).fetchall()
     verified = sum((_amount(r["amount"]) for r in rows), Decimal(0))
+    internal = Decimal(0)
+    if _table(con, "earn_internal_credit_authorizations"):
+        from services.earn_internal_credit import authorized_internal_credit_total
+        try:
+            internal = authorized_internal_credit_total(
+                con, earn_user_id=treasury_id, treasury_wallet=treasury_wallet,
+                service_wallet=identity_wallet, reserve_wallet=identity_wallet,
+                now=now,
+            )
+        except ValueError as exc:
+            raise ValueError("internal_credit_attestation_invalid") from exc
     all_rows = con.execute("""SELECT amount FROM thc_ledger WHERE earn_user_id=?
         AND state IN ('confirmed','payable')""", (treasury_id,)).fetchall()
     total = sum((_amount(r["amount"]) for r in all_rows), Decimal(0))
@@ -200,7 +214,7 @@ def _funding(con, treasury_id, treasury_wallet):
     deductions += sum((_amount(r[0]) for r in con.execute(
         """SELECT amount FROM earn_thc_reservations WHERE earn_user_id=?
         AND state IN ('reserved','settling','settled')""", (treasury_id,))), Decimal(0))
-    return min(total, verified) - deductions
+    return min(total, verified + internal) - deductions
 
 
 def preview(con, now, treasury_id, treasury_wallet, thr_balance, funding):
@@ -212,13 +226,17 @@ def preview(con, now, treasury_id, treasury_wallet, thr_balance, funding):
         blockers.append("three_winners_required")
     if any(w["earn_user_id"] == treasury_id for w in winners):
         blockers.append("treasury_is_recipient")
+    # review() derives these winners only from verified provider receipts
+    # in the closed leaderboard cycle. That participation is the award proof;
+    # email verification is not an additional prerequisite.
     for w in winners:
-        if not _active_account(con, w["earn_user_id"]):
+        if not _active_account(con, w["earn_user_id"], allow_provider_participation=True):
             blockers.append("recipient_ineligible")
-    sponsor = bool(winners and not _link(con, winners[0]["earn_user_id"]))
-    required = Decimal(10000) + (EarnAccountStore._WALLET_UNLOCK_THC if sponsor else 0)
+    # Rank 2 and rank 3 receive 5,000 THC each. Wallet Unlock is not part
+    # of this award budget and is handled by its own entitlement flow.
+    required = Decimal(10000)
     try:
-        available = _funding(con, treasury_id, treasury_wallet)
+        available = _funding(con, treasury_id, treasury_wallet, now)
     except ValueError as exc:
         blockers.append(str(exc))
         available = Decimal(0)
@@ -239,8 +257,7 @@ def preview(con, now, treasury_id, treasury_wallet, thr_balance, funding):
             "review_sha256": result["sha256"],
             "evidence_sha256": result["plan"]["evidence_sha256"], "treasury_id": treasury_id,
             "treasury_wallet": treasury_wallet, "winners": winners,
-            "rank1_wallet": _link(con, winners[0]["earn_user_id"]) if winners else None,
-            "sponsor_unlock": sponsor, "required_thc": str(required),
+            "required_thc": str(required),
             "thr_transfer_cost": "1.005000",
             "allocation_id": allocation.get("allocation_id"),
             "funding_evidence_sha256": allocation.get("evidence_sha256"),
@@ -317,27 +334,6 @@ def settle_thc(con, now, treasury_id, treasury_wallet, thr_balance, funding, exp
                  {"plan_sha256": p["sha256"], "recipient": w["earn_user_id"],
                   "treasury": treasury_id, "amount": "5000.000000",
                   "debit_ref": debit_ref}, now)
-    if plan["sponsor_unlock"]:
-        uid = plan["winners"][0]["earn_user_id"]
-        total = EarnAccountStore._WALLET_UNLOCK_THC
-        locked = (total * EarnAccountStore._WALLET_UNLOCK_LOCK_RATIO).quantize(Decimal("0.000001"))
-        rid, pid = "thcr_" + secrets.token_urlsafe(18), "ewp_" + secrets.token_urlsafe(18)
-        con.execute("""INSERT INTO earn_thc_reservations
-            (reservation_id,earn_user_id,reservation_type,amount,state,source_ref,
-             idempotency_key,created_at,updated_at)
-            VALUES (?,?,'wallet_settlement',?,'reserved',?,?,?,?)""",
-            (rid, treasury_id, str(total), pid, "contest:" + _LEADERBOARD_CAMPAIGN, now, now))
-        con.execute("""INSERT INTO earn_wallet_unlock_pledges
-            (pledge_id,earn_user_id,reservation_id,pledge_kind,total_thc,permanently_locked_thc,
-             burn_eligible_thc,status,idempotency_key,created_at)
-            VALUES (?,?,?,'sponsored',?,?,?,'reserved',?,?)""",
-            (pid, uid, rid, str(total), str(locked), str(total - locked),
-             "contest:" + _LEADERBOARD_CAMPAIGN, now))
-        con.execute("INSERT INTO earn_contest_sponsorships VALUES (?,?,?,?)",
-                    (pid, treasury_id, uid, _LEADERBOARD_CAMPAIGN))
-        _receipt(con, "rank1_sponsorship", pid,
-                 {"plan_sha256": p["sha256"], "recipient": uid, "treasury": treasury_id,
-                  "amount": str(total), "reservation_id": rid}, now)
     return {"existing": False, "sha256": p["sha256"]}
 
 
@@ -395,15 +391,6 @@ def thr_claim_preview(con, now):
     link = _link(con, uid)
     if not link or not _active_account(con, uid):
         raise ValueError("recipient_wallet_unverified")
-    if plan["rank1_wallet"] and link != plan["rank1_wallet"]:
-        raise ValueError("recipient_wallet_changed")
-    if plan["sponsor_unlock"]:
-        row = con.execute("""SELECT p.* FROM earn_wallet_unlock_pledges p
-            JOIN earn_contest_sponsorships s ON s.pledge_id=p.pledge_id
-            WHERE s.campaign_id=? AND s.beneficiary_id=?""",
-            (_LEADERBOARD_CAMPAIGN, uid)).fetchone()
-        if not row or row["status"] != "settled" or row["wallet_address"] != link["wallet_address"]:
-            raise ValueError("sponsored_wallet_not_completed")
     body = {"policy": POLICY, "campaign_id": _LEADERBOARD_CAMPAIGN,
             "plan_sha256": approval["plan_sha256"], "recipient": uid,
             "wallet": link, "treasury": plan["treasury_wallet"], "amount": "1"}
@@ -496,7 +483,7 @@ def is_settled(con, now):
         if (not proof or digest(json.loads(proof["envelope_json"])) != plan["funding_proof_sha256"] or
             hashlib.sha256(bytes.fromhex(proof["public_key_hex"])).hexdigest() != plan["attestor_key_sha256"]):
             return False
-        if _funding(con, plan["treasury_id"], plan["treasury_wallet"]) < 0:
+        if _funding(con, plan["treasury_id"], plan["treasury_wallet"], now) < 0:
             return False
         rows = con.execute("""SELECT * FROM earn_funded_award_receipts WHERE campaign_id=?""",
                            (_LEADERBOARD_CAMPAIGN,)).fetchall()
@@ -534,23 +521,8 @@ def is_settled(con, now):
         if (claim_body["wallet"] != link or claim_body["recipient"] != thr["recipient"] or
             claim_body["treasury"] != plan["treasury_wallet"] or thr["amount"] != "1"):
             return False
-        if plan["sponsor_unlock"]:
-            r = receipts.get("rank1_sponsorship")
-            if not r:
-                return False
-            pledge = con.execute("SELECT * FROM earn_wallet_unlock_pledges WHERE pledge_id=?",
-                                 (r["reference"],)).fetchone()
-            if (not pledge or pledge["status"] != "settled" or
-                pledge["wallet_address"] != link["wallet_address"] or
-                pledge["earn_user_id"] != thr["recipient"] or
-                pledge["pledge_kind"] != "sponsored" or not pledge["wallet_creation_ref"]):
-                return False
-            reservation = con.execute("SELECT * FROM earn_thc_reservations WHERE reservation_id=?",
-                                      (pledge["reservation_id"],)).fetchone()
-            if (not reservation or reservation["state"] != "settled" or
-                reservation["earn_user_id"] != plan["treasury_id"] or
-                _amount(reservation["amount"]) != EarnAccountStore._WALLET_UNLOCK_THC):
-                return False
+        if set(receipts) != {"rank1_thr", "rank2_thc", "rank3_thc"}:
+            return False
         return True
     except (ValueError, KeyError, TypeError, IndexError, sqlite3.Error):
         return False

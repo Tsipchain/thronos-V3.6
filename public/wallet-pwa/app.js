@@ -5431,7 +5431,7 @@ const _EVENT_TYPE_LABELS = {
 
 function _shortAddr(a) { return a && a.length > 12 ? a.slice(0,6) + '…' + a.slice(-4) : (a || ''); }
 
-function _renderHistoryRow(tx) {
+function _renderHistoryRow(tx, historyIndex) {
   const kind = tx.event_type || tx.kind || tx.type || tx.category || 'transfer';
   const icon = tx.icon || '';
   const label = tx.event_name || tx.category_label || _EVENT_TYPE_LABELS[kind] || kind.replace(/_/g, ' ');
@@ -5472,9 +5472,13 @@ function _renderHistoryRow(tx) {
   const chain = tx.chain || '';
   const expBase = EXPLORER_BASES[chain];
 
-  if (tx.internal_txid || tx.tx_id || tx.txid) {
-    const txid = tx.internal_txid || tx.tx_id || tx.txid;
-    const thrUrl = `https://api.thronoschain.org/viewer?tx=${encodeURIComponent(txid)}`;
+  const internalTxId = tx.internal_txid || tx.tx_id || tx.txid || '';
+  const isInternalTx = /^INT-THR-/i.test(String(internalTxId))
+    || kind === 'internal_transfer' || kind === 'internal_asset_transfer';
+  if (internalTxId && isInternalTx) {
+    links.push('<button type="button" class="btn btn--ghost" data-history-tx-details="' + historyIndex + '" style="padding:3px 7px;font-size:.68rem">Details</button>');
+  } else if (internalTxId) {
+    const thrUrl = `https://api.thronoschain.org/viewer?tx=${encodeURIComponent(internalTxId)}`;
     links.push(`<a href="${thrUrl}" target="_blank" rel="noopener" style="font-size:.68rem;color:#b08cf8;text-decoration:none">Thronos ↗</a>`);
   }
 
@@ -5557,10 +5561,11 @@ async function showHistory(address) {
   }
 
   function _detectDirection(tx, walletAddr) {
-    if (tx.direction) return tx.direction;
     const norm = (walletAddr || '').toUpperCase();
     const from = (tx.from || tx.sender || '').toUpperCase();
     const to = (tx.to || tx.recipient || '').toUpperCase();
+    if (norm && from === norm && to === norm) return 'self';
+    if (tx.direction) return tx.direction;
     if (to && to === norm) return 'in';
     if (from && from === norm) return 'out';
     const kind = (tx.event_type || tx.kind || '').toLowerCase();
@@ -5568,6 +5573,50 @@ async function showHistory(address) {
     if (kind.includes('send') || kind.includes('withdraw') || kind.includes('_out') || kind.includes('burn') || kind.includes('fee')) return 'out';
     if (kind === 'swap') return 'swap';
     return '';
+  }
+
+  function openHistoryTransactionDetails(tx) {
+    const txId = tx.internal_txid || tx.tx_id || tx.txid || tx.id || '—';
+    const kind = tx.event_name || tx.category_label || _EVENT_TYPE_LABELS[tx.event_type || tx.kind || tx.type] || tx.event_type || tx.kind || tx.type || 'Transaction';
+    const symbol = (tx.asset_symbol || tx.asset || tx.symbol || 'THR').toUpperCase();
+    const amountValue = tx.display_amount !== undefined ? tx.display_amount : (tx.amount_in !== undefined ? tx.amount_in : tx.amount);
+    const amountNumber = Number(amountValue);
+    const amountText = Number.isFinite(amountNumber)
+      ? (tx._direction === 'in' ? '+' : (tx._direction === 'out' ? '−' : '')) + amountNumber.toLocaleString(undefined, { maximumFractionDigits: 8 }) + ' ' + symbol
+      : '—';
+    const date = _parseTxDate(tx.timestamp);
+    const status = tx.status || (tx.reject_reason ? 'failed' : 'confirmed');
+    const fields = [
+      ['Transaction ID', txId],
+      ['Status', status],
+      ['Type', kind],
+      ['Network', tx.network_label || tx.chain || 'Thronos'],
+      ['Amount', amountText],
+      ['Date', date ? date.toLocaleString() : (tx.timestamp || '—')],
+      ['From', tx.from || tx.sender || '—'],
+      ['To', tx.to || tx.recipient || '—'],
+    ];
+    const overlay = document.createElement('div');
+    overlay.style.cssText = 'position:fixed;inset:0;background:#000000aa;z-index:1000;display:flex;align-items:flex-end;justify-content:center;padding:12px';
+    overlay.innerHTML = '<div style="background:#13112a;border:1px solid #2a2050;border-radius:16px;width:100%;max-width:480px;padding:18px 16px 22px;box-shadow:0 -4px 24px #00000088;max-height:85vh;overflow:auto">'
+      + '<div style="display:flex;align-items:center;margin-bottom:14px"><div style="font-weight:700;color:#fff;font-size:1rem">Transaction details</div><button type="button" data-history-detail-close class="btn btn--ghost" style="margin-left:auto;padding:5px 9px">Close</button></div>'
+      + '<div style="display:grid;grid-template-columns:92px minmax(0,1fr);gap:10px 12px;font-size:.78rem">'
+      + fields.map(([label, value]) => '<div style="color:var(--muted)">' + escHtml(label) + '</div><div style="color:#fff;font-family:monospace;overflow-wrap:anywhere">' + escHtml(value) + '</div>').join('')
+      + '</div>'
+      + '<button type="button" data-history-detail-copy class="btn btn--primary" style="width:100%;margin-top:16px;padding:10px">Copy transaction ID</button>'
+      + '</div>';
+    document.body.appendChild(overlay);
+    overlay.addEventListener('click', event => { if (event.target === overlay) overlay.remove(); });
+    overlay.querySelector('[data-history-detail-close]').addEventListener('click', () => overlay.remove());
+    overlay.querySelector('[data-history-detail-copy]').addEventListener('click', async event => {
+      const button = event.currentTarget;
+      try {
+        await navigator.clipboard.writeText(String(txId));
+        button.textContent = 'Copied';
+      } catch {
+        button.textContent = String(txId);
+      }
+    });
   }
 
   function renderList() {
@@ -5620,7 +5669,13 @@ async function showHistory(address) {
       const da = _parseTxDate(a.timestamp), db = _parseTxDate(b.timestamp);
       return (db ? db.getTime() : 0) - (da ? da.getTime() : 0);
     });
-    el.innerHTML = sorted.map(_renderHistoryRow).join('');
+    el.innerHTML = sorted.map(tx => _renderHistoryRow(tx, allTx.indexOf(tx))).join('');
+    el.querySelectorAll('[data-history-tx-details]').forEach(button => {
+      button.addEventListener('click', () => {
+        const tx = allTx[Number(button.dataset.historyTxDetails)];
+        if (tx) openHistoryTransactionDetails(tx);
+      });
+    });
   }
 
   function _walletHistoryChain(value) {
@@ -5663,6 +5718,9 @@ async function showHistory(address) {
       const hash = String(raw.tx_hash || (chain !== 'thronos' ? raw.external_txid : '') || '').toLowerCase();
       const asset = String(raw.asset || raw.token || raw.asset_symbol || '').toUpperCase();
       const direction = String(raw.direction || '').toLowerCase();
+      const internalTxId = String(raw.internal_txid || raw.tx_id || raw.txid || '').trim();
+      const isInternalTx = /^INT-THR-/i.test(internalTxId)
+        || type === 'internal_transfer' || type === 'internal_asset_transfer';
       let key = '';
       if (isPool && link) {
         key = chain + '|pool|' + String(raw.pool_id || '') + '|' + String(link);
@@ -5670,6 +5728,8 @@ async function showHistory(address) {
         key = chain + '|withdrawal|' + String(withdrawalId);
       } else if (bridgeId && (type.includes('bridge') || type.includes('crosschain'))) {
         key = chain + '|bridge|' + String(bridgeId);
+      } else if (isInternalTx && internalTxId) {
+        key = chain + '|internal|' + internalTxId.toUpperCase();
       } else if (hash) {
         const log = raw.log_index ?? raw.logIndex ?? '';
         key = chain + '|tx|' + hash + '|' + (log !== '' ? String(log) : asset + '|' + direction);

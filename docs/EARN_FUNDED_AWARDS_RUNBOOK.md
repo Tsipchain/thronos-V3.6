@@ -172,20 +172,45 @@ provider status or debits a winner. Retrying the same approval does not pay
 again. Any error rolls back the SQLite transaction. Existing pending advances
 are reused only when their evidence and amounts match.
 
-A first-place sponsored unlock, when due, remains a separate award obligation.
-The v2 flow has no funded settlement or verified receipt path yet. The current
-production `sponsor_unlock` branch is legacy: it records an internal THC
-reservation and sponsored pledge with half of the 10,025 THC marked
-burn-eligible. It does not credit the 0.5 THR user allocation or fund/enforce
-the separate 33-year pool position. Do not execute it as a substitute for v2.
-Completing the two THC prizes does not fulfill the sponsored entitlement.
+A first-place sponsored unlock, when due, remains a separate obligation. The
+operator-only reservation step can reserve its 10,025 THC after the ordinary
+award settlement. It does not transfer THR, create a wallet, execute the live
+route or establish the separate pool position.
+
+The sponsor reservation is a single operator command: it prints the current
+plan, checks the still-valid signed allocation and asks for the exact phrase
+before it writes. This avoids copying a short-lived review hash into a second
+command. The allocation must cover the 10,000 THC awards plus the 10,025 THC
+unlock reserve. A renewed attestation must retain the same allocation ID and
+evidence hash while the custodian keeps that allocation reserved.
+
+    python scripts/settle_earn_funded_awards.py --db /protected/earn_accounts.db --data-dir /protected/data --funding-attestation /protected/allocation.json reserve-sponsor-unlock --operator OPERATOR_LABEL --interactive-confirm
+
+The command records an idempotent sponsored pledge against the Pythia
+service-account reservation. The winner does not need an existing wallet:
+after this code is deployed, the authenticated PWA reveals the sponsored
+wallet creation flow. It generates the wallet key on the winner's device and
+downloads the recovery kit there. The PWA then opens the Earn account's wallet
+link step; the winner approves a signed ownership challenge. The service never
+receives the private key. The general self-funded wallet-unlock flag stays
+independent; the authenticated wallet-link flow may consume only this specific
+operator-created sponsored pledge. The current change still does not credit
+the 0.5 THR user allocation or establish the separate 0.5 THR pool target.
+Those legs require their own live route, verified chain receipt, separately
+funded enforced 33-year position, and proof. Until all legs are reconciled,
+the sponsored package is not paid. Inspect its current THC reservation without
+changing state:
+
+    python scripts/settle_earn_funded_awards.py --db /protected/earn_accounts.db --data-dir /protected/data sponsor-unlock-status
+
+The award-only `status` command does not claim the sponsored unlock is complete.
 
 ## THR handoff and reconciliation
 
 THR and Earn use separate stores. The tool does not send THR. Rank 1 must link
 a verified wallet before the 1 THR claim. If a sponsored unlock is due, do not
-treat the wallet link or THR prize as proof that its v2 pledge and pool
-position were fulfilled. The v2 settlement path is not yet implemented.
+treat local wallet creation, wallet linking or the 1 THR prize as proof that
+the sponsored package's separate THR credit and pool position were fulfilled.
 After the wallet is verified, inspect the exact recipient:
 
     python scripts/settle_earn_funded_awards.py --db /protected/earn_accounts.db --data-dir /protected/data --show-plan prepare-thr
@@ -209,8 +234,8 @@ recipient, amount and claim time. Repeated recording is idempotent. Verify
 the chain independently if there is any ambiguity. Store receipts in protected
 audit storage. A new season requires all three leaderboard awards and any
 first-place sponsored unlock to be separately reconciled. The current scheduler
-does not yet check a v2 sponsorship receipt, so its award-only status cannot
-prove the unlock is complete.
+does not check the independent v2 THR and pool receipts, so its award-only
+status cannot prove the unlock is complete.
 
 Provider reversals, treasury insolvency, changed evidence or a conflicting
 recipient block activation. Preserve the journal and obtain independent

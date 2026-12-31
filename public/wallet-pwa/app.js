@@ -662,8 +662,24 @@ function renderBalances(data) {
 // ─── Import screen ────────────────────────────────────────────────────────────
 
 async function showImport(addingExtra = false) {
-  const title = addingExtra ? 'Add Account' : 'Import Wallet';
-  const sub = addingExtra ? 'Import an additional Recovery Kit (.json) to add a new account.' : 'Open your Recovery Kit (.json) file and enter your PIN.';
+  let sponsoredWalletGift = false;
+  if (!addingExtra) {
+    try {
+      const response = await fetch(`${API_WRITE}/api/earn/wallet-unlock/status`, {
+        credentials: 'include',
+      });
+      const unlock = await response.json().catch(() => null);
+      sponsoredWalletGift = Boolean(response.ok && unlock?.ok && unlock.sponsored_enabled &&
+        (unlock.pledges || []).some(pledge =>
+          pledge.pledge_kind === 'sponsored' && pledge.status === 'reserved'));
+    } catch (_) { /* A missing Earn session keeps the sponsored flow unavailable. */ }
+  }
+  const title = addingExtra ? 'Add Account' : sponsoredWalletGift ? 'Claim your sponsored wallet gift' : 'Import Wallet';
+  const sub = addingExtra
+    ? 'Import an additional Recovery Kit (.json) to add a new account.'
+    : sponsoredWalletGift
+    ? 'Thronos sponsors your first-place wallet package. Create your wallet on this device; your private key stays here.'
+    : 'Open your Recovery Kit (.json) file and enter your PIN.';
 
   render(`
     <div class="screen">
@@ -671,7 +687,7 @@ async function showImport(addingExtra = false) {
       <p class="tagline">Thronos Chain Wallet</p>
 
       <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px">
-        <button class="btn btn--ghost" id="tabCreate" style="flex:1;min-width:80px;padding:8px;font-size:.8rem;border-radius:10px;display:none">✨ New Wallet</button>
+        <button class="btn btn--ghost" id="tabCreate" style="flex:1;min-width:80px;padding:8px;font-size:.8rem;border-radius:10px;display:${sponsoredWalletGift ? '' : 'none'}">${sponsoredWalletGift ? '🎁 Sponsored Wallet' : '✨ New Wallet'}</button>
         <button class="btn" id="tabKit" style="flex:1;min-width:80px;padding:8px;font-size:.8rem;background:var(--accent);color:#fff;border-radius:10px">Recovery Kit</button>
         <button class="btn btn--ghost" id="tabBtcPledge" style="flex:1;min-width:80px;padding:8px;font-size:.8rem;border-radius:10px">₿ BTC Pledge</button>
         <button class="btn btn--ghost" id="tabUsdtPledge" style="flex:1;min-width:80px;padding:8px;font-size:.8rem;border-radius:10px">💵 USDT Pledge</button>
@@ -679,10 +695,10 @@ async function showImport(addingExtra = false) {
 
       <!-- Create New Wallet tab -->
       <div id="paneCreate" class="card" style="display:none">
-        <h2 style="font-size:1.1rem">Create New Wallet</h2>
-        <p style="color:var(--muted);font-size:.85rem">Generate a brand-new Thronos address on this device. Your private key never leaves the browser.</p>
+        <h2 style="font-size:1.1rem">${sponsoredWalletGift ? 'Create your gifted wallet' : 'Create New Wallet'}</h2>
+        <p style="color:var(--muted);font-size:.85rem">${sponsoredWalletGift ? 'Your wallet is sponsored by Thronos. The key is generated and stored on this device, and a Recovery Kit is downloaded for you.' : 'Generate a brand-new Thronos address on this device. Your private key never leaves the browser.'}</p>
         <div id="createStep1">
-          <button class="btn btn--primary" id="generateWalletBtn">⚡ Generate New Wallet</button>
+          <button class="btn btn--primary" id="generateWalletBtn">${sponsoredWalletGift ? '🎁 Generate my gifted wallet' : '⚡ Generate New Wallet'}</button>
         </div>
         <div id="createStep2" style="display:none;margin-top:12px">
           <div id="createAddrBox" style="background:#0d0a1a;border:1px solid var(--accent);border-radius:8px;padding:10px;font-size:.82rem;color:var(--accent);word-break:break-all;margin-bottom:10px"></div>
@@ -690,7 +706,7 @@ async function showImport(addingExtra = false) {
           <input type="text" id="createLabel" class="input" placeholder="Account label (optional)">
           <input type="password" id="createPin" class="input mt8" placeholder="New PIN (4-8 digits)" autocomplete="new-password">
           <input type="password" id="createPinConfirm" class="input mt8" placeholder="Confirm PIN" autocomplete="new-password">
-          <button class="btn btn--primary mt8" id="createConfirmBtn">✅ Create Wallet</button>
+          <button class="btn btn--primary mt8" id="createConfirmBtn">${sponsoredWalletGift ? '✅ Create my sponsored wallet' : '✅ Create Wallet'}</button>
         </div>
         <div id="createErr" class="banner banner--error hidden"></div>
       </div>
@@ -710,6 +726,13 @@ async function showImport(addingExtra = false) {
         </div>
         <div id="err" class="banner banner--error hidden"></div>
         <p style="margin-top:14px;font-size:.78rem;color:var(--muted);text-align:center">Migrating from old pledge system? <button class="btn--link" id="showPledgeSecretBtn" style="color:var(--accent);background:none;border:none;cursor:pointer;font-size:.78rem;padding:0;text-decoration:underline">Use your Pledge Secret →</button></p>
+        ${!addingExtra && !sponsoredWalletGift ? `<div style="margin-top:14px;padding:11px;background:#0d0a1a;border:1px solid #2a2050;border-radius:9px">
+          <div style="font-size:.78rem;color:var(--muted);line-height:1.45">Have an Earn account? Sign in there, then refresh here to check for your sponsored first-place wallet.</div>
+          <div style="display:flex;gap:7px;margin-top:8px">
+            <button class="btn btn--ghost" id="openEarnForGiftBtn" type="button" style="flex:1;padding:8px">Open Earn</button>
+            <button class="btn" id="refreshEarnGiftBtn" type="button" style="flex:1;padding:8px">Refresh gift status</button>
+          </div>
+        </div>` : ''}
       </div>
 
       <!-- BTC Pledge tab (new wallet via direct BTC payment) -->
@@ -798,6 +821,11 @@ async function showImport(addingExtra = false) {
   document.getElementById('tabBtcPledge').addEventListener('click', () => { activateTab('btcpledge'); loadBtcPledgeVault(); });
   document.getElementById('tabUsdtPledge').addEventListener('click', () => { activateTab('usdtpledge'); loadUsdtPledgeVault(); });
   document.getElementById('showPledgeSecretBtn').addEventListener('click', () => activateTab('pledge'));
+  document.getElementById('openEarnForGiftBtn')?.addEventListener('click', () => {
+    window.open(`${API_WRITE}/earn`, '_blank', 'noopener');
+  });
+  document.getElementById('refreshEarnGiftBtn')?.addEventListener('click', () => showImport(false));
+  if (sponsoredWalletGift) activateTab('create');
 
   // ── Create New Wallet ──
   let generatedKeypair = null;
@@ -857,6 +885,7 @@ async function showImport(addingExtra = false) {
 
       // Offer Face ID / passkey setup now that the wallet is unlocked in-memory
       await promptFaceID(address, privHex);
+      if (sponsoredWalletGift) await showEarn({ focusSponsoredWallet: true });
     } catch (e) {
       btn.disabled = false; btn.textContent = '✅ Create Wallet';
       errEl.textContent = 'Could not create wallet: ' + e.message;
@@ -2054,7 +2083,7 @@ async function _linkActiveWalletToEarn(earnBase, walletUnlockPledgeId = null) {
       p.pledge_kind === 'sponsored' && p.status === 'reserved');
     if (sponsored.length > 1) throw new Error('sponsored_pledge_conflict');
     if (sponsored.length) {
-      if (!unlock.enabled) throw new Error('sponsored_unlock_not_enabled');
+      if (!unlock.enabled && !unlock.sponsored_enabled) throw new Error('sponsored_unlock_not_enabled');
       walletUnlockPledgeId = sponsored[0].pledge_id;
     }
   }
@@ -2287,6 +2316,16 @@ async function showEarn(options = {}) {
       }
     } catch (_) { /* Progress is optional; balance and history still load. */ }
 
+    let sponsoredWalletGift = false;
+    if (!me.wallet_address) {
+      try {
+        const unlockResponse = await fetch(`${earnBase}/api/earn/wallet-unlock/status`, { credentials: 'include' });
+        const unlock = await unlockResponse.json().catch(() => null);
+        sponsoredWalletGift = Boolean(unlockResponse.ok && unlock?.ok && unlock.sponsored_enabled &&
+          (unlock.pledges || []).some(pledge =>
+            pledge.pledge_kind === 'sponsored' && pledge.status === 'reserved'));
+      } catch (_) { /* The ordinary Earn screen remains available without this optional state. */ }
+    }
     const [balanceResponse, historyResponse] = await Promise.all([
       fetch(`${earnBase}/api/earn/balance`, { credentials: 'include' }),
       fetch(`${earnBase}/api/earn/history`, { credentials: 'include' }),
@@ -2363,7 +2402,7 @@ async function showEarn(options = {}) {
       </section>
       <section id="ew-panel-account" class="earn-wallet-panel" role="tabpanel" aria-labelledby="ew-tab-account" hidden>
       <button class="btn" id="openEarnCenterBtn" style="width:100%;padding:10px;margin-top:10px">Earn history &amp; account</button>
-      ${me.wallet_address ? `<p style="font-size:.72rem;color:#55d6a7;line-height:1.45;margin:10px 0 0">✓ Linked wallet: ${escHtml(me.wallet_address.slice(0, 10))}…</p>` : `<button class="btn" id="linkEarnWalletBtn" style="width:100%;padding:10px;margin-top:8px">Link active Thronos wallet</button>`}
+      ${me.wallet_address ? `<p style="font-size:.72rem;color:#55d6a7;line-height:1.45;margin:10px 0 0">✓ Linked wallet: ${escHtml(me.wallet_address.slice(0, 10))}…</p>` : `${sponsoredWalletGift ? '<p style="font-size:.74rem;color:#f2c14e;line-height:1.45;margin:10px 0 0">🎁 Thronos is sponsoring your wallet package. Your private key stays on this device.</p>' : ''}<button class="btn" id="linkEarnWalletBtn" style="width:100%;padding:10px;margin-top:8px">${sponsoredWalletGift ? 'Finish sponsored wallet setup' : 'Link active Thronos wallet'}</button>`}
       </section>
       <section id="ew-panel-activity" class="earn-wallet-panel" role="tabpanel" aria-labelledby="ew-tab-activity" hidden>
 
@@ -2468,7 +2507,7 @@ async function showEarn(options = {}) {
       event.preventDefault();
       selectEarnWalletTab(earnTabs[next].dataset.ewTab, true);
     });
-    selectEarnWalletTab(options.focusLeaderboard ? 'community' : 'offers');
+    selectEarnWalletTab(options.focusSponsoredWallet ? 'account' : options.focusLeaderboard ? 'community' : 'offers');
     _applyEarnPwaLabels();
     window.ThronosEarnLeaderboard.mount(document.getElementById('earnPwaLeaderboard'), { base: earnBase }).then(() => {
       if (options.focusLeaderboard) document.getElementById('earnPwaLeaderboard')?.scrollIntoView({ behavior: 'smooth', block: 'start' });

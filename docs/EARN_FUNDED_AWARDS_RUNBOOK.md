@@ -105,11 +105,15 @@ with Ed25519. The payload has exactly these fields:
 | evidence_sha256 | SHA256 of the independently reconciled allocation evidence |
 | issued_at, expires_at | UTC Unix seconds; validity at most 900 seconds |
 
-The custodian must keep the allocation reserved until reconciled, including
-across restarts and attestation renewals. A renewed attestation must retain
-the allocation ID and evidence hash. Do not treat the tool's gross THR balance
-check as proof that funds are unencumbered. Operator approval explicitly
-acknowledges the independent reconciliation.
+The custodian must keep each allocation reserved until reconciled, including
+across restarts. A replacement authorization for the same approved operation
+must retain its allocation ID and evidence hash. A later, separate settlement
+leg may use a new allocation ID and evidence hash after a fresh independent
+reconciliation; it must use the same pinned custodian key and treasury
+identity. Keep every allocation and reconciliation record with the protected
+audit records. Do not treat the tool's gross THR balance check as proof that
+funds are unencumbered. Operator approval explicitly acknowledges the
+independent reconciliation.
 
 ## Pythia Earn service account enrollment
 
@@ -178,11 +182,12 @@ award settlement. It does not transfer THR, create a wallet, execute the live
 route or establish the separate pool position.
 
 The sponsor reservation is a single operator command: it prints the current
-plan, checks the still-valid signed allocation and asks for the exact phrase
-before it writes. This avoids copying a short-lived review hash into a second
-command. The allocation must cover the 10,000 THC awards plus the 10,025 THC
-unlock reserve. A renewed attestation must retain the same allocation ID and
-evidence hash while the custodian keeps that allocation reserved.
+plan, checks a fresh signed allocation from the pinned custodian key, and asks
+for the exact phrase before it writes. This avoids copying a short-lived
+review hash into a second command. The new allocation must cover the 10,000
+THC awards plus the 10,025 THC unlock reserve. It is separately reconciled and
+recorded; it does not replace or alter the allocation bound to the completed
+ordinary-award settlement.
 
     python scripts/settle_earn_funded_awards.py --db /protected/earn_accounts.db --data-dir /protected/data --funding-attestation /protected/allocation.json reserve-sponsor-unlock --operator OPERATOR_LABEL --interactive-confirm
 
@@ -217,8 +222,10 @@ After the wallet is verified, inspect the exact recipient:
     python scripts/settle_earn_funded_awards.py --db /protected/earn_accounts.db --data-dir /protected/data --funding-attestation /protected/allocation.json claim-thr --expected-sha256 CLAIM_SHA256 --operator OPERATOR_LABEL --confirm-unencumbered-thr
 
 Only a new durable claim authorizes the operator to arrange **one** transfer
-through the existing authorized wallet workflow. Check the recipient, fee and
-current unencumbered reserve independently. A repeated claim returns
+through the existing authorized wallet workflow. Supply a fresh signed
+allocation from the pinned custodian key for this later THR leg; the claim
+records that funding proof separately from the original award settlement.
+Check the recipient, fee and current unencumbered reserve independently. A repeated claim returns
 `new_claim: false`; never resend on timeout or a lost response. If interrupted,
 inspect the authoritative chain and wallet records first. If no transfer can
 be established, stop for independent adjudication; there is no automatic reset.

@@ -1,0 +1,68 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://thronoschain.org/schemas/earn-btc-authorization-service-v0.5.3.0-regtest.json",
+  "title": "Thronos Earn BTC authorization service v0.5.3.0 Regtest",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["profile","schema_version","authorization_binding_version","fixture_only","production_authority","network","reserve_evidence","initial_grant","prepared_grant","binding"],
+  "properties": {
+    "profile": {"const": "earn-btc-authorization-service-v0.5.3.0-regtest"},
+    "schema_version": {"const": 2},
+    "authorization_binding_version": {"const": 2},
+    "fixture_only": {"const": true},
+    "production_authority": {"const": false},
+    "network": {"const": "regtest"},
+    "reserve_evidence": {"$ref": "#/$defs/reserveEvidence"},
+    "initial_grant": {"$ref": "#/$defs/initialGrant"},
+    "prepared_grant": {"$ref": "#/$defs/preparedGrant"},
+    "binding": {"$ref": "#/$defs/binding"}
+  },
+  "$defs": {
+    "hash": {"type":"string","pattern":"^sha256:[0-9a-f]{64}$"},
+    "hex64": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+    "timestamp": {"type":"string","format":"date-time"},
+    "utxo": {
+      "type":"object","additionalProperties":false,"required":["txid","vout"],
+      "properties":{"txid":{"$ref":"#/$defs/hex64"},"vout":{"type":"integer","minimum":0}}
+    },
+    "reserveEvidence": {
+      "type":"object","additionalProperties":false,
+      "required":["network","tip_height","tip_hash","confirmed_reserve_sat","payout_sat","max_fee_buffer_sat","required_sat","observed_at","valid_until","reserve_snapshot_hash","evidence_hash","source","fixture_only","independent_verification"],
+      "properties":{
+        "network":{"const":"regtest"},"tip_height":{"type":"integer","minimum":0},"tip_hash":{"$ref":"#/$defs/hex64"},
+        "confirmed_reserve_sat":{"type":"integer","minimum":0},"payout_sat":{"type":"integer","minimum":1},
+        "max_fee_buffer_sat":{"type":"integer","minimum":0},"required_sat":{"type":"integer","minimum":1},
+        "observed_at":{"$ref":"#/$defs/timestamp"},"valid_until":{"$ref":"#/$defs/timestamp"},
+        "reserve_snapshot_hash":{"$ref":"#/$defs/hash"},"evidence_hash":{"$ref":"#/$defs/hash"},
+        "source":{"type":"string"},"fixture_only":{"const":true},"independent_verification":{"const":false}
+      }
+    },
+    "grantCommon": {
+      "type":"object","required":["grant_id","grant_profile","signature_algorithm","cashout_id","authorization_ref","engine_id","single_executor_id","expires_at","issued_at","lease_expires_at","lease_id","network","server_key_id","fence_token","terms_hash"],
+      "properties":{
+        "grant_id":{"type":"string","minLength":1},"grant_profile":{"type":"string"},"signature_algorithm":{"const":"Ed25519"},
+        "cashout_id":{"type":"string","minLength":1},"authorization_ref":{"type":"string","minLength":1},"engine_id":{"type":"string","minLength":1},
+        "single_executor_id":{"type":"string","minLength":1},"expires_at":{"$ref":"#/$defs/timestamp"},"issued_at":{"$ref":"#/$defs/timestamp"},
+        "lease_expires_at":{"$ref":"#/$defs/timestamp"},"lease_id":{"type":"string","minLength":1},"network":{"const":"regtest"},
+        "server_key_id":{"type":"string","minLength":1},"fence_token":{"type":"integer","minimum":1},"terms_hash":{"$ref":"#/$defs/hash"},
+        "grant_hash":{"$ref":"#/$defs/hash"},"grant_signature":{"type":"string","minLength":1},"prepared_grant_hash":{"$ref":"#/$defs/hash"},
+        "prepared_grant_signature":{"type":"string","minLength":1},"prepared_tx_sha256":{"$ref":"#/$defs/hash"}
+      }
+    },
+    "initialGrant": {"allOf":[{"$ref":"#/$defs/grantCommon"},{"required":["grant_hash","grant_signature"]}]},
+    "preparedGrant": {"allOf":[{"$ref":"#/$defs/grantCommon"},{"required":["prepared_grant_hash","prepared_grant_signature","prepared_tx_sha256"]}]},
+    "binding": {
+      "type":"object","additionalProperties":false,
+      "required":["binding_version","cashout_id","authorization_ref","destination_address","amount_sat","terms_hash","network","prepared_tx_sha256","utxo","engine_id","single_executor_id","lease_id","current_fence","grant_expires_at","lease_expires_at","initial_grant_hash","prepared_grant_hash","reserve_evidence_hash","reserve_snapshot_hash","binding_hash"],
+      "properties":{
+        "binding_version":{"const":2},"cashout_id":{"type":"string","minLength":1},"authorization_ref":{"type":"string","minLength":1},
+        "destination_address":{"type":"string","pattern":"^bcrt1[0-9a-z]+$"},"amount_sat":{"type":"integer","minimum":1},"terms_hash":{"$ref":"#/$defs/hash"},"network":{"const":"regtest"},
+        "prepared_tx_sha256":{"$ref":"#/$defs/hash"},"utxo":{"$ref":"#/$defs/utxo"},"engine_id":{"type":"string","minLength":1},
+        "single_executor_id":{"type":"string","minLength":1},"lease_id":{"type":"string","minLength":1},"current_fence":{"type":"integer","minimum":1},
+        "grant_expires_at":{"$ref":"#/$defs/timestamp"},"lease_expires_at":{"$ref":"#/$defs/timestamp"},"initial_grant_hash":{"$ref":"#/$defs/hash"},
+        "prepared_grant_hash":{"$ref":"#/$defs/hash"},"reserve_evidence_hash":{"$ref":"#/$defs/hash"},"reserve_snapshot_hash":{"$ref":"#/$defs/hash"},
+        "binding_hash":{"$ref":"#/$defs/hash"}
+      }
+    }
+  }
+}

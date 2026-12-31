@@ -2925,7 +2925,7 @@ class _FakeBtcVerifier:
 
 
 class TestExternalBtcCashoutReservations:
-    _ADDRESS = "bc1q" + "a" * 40
+    _ADDRESS = "1BoatSLRHtKNngkdXEeobR76b53LETtpyT"
     _TXID = "a" * 64
 
     @staticmethod

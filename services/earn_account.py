@@ -688,6 +688,21 @@ class EarnAccountStore:
                 CREATE INDEX IF NOT EXISTS idx_earn_ad_campaigns_status
                     ON earn_ad_campaigns(status);
 
+                CREATE TABLE IF NOT EXISTS earn_ad_campaign_repeats (
+                    repeat_id TEXT PRIMARY KEY,
+                    series_id TEXT NOT NULL,
+                    source_campaign_id TEXT NOT NULL REFERENCES earn_ad_campaigns(campaign_id),
+                    repeated_campaign_id TEXT NOT NULL UNIQUE REFERENCES earn_ad_campaigns(campaign_id),
+                    advertiser_id TEXT NOT NULL REFERENCES earn_accounts(earn_user_id),
+                    run_number INTEGER NOT NULL,
+                    request_key TEXT NOT NULL,
+                    created_at INTEGER NOT NULL,
+                    UNIQUE(series_id, run_number),
+                    UNIQUE(advertiser_id, request_key)
+                );
+                CREATE INDEX IF NOT EXISTS idx_earn_ad_campaign_repeats_series
+                    ON earn_ad_campaign_repeats(series_id, run_number);
+
                 CREATE TABLE IF NOT EXISTS earn_ad_creatives (
                     creative_id  TEXT PRIMARY KEY,
                     campaign_id  TEXT NOT NULL
@@ -3521,9 +3536,15 @@ class EarnAccountStore:
     ) -> list[dict[str, Any]]:
         with self._tx() as con:
             rows = con.execute(
-                """SELECT * FROM earn_ad_campaigns
-                   WHERE advertiser_id = ?
-                   ORDER BY created_at DESC""",
+                """SELECT c.*,
+                          r.series_id AS campaign_series_id,
+                          r.source_campaign_id AS repeat_source_campaign_id,
+                          r.run_number AS repeat_run_number
+                     FROM earn_ad_campaigns c
+                     LEFT JOIN earn_ad_campaign_repeats r
+                       ON r.repeated_campaign_id = c.campaign_id
+                    WHERE c.advertiser_id = ?
+                 ORDER BY c.created_at DESC""",
                 (advertiser_id,),
             ).fetchall()
             return [dict(r) for r in rows]
@@ -3566,6 +3587,11 @@ class EarnAccountStore:
                    WHERE campaign_id=? AND status='approved' LIMIT 1""",
                 (campaign_id,),
             ).fetchone()
+            repeat_child = con.execute(
+                """SELECT 1 FROM earn_ad_campaign_repeats
+                   WHERE repeated_campaign_id=? LIMIT 1""",
+                (campaign_id,),
+            ).fetchone()
             status = str(camp["status"])
             policy_approved = camp["policy_status"] == "approved"
             approved_state = status in (
@@ -3577,10 +3603,11 @@ class EarnAccountStore:
             can_fund = bool(
                 total > 0 and due > 0 and not mismatch and
                 policy_approved and creative and approved_state and not_expired
-                and camp["campaign_type"] == "cpm"
+                and (camp["campaign_type"] == "cpm" or repeat_child is not None)
             )
             reason = (
-                "legacy_cpc_contract_held" if camp["campaign_type"] != "cpm" else
+                "legacy_cpc_contract_held"
+                if camp["campaign_type"] != "cpm" and repeat_child is None else
                 "escrow_reservation_mismatch" if mismatch else
                 "policy_or_creative_not_approved" if not policy_approved or not creative else
                 "campaign_not_fundable" if not approved_state or not not_expired else
@@ -5182,6 +5209,200 @@ class EarnAccountStore:
             "campaign_id": campaign_id,
             "refunded": str(bal),
             "status": "refunded" if bal > 0 else "no_balance",
+        }
+
+    def repeat_campaign(
+        self, campaign_id: str, advertiser_id: str, request_key: str,
+    ) -> dict[str, Any]:
+        """Create a fresh linked run from a finalized campaign snapshot.
+
+        No payment or THC movement occurs here. The advertiser funds the new
+        run through the existing walletless escrow intent and confirmation flow.
+        """
+        request_key = str(request_key or "").strip()
+        if not re.fullmatch(r"[A-Za-z0-9_-]{16,128}", request_key):
+            raise EarnError("invalid_repeat_request_key")
+        now = int(time.time())
+        with self._tx() as con:
+            prior = con.execute(
+                """SELECT r.source_campaign_id, r.repeated_campaign_id,
+                          r.run_number, c.status
+                     FROM earn_ad_campaign_repeats r
+                     JOIN earn_ad_campaigns c
+                       ON c.campaign_id = r.repeated_campaign_id
+                    WHERE r.advertiser_id=? AND r.request_key=?""",
+                (advertiser_id, request_key),
+            ).fetchone()
+            if prior:
+                if prior["source_campaign_id"] != campaign_id:
+                    raise EarnError("idempotency_key_conflict")
+                return {
+                    "source_campaign_id": campaign_id,
+                    "campaign_id": prior["repeated_campaign_id"],
+                    "run_number": prior["run_number"],
+                    "status": prior["status"],
+                    "idempotent": True,
+                }
+
+            source = con.execute(
+                """SELECT * FROM earn_ad_campaigns
+                   WHERE campaign_id=? AND advertiser_id=?""",
+                (campaign_id, advertiser_id),
+            ).fetchone()
+            if not source:
+                raise EarnError("campaign_not_found")
+            if source["status"] not in ("completed", "exhausted", "refunded"):
+                raise EarnError("campaign_not_complete")
+            if source["policy_status"] != "approved":
+                raise EarnError("campaign_not_approved")
+            if not self._advertiser_active_in_tx(con, advertiser_id):
+                raise EarnError("advertiser_suspended")
+            source_creatives = con.execute(
+                """SELECT title, image_url, target_url
+                     FROM earn_ad_creatives
+                    WHERE campaign_id=? AND status='approved'
+                 ORDER BY created_at, creative_id""",
+                (campaign_id,),
+            ).fetchall()
+            if not source_creatives:
+                raise EarnError("campaign_repeat_has_no_approved_creative")
+
+            series_row = con.execute(
+                """SELECT series_id FROM earn_ad_campaign_repeats
+                   WHERE repeated_campaign_id=?""",
+                (campaign_id,),
+            ).fetchone()
+            series_id = series_row["series_id"] if series_row else campaign_id
+            pending = con.execute(
+                """SELECT c.campaign_id FROM earn_ad_campaign_repeats r
+                   JOIN earn_ad_campaigns c
+                     ON c.campaign_id = r.repeated_campaign_id
+                  WHERE r.series_id=?
+                    AND c.status IN (
+                        'draft','policy_check','funding_required',
+                        'manual_review','approved','active','paused'
+                    )
+                  LIMIT 1""",
+                (series_id,),
+            ).fetchone()
+            if pending:
+                raise EarnError("campaign_repeat_already_pending")
+
+            maximum_run = con.execute(
+                """SELECT MAX(run_number) AS run_number
+                     FROM earn_ad_campaign_repeats WHERE series_id=?""",
+                (series_id,),
+            ).fetchone()["run_number"]
+            run_number = int(maximum_run or 1) + 1
+            recent_campaigns = con.execute(
+                """SELECT COUNT(*) AS cnt FROM earn_ad_campaigns
+                   WHERE advertiser_id=? AND created_at>=?""",
+                (advertiser_id, now - 3600),
+            ).fetchone()
+            if (recent_campaigns["cnt"] or 0) >= 20:
+                raise EarnError("advertiser_campaign_rate_limited")
+            recent_creatives = con.execute(
+                """SELECT COUNT(*) AS cnt FROM earn_ad_creatives cr
+                   JOIN earn_ad_campaigns c ON c.campaign_id=cr.campaign_id
+                   WHERE c.advertiser_id=? AND cr.created_at>=?""",
+                (advertiser_id, now - 3600),
+            ).fetchone()
+            if (recent_creatives["cnt"] or 0) + len(source_creatives) > 50:
+                raise EarnError("advertiser_creative_rate_limited")
+
+            repeated_id = "camp_" + secrets.token_hex(8)
+            repeated_end = None
+            if source["ends_at"] is not None:
+                original_start = int(source["starts_at"] or source["created_at"])
+                duration = int(source["ends_at"]) - original_start
+                if duration <= 0:
+                    raise EarnError("campaign_schedule_invalid")
+                repeated_end = now + duration
+
+            con.execute(
+                """INSERT INTO earn_ad_campaigns
+                   (campaign_id, advertiser_id, name, campaign_type,
+                    bid_amount, daily_budget, total_budget,
+                    country_targets, placement, status,
+                    impressions, clicks, spent, created_at, updated_at,
+                    starts_at, ends_at)
+                   VALUES (?,?,?,?,?,?,?,?,?,'draft',
+                           0,0,'0.000000',?,?,?,?)""",
+                (repeated_id, advertiser_id, source["name"],
+                 source["campaign_type"], source["bid_amount"],
+                 source["daily_budget"], source["total_budget"],
+                 source["country_targets"], source["placement"],
+                 now, now, now, repeated_end),
+            )
+            repeated_status = self._apply_campaign_policy_in_tx(
+                con, repeated_id,
+            )
+            if repeated_status != "funding_required":
+                raise EarnError("campaign_repeat_policy_requires_review")
+
+            new_creatives: list[tuple[str, str, str]] = []
+            for creative in source_creatives:
+                title = str(creative["title"])
+                image_url = str(creative["image_url"])
+                target_url = str(creative["target_url"])
+                decision, _ = self._creative_policy(
+                    title, image_url, target_url,
+                )
+                if decision != "approved":
+                    raise EarnError("campaign_repeat_creative_requires_review")
+                new_creatives.append((title, image_url, target_url))
+            for title, image_url, target_url in new_creatives:
+                creative_id = "crtv_" + secrets.token_hex(8)
+                con.execute(
+                    """INSERT INTO earn_ad_creatives
+                       (creative_id, campaign_id, title, image_url,
+                        target_url, status, reject_reason,
+                        policy_checked_at, created_at)
+                       VALUES (?,?,?,?,?,'approved',NULL,?,?)""",
+                    (creative_id, repeated_id, title, image_url, target_url,
+                     now, now),
+                )
+                self._ad_audit_in_tx(
+                    con, campaign_id=repeated_id, advertiser_id=advertiser_id,
+                    event_type="creative_policy",
+                    event_ref=f"creative:{creative_id}",
+                    details={"creative_id": creative_id,
+                             "decision": "approved",
+                             "reason": "repeat_policy_recheck"},
+                )
+
+            con.execute(
+                """INSERT INTO earn_ad_campaign_repeats
+                   (repeat_id, series_id, source_campaign_id,
+                    repeated_campaign_id, advertiser_id, run_number,
+                    request_key, created_at)
+                   VALUES (?,?,?,?,?,?,?,?)""",
+                ("adrep_" + secrets.token_urlsafe(16), series_id,
+                 campaign_id, repeated_id, advertiser_id, run_number,
+                 request_key, now),
+            )
+            details = {
+                "source_campaign_id": campaign_id,
+                "run_number": run_number,
+            }
+            self._ad_audit_in_tx(
+                con, campaign_id=campaign_id, advertiser_id=advertiser_id,
+                event_type="campaign_repeat_created",
+                event_ref=f"campaign-repeat:{request_key}",
+                details={**details, "repeated_campaign_id": repeated_id},
+            )
+            self._ad_audit_in_tx(
+                con, campaign_id=repeated_id, advertiser_id=advertiser_id,
+                event_type="campaign_repeat_run_created",
+                event_ref=f"campaign-repeat:{request_key}",
+                details={**details, "series_id": series_id},
+            )
+        return {
+            "source_campaign_id": campaign_id,
+            "campaign_id": repeated_id,
+            "run_number": run_number,
+            "status": repeated_status,
+            "idempotent": False,
         }
 
     # ── Ad Marketplace — Pythia Treasury ─────────────────────────────
@@ -7502,6 +7723,23 @@ def register_earn_account_routes(
                 csrf_token, session_token_hash=token_hash,
             )
         except (EarnError, InvalidOperation, ValueError) as exc:
+            return jsonify(ok=False, error=str(exc)), 400
+        return jsonify(ok=True, **result)
+
+    @app.post("/api/earn/ads/campaign/<campaign_id>/repeat")
+    def earn_campaign_repeat(campaign_id):
+        user, _ = _current_user()
+        if not user:
+            return jsonify(ok=False, error="earn_auth_required"), 401
+        data = request.get_json(silent=True) or {}
+        request_key = str(data.get("request_key", "")).strip()
+        if not request_key:
+            return jsonify(ok=False, error="missing_request_key"), 400
+        try:
+            result = store.repeat_campaign(
+                campaign_id, user["earn_user_id"], request_key,
+            )
+        except EarnError as exc:
             return jsonify(ok=False, error=str(exc)), 400
         return jsonify(ok=True, **result)
 

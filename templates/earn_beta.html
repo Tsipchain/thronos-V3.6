@@ -855,6 +855,7 @@
       previewNeedTitle:'Enter an ad headline before previewing.',
       artworkCreated:'Creative policy check completed. It is not live until the campaign is fully funded.',
       fundBtn:'Create & Fund',activateBtn:'Activate',pauseBtn:'Pause',resumeBtn:'Resume',refundBtn:'Refund',cancelBtn:'Cancel',reportBtn:'Report',
+      repeatBtn:'Repeat campaign',repeatConfirm:'Create a fresh run with these campaign settings and approved creatives? No THC moves now. The new run must be funded separately before ads resume.',repeating:'Creating repeat run…',repeated:'Run {number} created. Review and fund it to resume delivery.',runLabel:'Run {number}',
       escrowBal:'Escrow',pricingCpmMin:'CPM min bid',pricingCpmMax:'CPM max bid',pricingCpcMin:'CPC min bid',pricingCpcMax:'CPC max bid',
       fundAmount:'Amount (THC)',fundConfirm:'Confirm deposit',funding:'Processing…',funded:'Deposited {amount} THC',
       activating:'Activating…',activated:'Campaign activated',pausing:'Pausing…',paused:'Campaign paused',
@@ -875,6 +876,7 @@
       invalidLinks:'Επίλεξε καμπάνια και χρησιμοποίησε συνδέσμους HTTPS για εικόνα και προορισμό.',previewNeedTitle:'Πληκτρολόγησε τίτλο για την προεπισκόπηση.',
       artworkCreated:'Ο έλεγχος πολιτικής του δημιουργικού ολοκληρώθηκε. Δεν προβάλλεται πριν από την πλήρη χρηματοδότηση.',
       fundBtn:'Δημιουργία & Χρηματοδότηση',activateBtn:'Ενεργοποίηση',pauseBtn:'Παύση',resumeBtn:'Συνέχεια',refundBtn:'Επιστροφή',cancelBtn:'Ακύρωση',reportBtn:'Αναφορά',
+      repeatBtn:'Επανάληψη καμπάνιας',repeatConfirm:'Να δημιουργηθεί νέα εκτέλεση με τις ίδιες ρυθμίσεις και τα εγκεκριμένα δημιουργικά; Δεν μετακινείται THC τώρα. Η νέα εκτέλεση χρειάζεται ξεχωριστή χρηματοδότηση πριν ξαναρχίσει η προβολή.',repeating:'Δημιουργία νέας εκτέλεσης…',repeated:'Δημιουργήθηκε η εκτέλεση {number}. Έλεγξε και χρηματοδότησέ την για να αρχίσει η προβολή.',runLabel:'Εκτέλεση {number}',
       escrowBal:'Εγγύηση',pricingCpmMin:'CPM ελάχ.',pricingCpmMax:'CPM μέγ.',pricingCpcMin:'CPC ελάχ.',pricingCpcMax:'CPC μέγ.',
       fundAmount:'Ποσό (THC)',fundConfirm:'Επιβεβαίωση κατάθεσης',funding:'Επεξεργασία…',funded:'Κατατέθηκαν {amount} THC',
       activating:'Ενεργοποίηση…',activated:'Η καμπάνια ενεργοποιήθηκε',pausing:'Παύση…',paused:'Η καμπάνια σε παύση',
@@ -1822,6 +1824,28 @@
     });
   }
 
+  async function repeatCampaign(campaignId) {
+    if (!window.confirm(localized('repeatConfirm'))) return;
+    const storageKey = 'earn-ad-repeat:' + campaignId;
+    let requestKey = '';
+    try { requestKey = sessionStorage.getItem(storageKey) || ''; } catch (_) {}
+    if (!requestKey) {
+      const bytes = crypto.getRandomValues(new Uint8Array(16));
+      requestKey = 'repeat_' + Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
+      try { sessionStorage.setItem(storageKey, requestKey); } catch (_) {}
+    }
+    setFeedback(localized('repeating'));
+    try {
+      const result = await post('/api/earn/ads/campaign/' +
+        encodeURIComponent(campaignId) + '/repeat', {request_key: requestKey});
+      try { sessionStorage.removeItem(storageKey); } catch (_) {}
+      setFeedback(localized('repeated', {number: String(result.run_number || '')}));
+      await loadCampaigns();
+    } catch (error) {
+      setFeedback(error.message, true);
+    }
+  }
+
   async function campaignAction(campaignId, action, confirmKey, loadingKey, doneKey) {
     if (confirmKey) {
       if (!window.confirm(localized(confirmKey))) return;
@@ -1930,6 +1954,11 @@
         meta.appendChild(badge);
         addText(meta, 'span', String(campaign.campaign_type || '').toUpperCase()
           + ' · ' + localized('bid') + ' ' + String(campaign.bid_amount || '—') + ' THC');
+        if (Number(campaign.repeat_run_number) > 1) {
+          addText(meta, 'span', ' · ' + localized('runLabel', {
+            number: String(campaign.repeat_run_number),
+          }));
+        }
         row.appendChild(meta);
         if (id) {
           const detail = document.createElement('div');
@@ -1975,6 +2004,10 @@
           if (status === 'paused' || status === 'completed' || status === 'exhausted') {
             actions.appendChild(makeBtn('act-refund', localized('refundBtn'),
               () => campaignAction(id, 'refund', 'refundConfirm', 'refunding', 'refunded')));
+          }
+          if (['completed', 'exhausted', 'refunded'].includes(status)) {
+            actions.appendChild(makeBtn('act-repeat', localized('repeatBtn'),
+              () => repeatCampaign(id)));
           }
           if (status !== 'draft' && status !== 'policy_check') {
             actions.appendChild(makeBtn('act-report', localized('reportBtn'),

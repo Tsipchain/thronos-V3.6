@@ -187,14 +187,19 @@ evidence hash while the custodian keeps that allocation reserved.
     python scripts/settle_earn_funded_awards.py --db /protected/earn_accounts.db --data-dir /protected/data --funding-attestation /protected/allocation.json reserve-sponsor-unlock --operator OPERATOR_LABEL --interactive-confirm
 
 The command records an idempotent sponsored pledge against the Pythia
-service-account reservation. The general self-funded wallet-unlock flag stays
-independent; the authenticated wallet-link flow may consume this specific
-operator-created sponsored pledge. The user still creates and
-cryptographically links a user-controlled wallet. The 0.5 THR user credit
-requires a separate live route and verified chain receipt. The 0.5 THR pool
-target requires a separately funded, enforced 33-year position and its own
-proof. Until those legs exist, the unlock is not paid. Inspect its current THC
-reservation without changing state:
+service-account reservation. The winner does not need an existing wallet:
+after this code is deployed, the authenticated PWA reveals the sponsored
+wallet creation flow. It generates the wallet key on the winner's device and
+downloads the recovery kit there. The PWA then opens the Earn account's wallet
+link step; the winner approves a signed ownership challenge. The service never
+receives the private key. The general self-funded wallet-unlock flag stays
+independent; the authenticated wallet-link flow may consume only this specific
+operator-created sponsored pledge. The current change still does not credit
+the 0.5 THR user allocation or establish the separate 0.5 THR pool target.
+Those legs require their own live route, verified chain receipt, separately
+funded enforced 33-year position, and proof. Until all legs are reconciled,
+the sponsored package is not paid. Inspect its current THC reservation without
+changing state:
 
     python scripts/settle_earn_funded_awards.py --db /protected/earn_accounts.db --data-dir /protected/data sponsor-unlock-status
 
@@ -204,8 +209,8 @@ The award-only `status` command does not claim the sponsored unlock is complete.
 
 THR and Earn use separate stores. The tool does not send THR. Rank 1 must link
 a verified wallet before the 1 THR claim. If a sponsored unlock is due, do not
-treat the wallet link or THR prize as proof that its v2 pledge and pool
-position were fulfilled. The v2 settlement path is not yet implemented.
+treat local wallet creation, wallet linking or the 1 THR prize as proof that
+the sponsored package's separate THR credit and pool position were fulfilled.
 After the wallet is verified, inspect the exact recipient:
 
     python scripts/settle_earn_funded_awards.py --db /protected/earn_accounts.db --data-dir /protected/data --show-plan prepare-thr

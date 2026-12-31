@@ -726,6 +726,13 @@ async function showImport(addingExtra = false) {
         </div>
         <div id="err" class="banner banner--error hidden"></div>
         <p style="margin-top:14px;font-size:.78rem;color:var(--muted);text-align:center">Migrating from old pledge system? <button class="btn--link" id="showPledgeSecretBtn" style="color:var(--accent);background:none;border:none;cursor:pointer;font-size:.78rem;padding:0;text-decoration:underline">Use your Pledge Secret →</button></p>
+        ${!addingExtra && !sponsoredWalletGift ? `<div style="margin-top:14px;padding:11px;background:#0d0a1a;border:1px solid #2a2050;border-radius:9px">
+          <div style="font-size:.78rem;color:var(--muted);line-height:1.45">Have an Earn account? Sign in there, then refresh here to check for your sponsored first-place wallet.</div>
+          <div style="display:flex;gap:7px;margin-top:8px">
+            <button class="btn btn--ghost" id="openEarnForGiftBtn" type="button" style="flex:1;padding:8px">Open Earn</button>
+            <button class="btn" id="refreshEarnGiftBtn" type="button" style="flex:1;padding:8px">Refresh gift status</button>
+          </div>
+        </div>` : ''}
       </div>
 
       <!-- BTC Pledge tab (new wallet via direct BTC payment) -->
@@ -814,6 +821,10 @@ async function showImport(addingExtra = false) {
   document.getElementById('tabBtcPledge').addEventListener('click', () => { activateTab('btcpledge'); loadBtcPledgeVault(); });
   document.getElementById('tabUsdtPledge').addEventListener('click', () => { activateTab('usdtpledge'); loadUsdtPledgeVault(); });
   document.getElementById('showPledgeSecretBtn').addEventListener('click', () => activateTab('pledge'));
+  document.getElementById('openEarnForGiftBtn')?.addEventListener('click', () => {
+    window.open(`${API_WRITE}/earn`, '_blank', 'noopener');
+  });
+  document.getElementById('refreshEarnGiftBtn')?.addEventListener('click', () => showImport(false));
   if (sponsoredWalletGift) activateTab('create');
 
   // ── Create New Wallet ──

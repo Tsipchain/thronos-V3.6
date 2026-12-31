@@ -436,10 +436,12 @@ def sponsored_unlock_preview(con, now, funding):
             blockers.append(str(exc))
         try:
             allocation = verify_funding(funding, now, treasury_id, treasury_wallet)
-            if (allocation["allocation_id"] != award_plan.get("allocation_id") or
-                allocation["evidence_sha256"] != award_plan.get("funding_evidence_sha256") or
-                allocation["attestor_key_sha256"] != award_plan.get("attestor_key_sha256")):
-                blockers.append("treasury_allocation_changed")
+            # This is a separate, later reservation. It requires its own
+            # current signed allocation from the same pinned custodian, but
+            # must not reuse the short-lived allocation that approved the
+            # already-settled ordinary awards.
+            if allocation["attestor_key_sha256"] != award_plan.get("attestor_key_sha256"):
+                blockers.append("treasury_attestor_changed")
             if _amount(allocation["thc_available"]) < Decimal("20025.000000"):
                 blockers.append("insufficient_attested_funding")
         except ValueError as exc:
@@ -585,9 +587,7 @@ def claim_thr(con, now, gross_thr, funding, expected_sha256, operator, *, confir
     p = thr_claim_preview(con, now)
     _, plan = _approved(con)
     allocation = verify_funding(funding, now, plan["treasury_id"], plan["treasury_wallet"])
-    if (allocation["allocation_id"] != plan["allocation_id"] or
-        allocation["evidence_sha256"] != plan["funding_evidence_sha256"] or
-        allocation["attestor_key_sha256"] != plan["attestor_key_sha256"] or
+    if (allocation["attestor_key_sha256"] != plan["attestor_key_sha256"] or
         _amount(allocation["thr_available"]) < Decimal("1.005000")):
         raise ValueError("treasury_allocation_changed")
     if not hmac.compare_digest(p["sha256"], expected_sha256):

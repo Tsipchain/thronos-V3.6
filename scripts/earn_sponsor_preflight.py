@@ -1,4 +1,5 @@
 """Read-only preflight before requesting an offline Earn allocation. Never signs."""
+import argparse
 import hashlib
 import json
 import os
@@ -60,14 +61,36 @@ def check(con, now):
                 next_step="independent_reconciliation_required", signed_minimum_thc="20025.000000")
 
 
+def review(con, now, funding=None):
+    result = check(con, now)
+    if funding is not None:
+        preview = awards.sponsored_unlock_preview(con, now, funding)
+        if preview["blockers"] or preview["status"] != "ready_to_reserve_thc":
+            raise ValueError("review_blocked:" + ",".join(preview["blockers"]))
+        _, plan = awards._approved(con)
+        if preview["plan"]["allocation_id"] == plan.get("allocation_id"):
+            raise ValueError("fresh_allocation_required")
+        result.update(next_step="interactive_confirmation_required",
+                      plan_sha256=preview["sha256"])
+    return result
+
+
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--signed", action="store_true", help="also verify the current allocation")
+    args = parser.parse_args()
+    funding = None
+    if args.signed:
+        funding = json.loads(Path("/app/data/earn-awards-allocation.json").read_text())
+        if not isinstance(funding, dict):
+            raise ValueError("invalid_allocation")
     db = Path("/app/data/earn_accounts.db").resolve(strict=True)
     con = sqlite3.connect(db.as_uri() + "?mode=ro", uri=True, isolation_level=None)
     try:
         con.row_factory = sqlite3.Row
         con.execute("PRAGMA query_only=ON")
         con.execute("BEGIN")
-        print(json.dumps(check(con, int(time.time())), indent=2))
+        print(json.dumps(review(con, int(time.time()), funding), indent=2))
     finally:
         con.close()
 

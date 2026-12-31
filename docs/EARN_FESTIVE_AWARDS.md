@@ -8,8 +8,10 @@ advance commands below remain nonpaying tools; they cannot release awards.
 
 The requested prizes are 1 THR for rank 1 and 5,000 THC each for ranks 2
 and 3. If rank 1 has no verified wallet, the first-place package also includes
-a sponsored Wallet Unlock v2 entitlement. It is separate from the 1 THR prize;
-the wallet is created and controlled by the user.
+a sponsored Wallet Unlock v2 entitlement. The winner does not need to bring an
+existing wallet: Thronos sponsors the package, and the winner creates and
+controls the wallet on their own device. The private key stays with the winner.
+This entitlement is separate from the 1 THR leaderboard prize.
 
 The review tool uses the existing verified-provider receipt predicate and the
 original cycle boundaries. Pending receipts, tied prize ranks, dormant winners,
@@ -106,9 +108,12 @@ THC permanently locked for the user, plus an immediate 0.5 THR user credit
 from a verified, unencumbered Pythia allocation. BTC and USDT pledges require
 live executable quotes and separate route, network, pool and minimum-spend
 checks. Pythia's 33-year pool position must be separately funded and enforced.
-The current wallet-unlock PR provides only a read-only eligibility preflight;
-it does not yet execute the pledge, THC lock, THR credit or pool position.
-Do not count this policy in the ordinary Earn prize budget.
+The sponsored reservation and local wallet-creation flow are staged in a draft
+change. The reservation does not execute the permanent THC lock, credit the
+0.5 THR user allocation, or establish the separate 0.5 THR pool target. Those
+legs need their own executable routes and reconciled receipts. Do not count
+this policy in the ordinary Earn prize budget or report the package paid until
+all of its legs are fulfilled.
 
 Existing THC staking supports an optional one_year term with explicit fee
 acceptance. Users choose their own amount and term. The current fee is 0.09%

@@ -10,6 +10,7 @@ import time
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from services.earn_funded_awards import (
     preview, settle_thc, thr_claim_preview, claim_thr, thr_receipt_preview, record_thr, is_settled,
+    sponsored_unlock_preview, reserve_sponsored_unlock, sponsored_unlock_status,
 )
 
 
@@ -61,6 +62,14 @@ def main():
     settle.add_argument("--operator", required=True)
     settle.add_argument("--confirm-unencumbered-thr", action="store_true")
     sub.add_parser("prepare-thr")
+    sub.add_parser("review-sponsor-unlock")
+    sponsor = sub.add_parser("reserve-sponsor-unlock")
+    sponsor.add_argument("--expected-sha256")
+    sponsor.add_argument("--operator", required=True)
+    sponsor.add_argument("--confirm-sponsored-unlock", action="store_true")
+    sponsor.add_argument("--interactive-confirm", action="store_true",
+                         help="print the live plan and ask for one exact confirmation phrase")
+    sub.add_parser("sponsor-unlock-status")
     claim = sub.add_parser("claim-thr")
     claim.add_argument("--expected-sha256", required=True)
     claim.add_argument("--operator", required=True)
@@ -72,26 +81,51 @@ def main():
     record.add_argument("--expected-sha256", required=True)
     record.add_argument("--operator", required=True)
     args = parser.parse_args()
-    write = args.action in ("settle-thc", "claim-thr", "record-thr")
+    write = args.action in ("settle-thc", "claim-thr", "record-thr", "reserve-sponsor-unlock")
     con = None
     try:
         db = args.db.resolve(strict=True)
         data = args.data_dir.resolve(strict=True)
         if not db.is_file() or not data.is_dir():
             raise ValueError("invalid_storage")
+        treasury, wallet = _config()
+        funding = None
+        if args.action in ("review", "settle-thc", "claim-thr",
+                           "review-sponsor-unlock", "reserve-sponsor-unlock"):
+            if not args.funding_attestation and args.action != "review":
+                raise ValueError("treasury_attestation_required")
+            if args.funding_attestation:
+                funding = _json(args.funding_attestation.resolve(strict=True))
+        if args.action == "reserve-sponsor-unlock" and args.interactive_confirm:
+            if not sys.stdin.isatty():
+                raise ValueError("interactive_terminal_required")
+            review_con = sqlite3.connect(db.as_uri() + "?mode=ro", uri=True,
+                                         timeout=15, isolation_level=None)
+            try:
+                review_con.row_factory = sqlite3.Row
+                review_con.execute("PRAGMA foreign_keys=ON")
+                review_con.execute("BEGIN")
+                live_plan = sponsored_unlock_preview(review_con, int(time.time()), funding)
+                review_con.execute("COMMIT")
+            finally:
+                if review_con.in_transaction:
+                    review_con.execute("ROLLBACK")
+                review_con.close()
+            print(json.dumps(live_plan, indent=2, sort_keys=True))
+            if live_plan["blockers"]:
+                raise ValueError("sponsored_unlock_blocked")
+            phrase = input("Type RESERVE SPONSORED UNLOCK to continue: ")
+            if phrase != "RESERVE SPONSORED UNLOCK":
+                raise ValueError("sponsored_unlock_not_confirmed")
+            args.expected_sha256 = live_plan["sha256"]
+            args.confirm_sponsored_unlock = True
+
         con = sqlite3.connect(db.as_uri() + ("?mode=rw" if write else "?mode=ro"),
                               uri=True, timeout=15, isolation_level=None)
         con.row_factory = sqlite3.Row
         con.execute("PRAGMA foreign_keys=ON")
         con.execute("BEGIN IMMEDIATE" if write else "BEGIN")
         now = int(time.time())
-        treasury, wallet = _config()
-        funding = None
-        if args.action in ("review", "settle-thc", "claim-thr"):
-            if not args.funding_attestation and args.action != "review":
-                raise ValueError("treasury_attestation_required")
-            if args.funding_attestation:
-                funding = _json(args.funding_attestation.resolve(strict=True))
         if args.action in ("review", "settle-thc"):
             gross = _gross_thr(data, wallet)
             if args.action == "review":
@@ -108,6 +142,24 @@ def main():
             result = thr_claim_preview(con, now)
             if not args.show_plan:
                 result = {"sha256": result["sha256"], "status": "ready_for_review"}
+        elif args.action == "review-sponsor-unlock":
+            result = sponsored_unlock_preview(con, now, funding)
+            if not args.show_plan:
+                result["plan"] = {key: value for key, value in result["plan"].items()
+                                  if key not in ("beneficiary_id", "treasury_wallet")}
+        elif args.action == "reserve-sponsor-unlock":
+            if not args.expected_sha256:
+                raise ValueError("expected_sha256_required")
+            result = reserve_sponsored_unlock(
+                con, now, funding, args.expected_sha256, args.operator,
+                confirm_sponsored_unlock=args.confirm_sponsored_unlock,
+            )
+        elif args.action == "sponsor-unlock-status":
+            result = sponsored_unlock_status(con)
+            if not args.show_plan:
+                result.pop("pledge_id", None)
+                result.pop("reservation_id", None)
+                result.pop("beneficiary_id", None)
         elif args.action == "claim-thr":
             result = claim_thr(con, now, _gross_thr(data, wallet), funding, args.expected_sha256,
                                args.operator, confirm_unencumbered_thr=args.confirm_unencumbered_thr)

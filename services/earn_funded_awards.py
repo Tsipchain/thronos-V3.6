@@ -22,6 +22,9 @@ from services.earn_award_review import review
 
 SOURCE = "pythia_contest_advance"
 POLICY = "earn-funded-awards-v2"
+SPONSORED_UNLOCK_TOTAL = Decimal("10025.000000")
+SPONSORED_UNLOCK_LOCKED = Decimal("5012.500000")
+SPONSORED_UNLOCK_BURN_ELIGIBLE = Decimal("5012.500000")
 
 
 def digest(value):
@@ -352,6 +355,182 @@ def sponsored_reservation(con, pledge, beneficiary):
         _amount(pledge["total_thc"]) != EarnAccountStore._WALLET_UNLOCK_THC):
         raise EarnError("invalid_sponsored_reservation")
     return row["treasury_user_id"]
+
+
+def _existing_sponsored_unlock(con):
+    if not _table(con, "earn_contest_sponsorships"):
+        return None
+    row = con.execute("""SELECT s.pledge_id, s.treasury_user_id, s.beneficiary_id,
+        s.campaign_id, p.reservation_id, p.total_thc, p.permanently_locked_thc,
+        p.burn_eligible_thc, p.status AS pledge_status, r.amount AS reserved_thc,
+        p.wallet_address, r.state AS reservation_state, r.reservation_type, r.source_ref
+        FROM earn_contest_sponsorships s
+        JOIN earn_wallet_unlock_pledges p ON p.pledge_id=s.pledge_id
+        JOIN earn_thc_reservations r ON r.reservation_id=p.reservation_id
+        WHERE s.campaign_id=?""", (_LEADERBOARD_CAMPAIGN,)).fetchone()
+    if not row:
+        return None
+    if (row["reservation_type"] != "wallet_settlement" or
+        row["source_ref"] != row["pledge_id"] or
+        row["pledge_status"] not in ("reserved", "settled") or
+        row["reservation_state"] not in ("reserved", "settled") or
+        _amount(row["total_thc"]) != SPONSORED_UNLOCK_TOTAL or
+        _amount(row["reserved_thc"]) != SPONSORED_UNLOCK_TOTAL or
+        _amount(row["permanently_locked_thc"]) != SPONSORED_UNLOCK_LOCKED or
+        _amount(row["burn_eligible_thc"]) != SPONSORED_UNLOCK_BURN_ELIGIBLE or
+        row["pledge_status"] != row["reservation_state"]):
+        raise ValueError("sponsored_reservation_corrupt")
+    return dict(row)
+
+
+def sponsored_unlock_preview(con, now, funding):
+    """Review the THC reservation for the first-place sponsored unlock.
+
+    This reserves only the 10,025 THC pledge. It does not create a wallet,
+    credit THR, fund the separate pool position, sign or broadcast anything.
+    """
+    existing = _existing_sponsored_unlock(con)
+    if existing:
+        body = {"policy": POLICY, "campaign_id": _LEADERBOARD_CAMPAIGN,
+                "pledge_id": existing["pledge_id"],
+                "beneficiary_id": existing["beneficiary_id"],
+                "treasury_id": existing["treasury_user_id"],
+                "total_thc": str(SPONSORED_UNLOCK_TOTAL),
+                "permanently_locked_thc": str(SPONSORED_UNLOCK_LOCKED),
+                "burn_eligible_thc": str(SPONSORED_UNLOCK_BURN_ELIGIBLE),
+                "thc_status": existing["pledge_status"],
+                "thr_user_credit": "pending_live_route_and_verified_wallet",
+                "pool_position": "pending_protocol_lock_proof",
+                "side_effects": False}
+        return {"status": "already_reserved", "plan": body, "sha256": digest(body),
+                "blockers": [], "side_effects": False}
+
+    blockers = []
+    try:
+        approval, award_plan = _approved(con)
+        _check_evidence(con, award_plan, now)
+    except ValueError as exc:
+        approval, award_plan = None, {}
+        blockers.append(str(exc))
+
+    winners = award_plan.get("winners", [])
+    winner = winners[0] if winners else {}
+    treasury_id = award_plan.get("treasury_id", "")
+    treasury_wallet = award_plan.get("treasury_wallet", "")
+    beneficiary = winner.get("earn_user_id", "")
+    if not approval:
+        blockers.append("award_settlement_required")
+    if not winner.get("sponsored_unlock"):
+        blockers.append("sponsored_unlock_not_due")
+    if beneficiary and _link(con, beneficiary):
+        blockers.append("recipient_wallet_already_linked")
+    if beneficiary and not _active_account(con, beneficiary, allow_provider_participation=True):
+        blockers.append("recipient_ineligible")
+
+    available = Decimal(0)
+    allocation = {}
+    if approval:
+        try:
+            available = _funding(con, treasury_id, treasury_wallet, now)
+        except ValueError as exc:
+            blockers.append(str(exc))
+        try:
+            allocation = verify_funding(funding, now, treasury_id, treasury_wallet)
+            if (allocation["allocation_id"] != award_plan.get("allocation_id") or
+                allocation["evidence_sha256"] != award_plan.get("funding_evidence_sha256") or
+                allocation["attestor_key_sha256"] != award_plan.get("attestor_key_sha256")):
+                blockers.append("treasury_allocation_changed")
+            if _amount(allocation["thc_available"]) < Decimal("20025.000000"):
+                blockers.append("insufficient_attested_funding")
+        except ValueError as exc:
+            blockers.append(str(exc))
+    if available < SPONSORED_UNLOCK_TOTAL:
+        blockers.append("insufficient_verified_thc")
+
+    plan = {"policy": "pythia-sponsored-wallet-unlock-v2-reservation",
+            "campaign_id": _LEADERBOARD_CAMPAIGN,
+            "award_plan_sha256": approval["plan_sha256"] if approval else None,
+            "beneficiary_id": beneficiary or None,
+            "treasury_id": treasury_id or None,
+            "treasury_wallet": treasury_wallet or None,
+            "allocation_id": allocation.get("allocation_id"),
+            "funding_evidence_sha256": allocation.get("evidence_sha256"),
+            "attestor_key_sha256": allocation.get("attestor_key_sha256"),
+            "total_thc": str(SPONSORED_UNLOCK_TOTAL),
+            "permanently_locked_thc": str(SPONSORED_UNLOCK_LOCKED),
+            "burn_eligible_thc": str(SPONSORED_UNLOCK_BURN_ELIGIBLE),
+            "available_thc": str(max(Decimal(0), available)),
+            "thr_user_credit": "pending_live_route_and_verified_wallet",
+            "pool_position": "pending_protocol_lock_proof",
+            "side_effects": False}
+    return {"status": "blocked" if blockers else "ready_to_reserve_thc",
+            "plan": plan, "sha256": digest(plan),
+            "blockers": sorted(set(blockers)), "side_effects": False}
+
+
+def reserve_sponsored_unlock(con, now, funding, expected_sha256, operator,
+                             *, confirm_sponsored_unlock=False):
+    """Reserve the THC portion of the one-time first-place unlock entitlement."""
+    _transaction(con)
+    _operator(operator)
+    if not confirm_sponsored_unlock:
+        raise ValueError("sponsored_unlock_approval_required")
+    _schema(con)
+    existing = _existing_sponsored_unlock(con)
+    if existing:
+        return {"existing": True, "pledge_id": existing["pledge_id"],
+                "reservation_id": existing["reservation_id"],
+                "beneficiary_id": existing["beneficiary_id"],
+                "amount_thc": str(SPONSORED_UNLOCK_TOTAL),
+                "thc_status": existing["pledge_status"],
+                "thr_status": "pending_live_route_and_verified_wallet",
+                "pool_status": "pending_protocol_lock_proof"}
+    p = sponsored_unlock_preview(con, now, funding)
+    if not hmac.compare_digest(p["sha256"], expected_sha256):
+        raise ValueError("approval_changed")
+    if p["blockers"]:
+        raise ValueError("sponsored_unlock_blocked")
+    body = p["plan"]
+    pledge_id = "ewp_" + secrets.token_urlsafe(18)
+    reservation_id = "thcr_" + secrets.token_urlsafe(18)
+    idempotency_key = f"{_LEADERBOARD_CAMPAIGN}:rank1:sponsored-wallet-unlock-v2"
+    _proof(con, funding, now)
+    con.execute("""INSERT INTO earn_thc_reservations
+        (reservation_id, earn_user_id, reservation_type, amount, state, source_ref,
+         idempotency_key, created_at, updated_at)
+        VALUES (?, ?, 'wallet_settlement', ?, 'reserved', ?, ?, ?, ?)""",
+        (reservation_id, body["treasury_id"], str(SPONSORED_UNLOCK_TOTAL),
+         pledge_id, idempotency_key, now, now))
+    con.execute("""INSERT INTO earn_wallet_unlock_pledges
+        (pledge_id, earn_user_id, reservation_id, pledge_kind, total_thc,
+         permanently_locked_thc, burn_eligible_thc, status, idempotency_key, created_at)
+        VALUES (?, ?, ?, 'sponsored', ?, ?, ?, 'reserved', ?, ?)""",
+        (pledge_id, body["beneficiary_id"], reservation_id,
+         str(SPONSORED_UNLOCK_TOTAL), str(SPONSORED_UNLOCK_LOCKED),
+         str(SPONSORED_UNLOCK_BURN_ELIGIBLE), idempotency_key, now))
+    con.execute("""INSERT INTO earn_contest_sponsorships
+        (pledge_id, treasury_user_id, beneficiary_id, campaign_id)
+        VALUES (?, ?, ?, ?)""",
+        (pledge_id, body["treasury_id"], body["beneficiary_id"], _LEADERBOARD_CAMPAIGN))
+    return {"existing": False, "pledge_id": pledge_id,
+            "reservation_id": reservation_id, "beneficiary_id": body["beneficiary_id"],
+            "amount_thc": str(SPONSORED_UNLOCK_TOTAL),
+            "thc_status": "reserved_waiting_for_user_wallet_link",
+            "thr_status": "pending_live_route_and_verified_wallet",
+            "pool_status": "pending_protocol_lock_proof"}
+
+
+def sponsored_unlock_status(con):
+    existing = _existing_sponsored_unlock(con)
+    if not existing:
+        return {"reserved": False, "status": "not_reserved"}
+    return {"reserved": True, "pledge_id": existing["pledge_id"],
+            "reservation_id": existing["reservation_id"],
+            "beneficiary_id": existing["beneficiary_id"],
+            "amount_thc": str(SPONSORED_UNLOCK_TOTAL),
+            "thc_status": existing["pledge_status"],
+            "thr_status": "pending_live_route_and_verified_wallet",
+            "pool_status": "pending_protocol_lock_proof"}
 
 
 def _approved(con):

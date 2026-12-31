@@ -58,13 +58,16 @@ Before payment, verify provider settlement and actual available treasury funds,
 fund the contest budget (10,000 THC for ranks 2 and 3 plus 1.005 THR for rank 1
 and the transfer fee), verify wallet ownership, and use the atomic, idempotent
 settlement path. Do not treat ranking or internal clearance as provider payment.
-If rank 1 has no wallet, separately fund the sponsored v2 unlock: 10,025 THC,
-a 0.5 THR user credit, and the 0.5 THR pool target at a live executable quote
-plus fees. Its settlement and pool proof are not implemented yet, so the
-first-place unlock cannot be reported as paid. The current production
-`sponsor_unlock` branch only records an internal THC reservation and sponsored
-pledge, with half marked burn-eligible; it does not credit THR or fund/enforce
-the separate pool position. No prize is paid by this tool.
+If rank 1 has no wallet, separately reserve the sponsored v2 unlock's 10,025
+THC pledge. The operator-only `reserve-sponsor-unlock` command records this
+THC reservation and sponsored pledge, with 5,012.5 THC marked permanently
+locked and 5,012.5 THC marked burn-eligible under the existing pledge schema.
+The reservation does not execute either disposition, credit the 0.5 THR user
+allocation, or establish the separate 0.5 THR pool target. Those require a live
+executable route, verified wallet and chain receipts, plus proof of the
+enforced pool position. The sponsored unlock cannot be reported as paid until
+all of those legs are reconciled. No THR prize is paid by the THC settlement
+tool.
 
 ## Schedule a new season
 

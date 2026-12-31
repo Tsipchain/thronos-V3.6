@@ -2054,7 +2054,7 @@ async function _linkActiveWalletToEarn(earnBase, walletUnlockPledgeId = null) {
       p.pledge_kind === 'sponsored' && p.status === 'reserved');
     if (sponsored.length > 1) throw new Error('sponsored_pledge_conflict');
     if (sponsored.length) {
-      if (!unlock.enabled) throw new Error('sponsored_unlock_not_enabled');
+      if (!unlock.enabled && !unlock.sponsored_enabled) throw new Error('sponsored_unlock_not_enabled');
       walletUnlockPledgeId = sponsored[0].pledge_id;
     }
   }

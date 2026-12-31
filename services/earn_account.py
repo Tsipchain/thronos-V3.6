@@ -6795,11 +6795,16 @@ def register_earn_account_routes(
         user, _ = _current_user()
         if not user:
             return jsonify(ok=False, error="earn_auth_required"), 401
+        pledges = store.wallet_unlock_pledges(user["earn_user_id"])
         return jsonify(
             ok=True,
             enabled=_wallet_unlock_enabled(),
+            sponsored_enabled=any(
+                pledge["pledge_kind"] == "sponsored" and pledge["status"] == "reserved"
+                for pledge in pledges
+            ),
             pledge_thc=str(EarnAccountStore._WALLET_UNLOCK_THC),
-            pledges=store.wallet_unlock_pledges(user["earn_user_id"]),
+            pledges=pledges,
         )
 
     @app.post("/api/earn/wallet-unlock/pledge")
@@ -6958,7 +6963,14 @@ def register_earn_account_routes(
         wallet_address = str(data.get("wallet_address", ""))
         pledge_id = str(data.get("wallet_unlock_pledge_id", "")).strip() or None
         if pledge_id and not _wallet_unlock_enabled():
-            return jsonify(ok=False, error="earn_wallet_unlock_not_enabled"), 409
+            sponsored = [
+                pledge for pledge in store.wallet_unlock_pledges(user["earn_user_id"])
+                if pledge["pledge_id"] == pledge_id
+                and pledge["pledge_kind"] == "sponsored"
+                and pledge["status"] == "reserved"
+            ]
+            if len(sponsored) != 1:
+                return jsonify(ok=False, error="earn_wallet_unlock_not_enabled"), 409
         try:
             challenge = store.wallet_challenge_for_proof(
                 challenge_id=challenge_id, purpose="link", wallet_address=wallet_address,

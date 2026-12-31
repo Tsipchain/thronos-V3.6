@@ -32,6 +32,7 @@ def store(tmp_path, monkeypatch):
                "thc_available": "30000", "thr_available": "20", "evidence_sha256": "a"*64,
                "issued_at": NOW-1, "expires_at": NOW+300}
     sig = key.sign(json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("ascii"))
+    s.test_key = key
     s.funding = {"payload": payload, "signature": sig.hex()}
     with s._tx() as c:
         for uid in ("one", "two", "three", "treasury"):
@@ -180,3 +181,69 @@ def test_chain_substitution_and_provider_reversal_block(store):
         c.execute("UPDATE cpx_receipts SET status=0 WHERE trans_id='ref_one'")
         assert not is_settled(c, NOW)
         assert current_window(c, NOW)[0] != "festive"
+
+
+def test_preflight_sponsor_retry_preserves_awards(store, tmp_path):
+    import subprocess
+    import sys
+    from pathlib import Path
+    from scripts.earn_sponsor_preflight import review
+    from services.earn_funded_awards import reserve_sponsored_unlock
+
+    settle(store)
+    cli = Path(__file__).resolve().parents[1] / "scripts/settle_earn_funded_awards.py"
+
+    def status():
+        return json.loads(subprocess.check_output([
+            sys.executable, str(cli), "--db", str(tmp_path / "earn.db"),
+            "--data-dir", str(tmp_path), "sponsor-unlock-status"]))["reserved"]
+
+    def snapshot(c):
+        return [list(map(tuple, c.execute("SELECT * FROM " + table + " ORDER BY rowid")))
+                for table in ("thc_ledger", "earn_thc_debits", "earn_funded_award_receipts")]
+
+    def signed(amount, expiry=NOW+300):
+        payload = dict(store.funding["payload"], allocation_id="fresh", thc_available=amount, expires_at=expiry)
+        data = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
+        return dict(payload=payload, signature=store.test_key.sign(data).hex())
+
+    assert status() is False
+    funding = signed("20025")
+    with store._tx() as c:
+        before = snapshot(c)
+        c.execute("PRAGMA query_only=ON")
+        assert review(c, NOW)["rank2_and_3_ledger_verified"]
+        with pytest.raises(ValueError, match="fresh_allocation_required"):
+            review(c, NOW, store.funding)
+        with pytest.raises(ValueError, match="insufficient_attested_funding"):
+            review(c, NOW, signed("10025"))
+        with pytest.raises(ValueError, match="treasury_attestation_invalid"):
+            review(c, NOW, dict(funding, signature="00"*64))
+        with pytest.raises(ValueError, match="treasury_attestation_invalid"):
+            review(c, NOW, signed("20025", NOW))
+        sha = review(c, NOW, funding)["plan_sha256"]
+        assert review(c, NOW, funding)["plan_sha256"] == sha
+        assert snapshot(c) == before
+    for retry in (False, True):
+        with store._tx() as c:
+            result = reserve_sponsored_unlock(c, NOW, funding, sha, "operator",
+                                              confirm_sponsored_unlock=True)
+            assert result["existing"] is retry
+            assert snapshot(c) == before
+            with pytest.raises(ValueError, match="already_reserved"):
+                review(c, NOW)
+        assert status() is True
+
+
+@pytest.mark.parametrize("rank", [2, 3])
+def test_preflight_missing_receipt_blocks_without_repair(store, rank):
+    from scripts.earn_sponsor_preflight import review
+    settle(store)
+    with store._tx() as c:
+        # Hide one immutable receipt in this connection only.
+        c.execute(f"""CREATE TEMP VIEW earn_funded_award_receipts AS
+                      SELECT * FROM main.earn_funded_award_receipts
+                      WHERE kind != 'rank{rank}_thc'""")
+        c.execute("PRAGMA query_only=ON")
+        with pytest.raises(ValueError, match=f"check_rank{rank}_thc"):
+            review(c, NOW)

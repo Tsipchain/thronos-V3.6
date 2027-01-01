@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="el">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>THRONOS Legacy · Πιλότος</title>
+  <link rel="stylesheet" href="/static/style.css">
+  <script defer src="/static/wallet.bundle.js"></script>
+</head>
+<body>
+<main>
+  <header>
+    <p class="brand">THRONOS / LEGACY</p>
+    <h1>Ψηφιακή κληρονομιά</h1>
+    <p>Δοκιμή σε απομονωμένο ledger. Χρησιμοποίησε μόνο τα στοιχεία του πιλότου.</p>
+  </header>
+  <section aria-label="Κατάσταση υπόθεσης">
+    <h2>Δοκιμαστική υπόθεση</h2>
+    <dl id="policy"></dl>
+  </section>
+  <section>
+    <h2>Διαθέτης</h2>
+    <p>Η ενεργοποίηση χρεώνει μία φορά τα δύο δοκιμαστικά τέλη.</p>
+    <label for="owner">Πρόσκληση διαθέτη</label>
+    <input id="owner" type="password" autocomplete="off">
+    <button id="activate">Αποδοχή τελών και ενεργοποίηση</button>
+  </section>
+  <section>
+    <h2>Συμβολαιογραφική βεβαίωση</h2>
+    <p>Ανέβασε το υπογεγραμμένο αρχείο από τον δοκιμαστικό συμβολαιογράφο.</p>
+    <label for="attestation">Υπογεγραμμένη βεβαίωση</label>
+    <input id="attestation" type="file" accept=".json,application/json">
+    <button id="approve">Επαλήθευση βεβαίωσης</button>
+  </section>
+  <section>
+    <h2>Κληρονόμος</h2>
+    <label for="heir">Προσωπική πρόσκληση</label>
+    <input id="heir" type="password" autocomplete="off">
+    <div class="actions">
+      <button id="register">Καταχώριση passkey</button>
+      <button id="receipt" class="secondary">Έλεγχος μεριδίου</button>
+    </div>
+    <label for="password">Κωδικός για το κρυπτογραφημένο αντίγραφο wallet</label>
+    <input id="password" type="password" minlength="12" autocomplete="new-password">
+    <label for="restore">Αν έχεις αντίγραφο από προηγούμενη δοκιμή, φόρτωσέ το</label>
+    <input id="restore" type="file" accept=".json,application/json">
+    <label class="check" for="consent"><input id="consent" type="checkbox">
+      <span id="pledge-label">Αποδέχομαι τη δέσμευση του wallet pledge από το δικό μου μερίδιο.</span>
+    </label>
+    <button id="claim">Δημιουργία ή ανάκτηση wallet και αποδοχή μεριδίου</button>
+  </section>
+  <section aria-label="Αποτέλεσμα">
+    <h2>Αποτέλεσμα</h2>
+    <pre id="result" aria-live="polite"></pre>
+  </section>
+</main>
+</body>
+</html>

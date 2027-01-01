@@ -1,0 +1,14 @@
+{
+  "name": "thronos-legacy-pilot",
+  "private": true,
+  "scripts": {
+    "build": "esbuild wallet.js --bundle --target=es2022 --format=iife --outfile=static/wallet.bundle.js"
+  },
+  "dependencies": {
+    "@noble/curves": "1.9.7",
+    "@noble/hashes": "1.8.0"
+  },
+  "devDependencies": {
+    "esbuild": "0.27.1"
+  }
+}

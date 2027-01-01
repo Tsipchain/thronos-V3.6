@@ -1,0 +1,3 @@
+node_modules/
+static/wallet.bundle.js
+__pycache__/

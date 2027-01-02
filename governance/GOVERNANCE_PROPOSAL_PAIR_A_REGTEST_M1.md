@@ -2,6 +2,10 @@
 
 Draft for Thronos DAO review. This motion applies to Pair A Regtest and the proposed service ID `earn-btc-cashout-regtest`.
 
+## Open call for candidates
+
+The [Governance](https://api.thronoschain.org/governance) announcement `PYTHEIA1798899295543` is open for expressions of interest. In [draft PR #1028](https://github.com/Tsipchain/thronos-V3.6/pull/1028), state the role you volunteer for, confirm your consent and identify your administrative domain. Provide your public-key fingerprint and, for a breaker signer, your public THR address during nomination review. The pending appointments will be subject to a separate DAO decision.
+
 ## Motion for the DAO
 
 Appoint an independently operated second evidence publisher and two eligible THR holders as the initial Pair A Regtest M1 breaker signers. Each appointee confirms the role and retains control of their own Ed25519 key. Approve the completed roster of public keys and independence domains. Authorize the governance-root custodian to produce the initial signed M1 manifest from that roster and permit the nominated signers to sign a short-lived closed breaker for the supervised Regtest cold boot.
